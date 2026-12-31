@@ -8,7 +8,6 @@
 
 //! How Search Everywhere's list draws its rows.
 
-use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{App, FontWeight, IntoElement as _, ParentElement as _, Styled as _, Window, div, px};
@@ -18,6 +17,7 @@ use jolt_ui::icons::nodes;
 use jolt_ui::lcr_row::{Align, GAP, LcrRow, RowState};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::tree::CellPainter;
+use jolt_util::machine_path::MachinePath;
 
 use super::actions::ActionItem;
 use super::found_files::FileItem;
@@ -100,7 +100,7 @@ fn find_ignore_case(text: &str, pattern: &str) -> Option<std::ops::Range<usize>>
 }
 
 /// A row in a list `width` wide.
-pub(super) fn cell(row: &Row, selected: bool, query: &str, root: &Path, width: f32, window: &Window, cx: &App) -> Cell {
+pub(super) fn cell(row: &Row, selected: bool, query: &str, root: &MachinePath, width: f32, window: &Window, cx: &App) -> Cell {
     match row {
         Row::File(file) => file_row(file, selected, root, width, window, cx),
         Row::Symbol(symbol) => symbol_row(symbol, selected, width, window, cx),
@@ -175,7 +175,7 @@ fn symbol_row(item: &SymbolItem, selected: bool, width: f32, window: &Window, cx
 }
 
 /// A file with its folder, and its project at the right.
-fn file_row(file: &FileItem, selected: bool, root: &Path, width: f32, window: &Window, cx: &App) -> Cell {
+fn file_row(file: &FileItem, selected: bool, root: &MachinePath, width: f32, window: &Window, cx: &App) -> Cell {
     let project = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     // `SymbolPresentationUtil.getFilePathPresentation`: a folder shows its own path.
     let shown = if file.folder { Some(file.path.as_path()) } else { file.path.parent() };
@@ -307,7 +307,7 @@ fn text_row(hit: &Hit, selected: bool, window: &Window, cx: &App) -> Cell {
 }
 
 /// `FileUtil.getLocationRelativeToUserHome`.
-pub(crate) fn user_home_relative(path: &Path) -> String {
+pub(crate) fn user_home_relative(path: &MachinePath) -> String {
     match std::env::home_dir().as_deref().and_then(|home| path.strip_prefix(home).ok()) {
         Some(rest) if !rest.as_os_str().is_empty() => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
         _ => path.display().to_string(),

@@ -32,10 +32,10 @@ impl EditorArea {
         &mut self,
         language: &'static FileType,
         text: String,
-        folder: Option<&Path>,
+        folder: Option<&MachinePath>,
         window: &mut Window,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, MachinePathBuf, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let Some((folder, extension)) = scratches::folder_for(folder).zip(language.default_extension()) else { return };
         let (reader, read) = (Reader::new(&self.root, cx), folder.clone());
@@ -48,11 +48,11 @@ impl EditorArea {
 
     fn create_opened(
         &mut self,
-        path: PathBuf,
+        path: MachinePathBuf,
         text: String,
         window: &mut Window,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, MachinePathBuf, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let command = message(UI_BUNDLE, "file.chooser.create.new.scratch.file.command.name", &[], cx);
         self.create_file(&command, &path.clone(), text, window, cx, move |this, created, window, cx| {
@@ -93,13 +93,13 @@ impl EditorArea {
     /// `ScratchLanguageUtil.changeLanguage`: gives files the extension of another language.
     pub(crate) fn change_language(
         &mut self,
-        files: &[PathBuf],
+        files: &[MachinePathBuf],
         language: &'static FileType,
         window: &mut Window,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Vec<(PathBuf, PathBuf)>, &mut Window, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, Vec<(MachinePathBuf, MachinePathBuf)>, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let folders: HashSet<_> = files.iter().filter_map(|file| file.parent()).map(Path::to_owned).collect();
+        let folders: HashSet<_> = files.iter().filter_map(|file| file.parent()).map(MachinePath::to_owned).collect();
         let (reader, files) = (Reader::new(&self.root, cx), files.to_vec());
         let there = async move {
             let read = futures::future::join_all(folders.iter().map(|folder| reader.read(folder))).await;
@@ -113,10 +113,10 @@ impl EditorArea {
 
     fn rename_for_language(
         &mut self,
-        renamed: Vec<(PathBuf, PathBuf)>,
+        renamed: Vec<(MachinePathBuf, MachinePathBuf)>,
         window: &mut Window,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Vec<(PathBuf, PathBuf)>, &mut Window, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, Vec<(MachinePathBuf, MachinePathBuf)>, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let command = message("messages.LangBundle", "command.name.change.language", &[], cx);
         // `changeLanguageWithUndo` passes over files that can't be renamed.

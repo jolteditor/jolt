@@ -420,7 +420,7 @@ mod tests {
     fn expanded(name: &str, text: &str) -> String {
         let at = text.chars().position(|c| c == '|').unwrap();
         let mut doc = Document::from_text(&text.replace('|', ""));
-        doc.set_language(std::path::Path::new(name));
+        doc.set_language(jolt_util::machine_path::MachinePath::new(name));
         doc.parse(None);
         let before: Vec<char> = text.chars().take(at).collect();
         let templates = LiveTemplates::default();
@@ -542,7 +542,7 @@ mod tests {
     fn full_names_come_from_the_imports() {
         let text = "import java.util.List;\nimport a.B;\n\nclass C {\n    List<B> f(B b) {\n        B.g(\"B\"); // B\n        return new B().B;\n    }\n}\n";
         let mut doc = Document::from_text(text);
-        doc.set_language(std::path::Path::new("C.java"));
+        doc.set_language(jolt_util::machine_path::MachinePath::new("C.java"));
         doc.parse(None);
         let start = text.find("    List<").unwrap();
         let end = text.rfind("    }").unwrap();

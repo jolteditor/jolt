@@ -98,6 +98,8 @@ mod tests {
     use gpui::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
     use jolt_settings::LogColumn;
 
+    use jolt_util::machine_path::MachinePath;
+
     use super::*;
     use crate::file_history_view::{FileHistoryView, HistoryOf};
     use crate::test_support::{commit, load_texts, repository};
@@ -116,10 +118,10 @@ mod tests {
     fn typing_finds_a_historys_commits(cx: &mut TestAppContext) {
         let (_folder, repository) = repository(&[("a.txt", "a\n")]);
         let root = repository.root().to_owned();
-        commit(&root, &[("a.txt", "b\n")], "change it");
-        commit(&root, &[("a.txt", "c\n")], "add a line");
-        commit(&root, &[("a.txt", "d\n")], "another change");
-        jolt_settings::ProjectProperties::keep_in_memory(&root);
+        commit(MachinePath::new(&root), &[("a.txt", "b\n")], "change it");
+        commit(MachinePath::new(&root), &[("a.txt", "c\n")], "add a line");
+        commit(MachinePath::new(&root), &[("a.txt", "d\n")], "another change");
+        jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(&root));
         cx.update(|cx| {
             jolt_ui::init("Islands Dark", cx).expect("the theme");
             load_texts(cx);
@@ -127,11 +129,11 @@ mod tests {
             jolt_ui::list_selection::bind_keys(cx);
             jolt_ui::speed_search::bind_keys(crate::commit_table::TABLE_KEY_CONTEXT, cx);
         });
-        let _files = crate::test_support::know(&root, &[""], cx);
-        let of = HistoryOf { repository_root: root.clone(), path: "a.txt".into(), revision: None };
+        let _files = crate::test_support::know(MachinePath::new(&root), &[""], cx);
+        let of = HistoryOf { repository_root: root.clone().into(), path: "a.txt".into(), revision: None };
         let (view, mut cx) = cx.add_window_view(|window, cx| {
-            let data = cx.new(|cx| crate::log_data::LogData::new(root.clone(), cx));
-            FileHistoryView::new(of, &root, data, window, cx)
+            let data = cx.new(|cx| crate::log_data::LogData::new(root.clone().into(), cx));
+            FileHistoryView::new(of, MachinePath::new(&root), data, window, cx)
         });
         let cx = &mut cx;
         let table = view.read_with(cx, |view, _| view.table().clone());

@@ -11,7 +11,7 @@
 use futures::channel::oneshot;
 use gpui::{AsyncWindowContext, WeakEntity};
 
-use jolt_lsp::{FileChangeType, FileEvent};
+use jolt_lsp::FileChangeType;
 use jolt_protocol::{FindGitFileChanges, GitFile, GitFileChanges, GitMovedFile, MovedPath, TellGitOfFiles, WorkerPath};
 use jolt_settings::vcs_configuration::{self, Confirmation, FileQuestion, VcsOption};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
@@ -20,6 +20,7 @@ use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper, 
 use super::*;
 use crate::changes_tree::browser_size;
 use crate::editor_area::FileEvents;
+use crate::file_watcher::FileEvent;
 use crate::main_menu::{git_message, message};
 use crate::select_files_dialog::SelectFilesDialog;
 use crate::stage_tree::Kind;
@@ -28,7 +29,7 @@ use jolt_git::Progress;
 
 /// IdeCoreBundle `dialog.options.do.not.ask`.
 const DO_NOT_ASK: &str = "Don't ask again";
-fn worker_paths(paths: &[PathBuf]) -> Vec<WorkerPath> {
+fn worker_paths(paths: &[MachinePathBuf]) -> Vec<WorkerPath> {
     paths.iter().map(|path| crate::workers::folder(path)).collect()
 }
 
@@ -66,10 +67,10 @@ fn question_texts(question: FileQuestion) -> QuestionTexts {
 }
 
 /// The folder that all the files are in: the repository's, or the project's when they are in several.
-fn common_folder(files: &[GitFile], project: &Path) -> PathBuf {
-    let shortest = files.iter().map(|file| &*file.repository).min_by_key(|root| root.as_os_str().len());
-    let has_all = |folder: &&Path| files.iter().all(|file| file.full_path().starts_with(folder));
-    shortest.into_iter().chain([project]).find(has_all).unwrap_or(Path::new("/")).to_owned()
+fn common_folder(files: &[GitFile], project: &MachinePath) -> MachinePathBuf {
+    let shortest = files.iter().map(|file| MachinePath::new(&file.repository)).min_by_key(|root| root.as_os_str().len());
+    let has_all = |folder: &&MachinePath| files.iter().all(|file| MachinePath::new(&file.full_path()).starts_with(folder));
+    shortest.into_iter().chain([project]).find(has_all).unwrap_or(MachinePath::new("/")).to_owned()
 }
 
 /// What to do with the files made, deleted and moved, one question after another (`StateProcessor.executePendingTasks`). When it
@@ -195,7 +196,7 @@ impl Workbench {
             return;
         }
         let is_new = |file: &&FileEvent| file.kind == FileChangeType::CREATED;
-        let created: Vec<PathBuf> = changes.files.iter().filter(is_new).map(|file| file.path.clone()).collect();
+        let created: Vec<MachinePathBuf> = changes.files.iter().filter(is_new).map(|file| file.path.clone()).collect();
         if created.is_empty() {
             return;
         }
@@ -238,7 +239,8 @@ impl Workbench {
         };
         if let [file] = &files[..] {
             let path = file.full_path();
-            let shown = if as_files { crate::search_everywhere::user_home_relative(&path) } else { path.display().to_string() };
+            let shown =
+                if as_files { crate::search_everywhere::user_home_relative(MachinePath::new(&path)) } else { path.display().to_string() };
             let options = AlertOptions {
                 title: git_message(texts.single_title, cx).into(),
                 message: message("messages.GitBundle", texts.single_prompt, &[&shown], cx).into(),
@@ -257,7 +259,8 @@ impl Workbench {
             return answered;
         }
         let folder = common_folder(&files, &self.root);
-        let relative = |file: &GitFile| file.full_path().strip_prefix(&folder).map(Path::to_path_buf).unwrap_or_default();
+        let relative =
+            |file: &GitFile| MachinePath::new(&file.full_path()).strip_prefix(&folder).map(MachinePath::to_path_buf).unwrap_or_default();
         // `SelectFilesDialog` shows files by their status, `SelectFilePathsDialog` paths, which have none.
         let kind = if as_files { Kind::Unversioned } else { Kind::Paths };
         let content = cx.new(|cx| SelectFilesDialog::new(kind, files.iter().map(relative).collect(), &folder, &self.root, cx));

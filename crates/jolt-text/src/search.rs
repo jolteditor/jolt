@@ -400,7 +400,7 @@ mod tests {
         // A file in no known language has no comments or strings.
         assert!(in_context(&document, "x", SearchContext::InComments).is_empty());
         assert_eq!(in_context(&document, "x", SearchContext::ExceptComments).len(), 4);
-        document.set_language(std::path::Path::new("a.rs"));
+        document.set_language(jolt_util::machine_path::MachinePath::new("a.rs"));
         let (comment, string, code, escaped) = ((5, 6), (16, 17), (20, 21), (35, 36));
         assert_eq!(in_context(&document, "x", SearchContext::Any), [comment, string, code, escaped]);
         assert_eq!(in_context(&document, "x", SearchContext::InComments), [comment]);

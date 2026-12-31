@@ -6,7 +6,6 @@
 //! Which changes of a comparison the commit takes: the boxes beside them and the actions on what is selected.
 
 use std::ops::Range;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
@@ -17,6 +16,7 @@ use jolt_editor::markup::{ADDITIONAL_SYNTAX_LAYER, AreaBar, GutterIcon, RangeHig
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::editor_hint::GutterTooltip;
 use jolt_ui::popup_menu::ActionShortcuts;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::{Change, ChangeList, GUTTER_ICON_SIZE, LINE_MARKER_LAYER, SimpleDiffViewer, text};
 use crate::partial_changes::{FileInclusion, PartialChanges, Taken, lines_of, runs, touches};
@@ -74,7 +74,7 @@ impl ToggleableRange {
 /// Where it is kept what the commit takes of the file.
 pub(super) struct Tracked {
     changes: Entity<PartialChanges>,
-    path: PathBuf,
+    path: MachinePathBuf,
     _watch: Subscription,
 }
 
@@ -127,7 +127,7 @@ fn selected_of(ranges: &[ToggleableRange], side: usize, selected: &[Range<usize>
 
 impl SimpleDiffViewer {
     /// The commit takes the changes of the file at `path` as `changes` says.
-    pub(crate) fn track(&mut self, changes: &Entity<PartialChanges>, path: &Path, cx: &mut Context<Self>) {
+    pub(crate) fn track(&mut self, changes: &Entity<PartialChanges>, path: &MachinePath, cx: &mut Context<Self>) {
         if self.tracked.is_some() {
             return;
         }

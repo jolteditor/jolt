@@ -1,7 +1,6 @@
 //! What there is at a path, as the worker of its project tells. The user interface doesn't look at the disk itself.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 
 use futures::future::{BoxFuture, FutureExt as _};
 use gpui::{App, Context};
@@ -12,12 +11,13 @@ use jolt_protocol::{
 };
 use jolt_text::references::ReferencedFile;
 use jolt_ui::files::{Child, FileKind, Files, Surroundings};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::project_files::ProjectFiles;
 use crate::workers::{self, ProjectWorker};
 
 /// What there is now, if the worker tells in time.
-fn kind(path: &Path, cx: &App) -> Option<PathKind> {
+fn kind(path: &MachinePath, cx: &App) -> Option<PathKind> {
     let kind = workers::now(ReadPathKinds { paths: vec![workers::folder(path)] }, cx).and_then(|mut kinds| kinds.pop());
     if kind.is_none() {
         let path = path.to_owned();
@@ -36,7 +36,7 @@ fn file_kind(kind: PathKind) -> FileKind {
 }
 
 /// What there is at a path, as the open projects know it, for what is asked often. `None` without an answer in time.
-pub(crate) fn known(path: &Path, cx: &App) -> Option<FileKind> {
+pub(crate) fn known(path: &MachinePath, cx: &App) -> Option<FileKind> {
     let known = ProjectFiles::find(cx, |folders| {
         let is_folder = || folders.is_folder(path) == Some(true);
         folders.exists(path).map(|exists| match exists {
@@ -49,23 +49,23 @@ pub(crate) fn known(path: &Path, cx: &App) -> Option<FileKind> {
 }
 
 /// `Path::is_dir`, as far as it is [`known`].
-pub(crate) fn is_folder(path: &Path, cx: &App) -> bool {
+pub(crate) fn is_folder(path: &MachinePath, cx: &App) -> bool {
     known(path, cx) == Some(FileKind::Folder)
 }
 
 /// `Path::is_file`. Without an answer in time a path counts as one: what is then done with it fails if it isn't.
-pub(crate) fn is_file(path: &Path, cx: &App) -> bool {
+pub(crate) fn is_file(path: &MachinePath, cx: &App) -> bool {
     matches!(known(path, cx), None | Some(FileKind::File))
 }
 
 /// `Path::exists`, true without an answer in time.
-pub(crate) fn exists(path: &Path, cx: &App) -> bool {
+pub(crate) fn exists(path: &MachinePath, cx: &App) -> bool {
     known(path, cx) != Some(FileKind::Missing)
 }
 
 /// Those of the paths that [`exists`] is true of. The worker is asked once for all.
-pub(crate) fn existing(paths: Vec<PathBuf>, cx: &App) -> Vec<PathBuf> {
-    let known = |path: &PathBuf| ProjectFiles::find(cx, |folders| folders.exists(path));
+pub(crate) fn existing(paths: Vec<MachinePathBuf>, cx: &App) -> Vec<MachinePathBuf> {
+    let known = |path: &MachinePathBuf| ProjectFiles::find(cx, |folders| folders.exists(path));
     let mut there: Vec<_> = paths.iter().map(known).collect();
     let unknown: Vec<_> = there.iter().zip(&paths).filter(|(there, _)| there.is_none()).map(|(_, path)| path.clone()).collect();
     if !unknown.is_empty() {
@@ -77,30 +77,33 @@ pub(crate) fn existing(paths: Vec<PathBuf>, cx: &App) -> Vec<PathBuf> {
 }
 
 /// Whether a file can't be written.
-pub(crate) fn is_read_only(path: &Path, cx: &App) -> bool {
+pub(crate) fn is_read_only(path: &MachinePath, cx: &App) -> bool {
     kind(path, cx).is_some_and(|kind| kind.is_read_only)
 }
 
 /// The folder of a path, or the path itself if it is one.
-pub(crate) fn folder_of(path: &Path, cx: &App) -> Option<PathBuf> {
-    if is_folder(path, cx) { Some(path.to_owned()) } else { path.parent().map(Path::to_owned) }
+pub(crate) fn folder_of(path: &MachinePath, cx: &App) -> Option<MachinePathBuf> {
+    if is_folder(path, cx) { Some(path.to_owned()) } else { path.parent().map(MachinePath::to_owned) }
 }
 
 /// What the worker of this computer's projects tells fields and settings pages.
 pub(crate) struct OfWorker(pub Client);
 
 impl Files for OfWorker {
-    fn kinds(&self, paths: Vec<PathBuf>) -> BoxFuture<'static, Vec<FileKind>> {
+    fn kinds(&self, paths: Vec<MachinePathBuf>) -> BoxFuture<'static, Vec<FileKind>> {
         let kinds = self.0.ask(ReadPathKinds { paths: workers::folders(&paths) });
         async move { kinds.await.map_or_else(|_| Vec::new(), |kinds| kinds.into_iter().map(file_kind).collect()) }.boxed()
     }
 
-    fn around(&self, path: PathBuf) -> BoxFuture<'static, Surroundings> {
+    fn around(&self, path: MachinePathBuf) -> BoxFuture<'static, Surroundings> {
         let around = self.0.ask(LookAroundPath { path: workers::folder(&path) });
         let folder = |listed: ListedFolder| {
             let children = listed.children.into_iter();
-            let child =
-                |child: jolt_protocol::FolderChild| Child { name: child.name, is_folder: child.is_folder, is_hidden: child.is_hidden };
+            let child = |child: jolt_protocol::FolderChild| Child {
+                name: child.name.into(),
+                is_folder: child.is_folder,
+                is_hidden: child.is_hidden,
+            };
             jolt_ui::files::ListedFolder { folder: workers::path(&listed.folder), children: children.map(child).collect() }
         };
         async move {
@@ -111,7 +114,7 @@ impl Files for OfWorker {
         .boxed()
     }
 
-    fn read(&self, path: PathBuf) -> BoxFuture<'static, Option<Vec<u8>>> {
+    fn read(&self, path: MachinePathBuf) -> BoxFuture<'static, Option<Vec<u8>>> {
         let file = self.0.ask(ReadFile { path: workers::folder(&path), most: jolt_editor::document::CONTENT_LOAD_LIMIT });
         async move { file.await.ok().and_then(content) }.boxed()
     }
@@ -120,18 +123,18 @@ impl Files for OfWorker {
 /// What the worker tells of the folders that a dialog's fields name.
 #[derive(Default)]
 pub(crate) struct Inspected {
-    folders: HashMap<PathBuf, InspectedFolder>,
+    folders: HashMap<MachinePathBuf, InspectedFolder>,
     order: workers::Order,
 }
 
 impl Inspected {
     /// None until the worker has answered.
-    pub fn get(&self, folder: &Path) -> Option<&InspectedFolder> {
+    pub fn get(&self, folder: &MachinePath) -> Option<&InspectedFolder> {
         self.folders.get(folder)
     }
 
     /// Has folders looked at in the place of those before.
-    pub fn ask<T: 'static>(this: &mut T, folders: Vec<PathBuf>, inspected: fn(&mut T) -> &mut Self, cx: &mut Context<T>) {
+    pub fn ask<T: 'static>(this: &mut T, folders: Vec<MachinePathBuf>, inspected: fn(&mut T) -> &mut Self, cx: &mut Context<T>) {
         let number = inspected(this).order.next();
         let answer = workers::ask_local(InspectFolders { folders: workers::folders(&folders) }, cx);
         workers::detach(workers::then(answer, this, cx, move |this, answer, cx| {
@@ -162,7 +165,7 @@ pub(crate) fn referenced(worker: &ProjectWorker, asked: References) -> BoxFuture
     async move { worker.ask(request).await.into_iter().flatten().map(file).collect() }.boxed()
 }
 
-pub(crate) fn picture_sizes(worker: &ProjectWorker, paths: Vec<PathBuf>) -> BoxFuture<'static, Vec<Option<(u32, u32)>>> {
+pub(crate) fn picture_sizes(worker: &ProjectWorker, paths: Vec<MachinePathBuf>) -> BoxFuture<'static, Vec<Option<(u32, u32)>>> {
     let (worker, request) = (worker.clone(), MeasurePictures { paths: workers::folders(&paths) });
     let size = |picture: jolt_protocol::MeasuredPicture| picture.size.map(|size| (size.width, size.height));
     async move { worker.ask(request).await.into_iter().flatten().map(size).collect() }.boxed()

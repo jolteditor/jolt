@@ -149,7 +149,7 @@ mod tests {
     fn after(text: &str, key: impl Fn(&Document, usize) -> Option<Edit>) -> String {
         let caret = text.chars().position(|c| c == '¦').unwrap();
         let mut document = Document::from_text(&text.replace('¦', ""));
-        document.set_language(std::path::Path::new("a.md"));
+        document.set_language(jolt_util::machine_path::MachinePath::new("a.md"));
         document.parse(None);
         let Some(edit) = key(&document, caret) else { return "-".into() };
         document.replace(edit.range.start, edit.range.end, &edit.text);

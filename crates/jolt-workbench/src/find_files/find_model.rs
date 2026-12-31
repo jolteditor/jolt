@@ -9,11 +9,10 @@
 //! What the searches start from: the project's last search in files, and the settings and recent
 //! texts kept from one run to the next.
 
-use std::path::Path;
-
 use gpui::App;
 use jolt_editor::{FindHistory, FindSettings, SearchOptions};
 use jolt_settings::{AppProperties, ProjectProperties};
+use jolt_util::machine_path::MachinePath;
 use serde::{Deserialize, Serialize};
 
 use super::Scope;
@@ -143,7 +142,7 @@ struct RecentsState {
 }
 
 /// Reads the recent texts of the project at `root`.
-pub(crate) fn project_opened(root: &Path, cx: &mut App) {
+pub(crate) fn project_opened(root: &MachinePath, cx: &mut App) {
     let state: RecentsState =
         ProjectProperties::get(root, RECENTS_KEY).and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default();
     FindHistory::project_opened(root, [state.find_strings, state.replace_strings, state.dir_strings], cx);
@@ -151,7 +150,7 @@ pub(crate) fn project_opened(root: &Path, cx: &mut App) {
 
 /// Writes the application's settings and the recent texts of the project at `root`, as the
 /// platform does when its frame is deactivated.
-pub(crate) fn save(root: &Path, cx: &App) {
+pub(crate) fn save(root: &MachinePath, cx: &App) {
     let bar = cx.try_global::<FindSettings>().cloned().unwrap_or_default();
     let state = State::new(&bar, &FilesSettings::get(cx));
     AppProperties::set(SETTINGS_KEY, serde_json::to_value(state).unwrap_or_default());
@@ -197,7 +196,7 @@ impl FindModel {
     }
 
     /// `FindInProjectUtil.setDirectoryName`: searches in that folder.
-    pub fn set_directory(&mut self, directory: &Path) {
+    pub fn set_directory(&mut self, directory: &MachinePath) {
         self.scope = Scope::Directory;
         self.directory = Some(directory.display().to_string());
     }

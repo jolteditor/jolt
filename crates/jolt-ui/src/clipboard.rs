@@ -5,11 +5,11 @@
 // - platform/platform-impl/src/com/intellij/ide/ClipboardSynchronizer.java
 
 //! Text copied in this application, shared across project windows and never persisted.
-use std::path::PathBuf;
 use std::time::Duration;
 
 use futures::FutureExt as _;
 use gpui::{App, ClipboardEntry, ClipboardItem, ClipboardKind, Context, ExternalPaths, Global, SharedString, Subscription, Task};
+use jolt_util::machine_path::MachinePathBuf;
 
 /// `clipboard.history.max.items` and `clipboard.history.max.memory` (registry.properties).
 const MAX_ITEMS: usize = 100;
@@ -165,17 +165,17 @@ fn add_rich(_: &Rich) {}
 /// The files last copied here, and the text that went with them. They count as on the clipboard as long as it has the text,
 /// where files can't be written to it.
 struct WrittenFiles {
-    paths: Vec<PathBuf>,
+    paths: Vec<MachinePathBuf>,
     text: String,
 }
 impl Global for WrittenFiles {}
 
 /// Copies files and folders, with a text for what takes no files (`PsiCopyPasteManager.MyTransferable`).
-pub fn write_files(paths: &[PathBuf], text: String, cx: &mut App) {
+pub fn write_files(paths: &[MachinePathBuf], text: String, cx: &mut App) {
     let item = ClipboardItem::new_string(text.clone());
     cx.default_global::<History>().remember(item.clone(), None);
     if cx.has_global::<Private>() {
-        let files = ClipboardEntry::ExternalPaths(ExternalPaths(paths.iter().cloned().collect()));
+        let files = ClipboardEntry::ExternalPaths(ExternalPaths(paths.iter().filter_map(|path| path.as_local().map(Into::into)).collect()));
         let entries = std::iter::once(files).chain(item.into_entries()).collect();
         return put(ClipboardItem { entries }, None, cx);
     }
@@ -186,7 +186,7 @@ pub fn write_files(paths: &[PathBuf], text: String, cx: &mut App) {
 
 /// Adds the files, which gpui can only read, to what it just put on the clipboard.
 #[cfg(target_os = "macos")]
-fn add_files(paths: &[PathBuf]) {
+fn add_files(paths: &[MachinePathBuf]) {
     use objc2_app_kit::NSPasteboard;
     use objc2_foundation::{NSArray, NSString};
     #[expect(deprecated, reason = "the form that gpui reads, and that other applications know")]
@@ -194,15 +194,15 @@ fn add_files(paths: &[PathBuf]) {
     let pasteboard = NSPasteboard::generalPasteboard();
     // SAFETY: the type is AppKit's own constant, there is no owner, and a list of strings is what the type holds.
     unsafe { pasteboard.addTypes_owner(&NSArray::from_slice(&[kind]), None) };
-    let names: Vec<_> = paths.iter().map(|path| NSString::from_str(&path.to_string_lossy())).collect();
+    let names: Vec<_> = paths.iter().filter_map(|path| path.as_local()).map(|path| NSString::from_str(&path.to_string_lossy())).collect();
     unsafe { pasteboard.setPropertyList_forType(&NSArray::from_retained_slice(&names), kind) };
 }
 
 #[cfg(not(target_os = "macos"))]
-fn add_files(_: &[PathBuf]) {}
+fn add_files(_: &[MachinePathBuf]) {}
 
 /// The files and folders on the clipboard, of this application or another one.
-pub fn files(cx: &App) -> Vec<PathBuf> {
+pub fn files(cx: &App) -> Vec<MachinePathBuf> {
     item(cx).map(|item| files_in(&item, cx)).unwrap_or_default()
 }
 
@@ -212,9 +212,9 @@ pub fn has_files(cx: &App) -> bool {
 }
 
 /// The files and folders in what the clipboard holds.
-pub fn files_in(item: &ClipboardItem, cx: &App) -> Vec<PathBuf> {
+pub fn files_in(item: &ClipboardItem, cx: &App) -> Vec<MachinePathBuf> {
     let files = item.entries().iter().find_map(|entry| match entry {
-        ClipboardEntry::ExternalPaths(files) => Some(files.paths().to_vec()),
+        ClipboardEntry::ExternalPaths(files) => Some(files.paths().iter().map(Into::into).collect()),
         _ => None,
     });
     let written = || {

@@ -1,13 +1,13 @@
 //! A repository on its way to this computer, which is a project of the window once it is there. Jolt's own: IntelliJ opens a clone
 //! in another window, and shows how far it is on its welcome screen only.
 
-use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
 use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Task};
 use jolt_protocol::CloneGitRepository;
 use jolt_ui::progress_bar::ProgressBar;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 /// How often it looks how far git is.
 const UPDATES: Duration = Duration::from_millis(100);
@@ -18,7 +18,7 @@ const LEAVING: Duration = Duration::from_secs(5);
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct CloneRequest {
     pub url: String,
-    pub folder: PathBuf,
+    pub folder: MachinePathBuf,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -131,7 +131,7 @@ impl Cloning {
         &self.request
     }
 
-    pub fn folder(&self) -> &Path {
+    pub fn folder(&self) -> &MachinePath {
         &self.request.folder
     }
 

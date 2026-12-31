@@ -8,12 +8,12 @@
 //! Servers don't say so where a change in one open file makes problems in another (the protocol's `interFileDependencies`),
 //! so Jolt asks about the others too, after the changed one.
 
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::future::{Either, select};
 use gpui::{Context, Task};
 use jolt_lsp::Pulled;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::{LanguageServers, Running};
 
@@ -25,15 +25,15 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// The files a server is to be asked about, the next one first.
 #[derive(Default)]
 pub(super) struct Questions {
-    files: Vec<PathBuf>,
+    files: Vec<MachinePathBuf>,
     /// Asks about one after the other. Dropping it takes back the question that the server has.
     task: Option<Task<()>>,
 }
 
 /// `first`, then those shown, then the others, each once.
-fn in_order(first: Vec<PathBuf>, others: impl IntoIterator<Item = PathBuf>, shown: &[PathBuf]) -> Vec<PathBuf> {
+fn in_order(first: Vec<MachinePathBuf>, others: impl IntoIterator<Item = MachinePathBuf>, shown: &[MachinePathBuf]) -> Vec<MachinePathBuf> {
     let (seen, hidden): (Vec<_>, Vec<_>) = others.into_iter().partition(|path| shown.contains(path));
-    let mut files: Vec<PathBuf> = Vec::new();
+    let mut files: Vec<MachinePathBuf> = Vec::new();
     for path in first.into_iter().chain(seen).chain(hidden) {
         if !files.contains(&path) {
             files.push(path);
@@ -44,7 +44,7 @@ fn in_order(first: Vec<PathBuf>, others: impl IntoIterator<Item = PathBuf>, show
 
 impl LanguageServers {
     /// The text of `path` has changed, and the servers know.
-    pub(super) fn problems_may_differ(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub(super) fn problems_may_differ(&mut self, path: &MachinePath, cx: &mut Context<Self>) {
         let shown = self.editors.read(cx).shown_paths();
         for running in self.running.iter_mut().filter(|running| running.open.contains(path)) {
             if !running.client.is_asked_for_diagnostics() {
@@ -60,7 +60,7 @@ impl LanguageServers {
     }
 
     /// These files are new to the server, which is asked at once.
-    pub(super) fn ask_about_opened(&mut self, run: usize, opened: Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub(super) fn ask_about_opened(&mut self, run: usize, opened: Vec<MachinePathBuf>, cx: &mut Context<Self>) {
         let shown = self.editors.read(cx).shown_paths();
         let Some(running) = self.running.iter_mut().find(|running| running.run == run) else { return };
         if opened.is_empty() || !running.client.is_asked_for_diagnostics() {
@@ -85,7 +85,7 @@ impl LanguageServers {
 }
 
 impl Running {
-    fn in_tab_order(&self, tabs: &[PathBuf]) -> Vec<PathBuf> {
+    fn in_tab_order(&self, tabs: &[MachinePathBuf]) -> Vec<MachinePathBuf> {
         tabs.iter().filter(|path| self.open.contains(*path)).cloned().collect()
     }
 
@@ -133,7 +133,7 @@ mod tests {
 
     #[test]
     fn the_changed_file_comes_first() {
-        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let paths = |names: &[&str]| names.iter().map(MachinePathBuf::from).collect::<Vec<_>>();
         let files = in_order(paths(&["c"]), paths(&["a", "b", "c", "d"]), &paths(&["d", "c"]));
         assert_eq!(files, paths(&["c", "d", "a", "b"]));
     }

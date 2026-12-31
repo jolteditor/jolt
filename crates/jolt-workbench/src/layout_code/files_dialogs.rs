@@ -9,8 +9,6 @@
 //! Reformat Code and Optimize Imports for files and folders without an editor, as from the Project view, and what they ask
 //! before. IntelliJ's Rearrange entries isn't there, which language servers don't have.
 
-use std::path::{Path, PathBuf};
-
 use gpui::{App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement, Render, Styled, Window, div, px};
 use jolt_protocol::{ListSearchedFiles, SearchedFiles};
 use jolt_settings::AppProperties;
@@ -23,6 +21,7 @@ use jolt_ui::gui_form::{GridForm, bounds, check_box_item, label, label_item, lab
 use jolt_ui::text_field::TextField;
 use jolt_ui::titled_separator::TitledSeparator;
 use jolt_ui::{Insets, Size};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::bulk::{Run, Target, run};
 use super::dialog::with_tooltip;
@@ -65,7 +64,7 @@ fn horizontal_spacer(row: usize, column: usize) -> Item {
 }
 
 /// Whether an action can be done to files or folders, so many of them folders, without an editor (`isActionAvailable`).
-pub(crate) fn is_available(step: Step, paths: &[PathBuf], folders: usize, servers: &LanguageServers, cx: &App) -> bool {
+pub(crate) fn is_available(step: Step, paths: &[MachinePathBuf], folders: usize, servers: &LanguageServers, cx: &App) -> bool {
     match folders {
         0 => paths.iter().any(|path| servers.may_change(path, |client| step.can(client), cx)),
         // It isn't known what is in it.
@@ -75,7 +74,7 @@ pub(crate) fn is_available(step: Step, paths: &[PathBuf], folders: usize, server
 }
 
 /// `ReformatCodeAction.actionPerformed` and `OptimizeImportsAction.actionPerformedImpl` without an editor.
-pub(crate) fn start(step: Step, paths: &[PathBuf], workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>) {
+pub(crate) fn start(step: Step, paths: &[MachinePathBuf], workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>) {
     let Some(target) = Target::of(paths, cx) else { return };
     match target {
         Target::Files(_) if step == Step::OptimizeImports => run(Run::of(step, target), workbench, window, cx),
@@ -227,13 +226,13 @@ impl Render for FilesDialog {
 }
 
 /// The files in a folder that changed since the last commit.
-fn changed_files(project: &Path, folder: &Path, cx: &mut App) -> impl Future<Output = Vec<PathBuf>> + use<> {
+fn changed_files(project: &MachinePath, folder: &MachinePath, cx: &mut App) -> impl Future<Output = Vec<MachinePathBuf>> + use<> {
     let request = ListSearchedFiles { scope: scope_of(folder, project, SearchedFiles::Changed) };
     let files = workers::ask(project, |_| request, cx);
     async move { files.await.into_iter().flatten().map(|path| workers::path(&path)).collect() }
 }
 
-fn ask_about_files(files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Workbench>) {
+fn ask_about_files(files: Vec<MachinePathBuf>, window: &mut Window, cx: &mut Context<Workbench>) {
     cx.spawn_in(window, async move |this, cx| {
         let changed = this.update(cx, |this, cx| {
             let project = this.language_servers.read(cx).root().to_path_buf();
@@ -471,7 +470,7 @@ impl Render for FolderDialog {
 }
 
 fn ask_about_folder(
-    folder: PathBuf,
+    folder: MachinePathBuf,
     has_changes: bool,
     has_subfolders: bool,
     workbench: &mut Workbench,
@@ -565,7 +564,7 @@ impl Render for ImportsDialog {
     }
 }
 
-fn ask_about_imports(folder: PathBuf, has_changes: bool, workbench: &Workbench, window: &mut Window, cx: &mut Context<Workbench>) {
+fn ask_about_imports(folder: MachinePathBuf, has_changes: bool, workbench: &Workbench, window: &mut Window, cx: &mut Context<Workbench>) {
     let is_project = workbench.language_servers.read(cx).root() == folder;
     let heading = match folder.file_name().filter(|_| !is_project) {
         Some(name) => message(CODE_INSIGHT, "process.scope.directory", &[&name.to_string_lossy()], cx),

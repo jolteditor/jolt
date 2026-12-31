@@ -15,7 +15,6 @@
 
 //! The menu of a line's annotation, and what its entries do.
 
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -24,6 +23,7 @@ use jolt_editor::{AnnotatedLine, Editor};
 use jolt_git::DetectMovements;
 use jolt_settings::{AnnotationColors, AnnotationSettings, LogOption, ShortNameType};
 use jolt_ui::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuIcon, MenuItem};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::{FileAnnotation, VCS_BUNDLE};
 use crate::change_diff::ChangeRequest;
@@ -232,9 +232,9 @@ impl FileAnnotation {
 
     /// The commit whose version of the file one of the two actions annotates, and the file's path there
     /// (`AnnotateRevisionAction.getFileRevision`).
-    fn revision_to_annotate(&self, id: &str, at: AnnotatedLine) -> Option<(String, PathBuf)> {
+    fn revision_to_annotate(&self, id: &str, at: AnnotatedLine) -> Option<(String, MachinePathBuf)> {
         match (id, at) {
-            (ANNOTATE_REVISION, _) => self.commit(self.line(at)?).map(|commit| (commit.hash.clone(), commit.path.clone())),
+            (ANNOTATE_REVISION, _) => self.commit(self.line(at)?).map(|commit| (commit.hash.clone(), commit.path.clone().into())),
             // `GitPreviousFileRevisionProvider.getLastRevision`.
             (_, AnnotatedLine::Changed(_)) => Some((self.revision.clone()?, self.path.clone())),
             _ => self.previous_revision(self.line(at)?),
@@ -248,7 +248,7 @@ impl FileAnnotation {
         let (AnnotatedLine::Line(line) | AnnotatedLine::Changed(line)) = at else { return };
         let text = editor.read(cx).document().contents().to_string().into();
         let root = self.repository.root().to_owned();
-        window.dispatch_action(Box::new(super::AnnotateRevision { path: root.join(path), root, hash, line, text }), cx);
+        window.dispatch_action(Box::new(super::AnnotateRevision { path: root.join(path), root: root, hash, line, text }), cx);
     }
 
     fn choose(self: &Rc<Self>, id: &str, at: AnnotatedLine, editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
@@ -261,7 +261,8 @@ impl FileAnnotation {
             SHOW_IN_HISTORY => {
                 if let Some(commit) = line.and_then(|line| self.commit(line)) {
                     let (path, revision) = (self.repository.root().join(&self.path), self.revision.clone());
-                    window.dispatch_action(Box::new(super::ShowFileHistory { path, revision, commit: Some(commit.hash.clone()) }), cx);
+                    window
+                        .dispatch_action(Box::new(super::ShowFileHistory { path: path, revision, commit: Some(commit.hash.clone()) }), cx);
                 }
                 return;
             }
@@ -309,7 +310,9 @@ impl FileAnnotation {
         let path = self.path.clone();
         let task = cx.background_spawn(async move {
             let mut changes = repository.commit_changes(&commit.hash).await?;
-            changes.sort_by(|a, b| crate::changes_comparator::compare_paths(&a.path, false, &b.path, false, true));
+            changes.sort_by(|a, b| {
+                crate::changes_comparator::compare_paths(MachinePath::new(&a.path), false, MachinePath::new(&b.path), false, true)
+            });
             let remains = |change: &jolt_git::Change| change.status != jolt_git::FileStatus::Deleted;
             let same_file = changes.iter().position(|change| remains(change) && change.path == commit.path);
             let has_name = |change: &jolt_git::Change| remains(change) && change.path.file_name() == commit.path.file_name();

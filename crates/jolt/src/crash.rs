@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
 use std::sync::Mutex;
 
+use jolt_util::machine_path::MachinePathBuf;
 use serde_json::{Value, json};
 
 use crate::updates;
@@ -31,7 +32,7 @@ const POLL: std::time::Duration = std::time::Duration::from_millis(100);
 /// The input of the copy that has been told of a panic.
 static LISTENER: Mutex<Option<ChildStdin>> = Mutex::new(None);
 /// The open projects, for opening them again.
-static PROJECTS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static PROJECTS: Mutex<Vec<MachinePathBuf>> = Mutex::new(Vec::new());
 
 /// A panic as the dialog shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,12 +44,12 @@ struct Crash {
     /// The line of the source.
     place: String,
     backtrace: String,
-    projects: Vec<PathBuf>,
+    projects: Vec<MachinePathBuf>,
 }
 
 impl Crash {
     fn to_line(&self) -> String {
-        let projects: Vec<_> = self.projects.iter().map(|project| project.to_string_lossy()).collect();
+        let projects: Vec<_> = self.projects.iter().map(|project| project.to_stored()).collect();
         json!({
             "time": self.time, "thread": self.thread, "message": self.message, "place": self.place, "backtrace": self.backtrace,
             "projects": projects,
@@ -65,7 +66,7 @@ impl Crash {
             message: text("message"),
             place: text("place"),
             backtrace: text("backtrace"),
-            projects: value["projects"].as_array()?.iter().filter_map(|project| project.as_str().map(PathBuf::from)).collect(),
+            projects: value["projects"].as_array()?.iter().filter_map(|project| project.as_str().map(MachinePathBuf::from)).collect(),
         })
     }
 
@@ -236,7 +237,7 @@ enum Progress {
 
 impl Restarting {
     /// Starts Jolt again with the projects that were open.
-    fn start(projects: &[PathBuf]) -> std::io::Result<Self> {
+    fn start(projects: &[MachinePathBuf]) -> std::io::Result<Self> {
         let dialog = std::process::id().to_string();
         let mut command = Command::new(std::env::current_exe()?);
         command.arg(WAITS).arg(&dialog);
@@ -298,7 +299,7 @@ mod tests {
             message: message.into(),
             place: "src/a.rs:1:2".into(),
             backtrace: "0: a\n1: b".into(),
-            projects,
+            projects: projects.into_iter().map(Into::into).collect(),
         }
     }
 

@@ -10,7 +10,6 @@
 //! Which encodings files are in, new ones and their revisions too.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use futures::future::BoxFuture;
@@ -23,6 +22,7 @@ use jolt_protocol::ReadGitSigning;
 use jolt_settings::GitSigning;
 use jolt_settings::encoding_choice::is_properties;
 use jolt_settings::encodings::{self, Encodings};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::file_type;
 use crate::git::Repository;
@@ -37,7 +37,7 @@ pub(crate) fn install(cx: &mut App) {
 }
 
 /// Gives the project in `root` what is chosen on the settings page, once that one is done.
-fn apply(root: &Path, chosen: Encodings, cx: &mut App) {
+fn apply(root: &MachinePath, chosen: Encodings, cx: &mut App) {
     let root = root.to_owned();
     cx.defer(move |cx| {
         if crate::OpenProjects::at(&root, cx).is_some() {
@@ -51,7 +51,7 @@ fn apply(root: &Path, chosen: Encodings, cx: &mut App) {
     });
 }
 
-fn expected(path: &Path) -> Expected {
+fn expected(path: &MachinePath) -> Expected {
     let asked = encodings::asked(path).filter(|_| crate::editor_config::is_active_for(path));
     Expected {
         charset: asked.unwrap_or_else(|| encodings::of(path)),
@@ -61,11 +61,11 @@ fn expected(path: &Path) -> Expected {
 }
 
 /// Files made here that had no text yet: their format is still that of a new file.
-static CREATED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+static CREATED: Mutex<BTreeSet<MachinePathBuf>> = Mutex::new(BTreeSet::new());
 
 /// The format of a new file at `path` (`PersistentFSImpl.createChildFile`): its encoding is the one `.editorconfig` asks for, else
 /// that of its folder. One in UTF-8 gets a byte order mark if `.editorconfig` or else the project says so.
-fn format_of_new(path: &Path, own: FileFormat) -> FileFormat {
+fn format_of_new(path: &MachinePath, own: FileFormat) -> FileFormat {
     let asked = code_style::of(path).charset;
     let expected = expected(path);
     let charset = expected.of_type.or(asked.map(|(charset, _)| charset)).unwrap_or(expected.charset);
@@ -78,7 +78,7 @@ fn format_of_new(path: &Path, own: FileFormat) -> FileFormat {
 }
 
 /// What a new file with `text` consists of; without a text it stays empty.
-pub(crate) fn of_new_file(path: &Path, text: &str) -> Vec<u8> {
+pub(crate) fn of_new_file(path: &MachinePath, text: &str) -> Vec<u8> {
     if text.is_empty() {
         return Vec::new();
     }
@@ -90,7 +90,7 @@ pub(crate) fn of_new_file(path: &Path, text: &str) -> Vec<u8> {
 
 /// A file is about to be made at `path` in the project in `root`: it keeps the encoding that `.editorconfig` asks for now
 /// (`EditorConfigEncodingCache.VfsListener.fileCreated`).
-pub(crate) fn creating(root: &Path, path: &Path) {
+pub(crate) fn creating(root: &MachinePath, path: &MachinePath) {
     if let Some((charset, _)) = code_style::of(path).charset.filter(|_| path.starts_with(root)) {
         encodings::set_asked(root, path, Some(charset));
     }
@@ -100,7 +100,7 @@ pub(crate) fn creating(root: &Path, path: &Path) {
 /// The format to save a file in: `own` but for what it doesn't tell yet.
 pub(crate) fn wanted_format(saved: &Document, own: FileFormat) -> FileFormat {
     let wanted = saved.wanted_format(own);
-    let is_created = |path: &&Path| CREATED.lock().unwrap_or_else(PoisonError::into_inner).contains(*path);
+    let is_created = |path: &&MachinePath| CREATED.lock().unwrap_or_else(PoisonError::into_inner).contains(*path);
     match saved.path().filter(|path| saved.len_chars() == 0 && !own.bom && is_created(path)) {
         Some(path) => format_of_new(path, wanted),
         None => wanted,
@@ -109,17 +109,17 @@ pub(crate) fn wanted_format(saved: &Document, own: FileFormat) -> FileFormat {
 
 /// The text of a revision of the file at `path`. Its line separators are those of the file's document, or each line would
 /// differ from it.
-pub(crate) async fn text_of_revision(repository: &Repository, bytes: &[u8], path: &Path) -> String {
+pub(crate) async fn text_of_revision(repository: &Repository, bytes: &[u8], path: &MachinePath) -> String {
     document_of_revision(repository, bytes, path).await.rope().to_string()
 }
 
 /// `DiffContentFactoryImpl.guessCharset`, `ContentRevisionCache.getAsString`.
-pub(crate) async fn document_of_revision(repository: &Repository, bytes: &[u8], path: &Path) -> Document {
+pub(crate) async fn document_of_revision(repository: &Repository, bytes: &[u8], path: &MachinePath) -> Document {
     revision_in(bytes, path, charset_on_disk(repository, path).await)
 }
 
 /// The encoding of the file itself, which may tell that it is in UTF-8 after all.
-pub(crate) async fn charset_on_disk(repository: &Repository, path: &Path) -> Option<Charset> {
+pub(crate) async fn charset_on_disk(repository: &Repository, path: &MachinePath) -> Option<Charset> {
     if expected(path).charset == Charset::UTF_8 {
         return None;
     }
@@ -128,14 +128,14 @@ pub(crate) async fn charset_on_disk(repository: &Repository, path: &Path) -> Opt
 }
 
 /// The same for a file whose encoding `on_disk` is known, if it counts.
-pub(crate) fn revision_in(bytes: &[u8], path: &Path, on_disk: Option<Charset>) -> Document {
+pub(crate) fn revision_in(bytes: &[u8], path: &MachinePath, on_disk: Option<Charset>) -> Document {
     let language = jolt_syntax::Language::for_path(path).map(|language| language.name);
     let expected = expected(path);
     let charset = charset::of_revision(bytes, language, on_disk.unwrap_or(expected.charset), expected.of_type);
     jolt_editor::document::decode_in(bytes, charset)
 }
 
-fn read_signing(root: &Path, cx: &mut App) -> BoxFuture<'static, Option<GitSigning>> {
+fn read_signing(root: &MachinePath, cx: &mut App) -> BoxFuture<'static, Option<GitSigning>> {
     let signing = workers::ask(root, |folder| ReadGitSigning { folder }, cx);
     Box::pin(async move { signing.await?.map(|signing| GitSigning { is_on: signing.is_on, key: signing.key }) })
 }
@@ -147,10 +147,10 @@ mod tests {
     #[test]
     fn a_revision_has_the_line_separators_of_a_document() {
         let folder = tempfile::tempdir().unwrap();
-        jolt_settings::ProjectProperties::keep_in_memory(folder.path());
-        encodings::project_opened(folder.path(), None);
+        jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(folder.path()));
+        encodings::project_opened(MachinePath::new(folder.path()), None);
         let path = folder.path().join("a.txt");
-        let text = |bytes: &[u8]| revision_in(bytes, &path, None).rope().to_string();
+        let text = |bytes: &[u8]| revision_in(bytes, MachinePath::new(&path), None).rope().to_string();
         assert_eq!(text(b"1\r\n2\r\n"), "1\n2\n");
         assert_eq!(text("\u{feff}é\r2".as_bytes()), "é\n2");
     }
@@ -159,7 +159,7 @@ mod tests {
     fn new_files() {
         use jolt_settings::encodings::{BomForNewFiles, change};
         let folder = tempfile::tempdir().unwrap();
-        let root = folder.path();
+        let root = MachinePath::new(folder.path());
         jolt_settings::ProjectProperties::keep_in_memory(root);
         encodings::project_opened(root, None);
         let (text, other) = (root.join("a.txt"), root.join("a.unknown-type"));
@@ -169,7 +169,7 @@ mod tests {
         assert_eq!(of_new_file(&other, "é"), "é".as_bytes());
         // It gets its mark with its first text.
         assert_eq!(of_new_file(&text, ""), b"");
-        let empty = |path: &Path| {
+        let empty = |path: &MachinePath| {
             let mut document = Document::from_text("");
             document.set_language(path);
             wanted_format(&document, document.format).bom

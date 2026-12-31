@@ -22,7 +22,6 @@ mod terminal;
 mod update_window;
 mod updates;
 
-use std::path::PathBuf;
 use std::process::ExitCode;
 
 use gpui::App;
@@ -227,7 +226,7 @@ fn init_ui(cx: &mut App) {
 fn sync_vcs_settings(cx: &mut App) {
     let options = cx.try_global::<jolt_settings::GitOptions>().cloned().unwrap_or_default();
     let executable = options.executable.trim();
-    jolt_git::set_executable((!executable.is_empty()).then(|| PathBuf::from(executable)));
+    jolt_git::set_executable((!executable.is_empty()).then(|| std::path::PathBuf::from(executable)));
     cx.set_global(jolt_workbench::VcsSettings { staging_area: options.staging_area });
 }
 

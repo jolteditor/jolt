@@ -4,8 +4,6 @@
 //! A commit's message in a dialog: its field under a label, with the button of the last messages at the label's right
 //! (`commitMessageWithLabelAndToolbar`).
 
-use std::path::{Path, PathBuf};
-
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement as _, Render, SharedString, Size, Styled as _,
     Subscription, Window, div, px, size,
@@ -14,6 +12,7 @@ use jolt_editor::{Editor, Excerpt};
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::form_layout::{Cell, Padding, Row};
 use jolt_ui::popup_menu::ContextMenu;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::commit_message::{self, CommitMessage, message_text};
 use crate::message_history::{self, FieldBounds};
@@ -24,7 +23,7 @@ const BORDER: f32 = 1.;
 const TOOLBAR_GAP: f32 = 16.;
 
 pub(crate) struct LabeledMessage {
-    project: PathBuf,
+    project: MachinePathBuf,
     label: SharedString,
     field: Entity<CommitMessage>,
     editor: Entity<Editor>,
@@ -34,7 +33,7 @@ pub(crate) struct LabeledMessage {
 }
 
 impl LabeledMessage {
-    pub fn new(project: &Path, label: impl Into<SharedString>, text: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(project: &MachinePath, label: impl Into<SharedString>, text: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = commit_message::field(project, text, "", window, cx);
         let editor = field.read(cx).editor().clone();
         let changed = cx.observe(&editor, |_, _, cx| cx.notify());

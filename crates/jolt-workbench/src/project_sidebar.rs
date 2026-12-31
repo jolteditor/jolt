@@ -5,7 +5,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
@@ -26,6 +25,7 @@ use jolt_ui::splitter::{DividerDrag, DividerMove, DividerZone, MOUSE_ZONE};
 use jolt_ui::text_field::TextField;
 use jolt_ui::tree::{Tree, TreeDrop, TreeEvent, TreeNode};
 use jolt_ui::{ActionButton, ActiveTheme, Theme};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::cloning::{CloneState, Cloning};
 use crate::groups::{GroupId, Groups};
@@ -337,22 +337,22 @@ pub struct ProjectSidebar {
     watched_clones: Vec<Subscription>,
     /// Those that are always in the list, open or not: the ones in groups, and the pinned ones.
     groups: Groups,
-    pinned: Vec<PathBuf>,
+    pinned: Vec<MachinePathBuf>,
     /// The other recent projects that aren't open, the last used first.
-    closed: Vec<PathBuf>,
+    closed: Vec<MachinePathBuf>,
     /// When the projects and worktrees were used last, in milliseconds since the epoch.
-    used: HashMap<PathBuf, u64>,
+    used: HashMap<MachinePathBuf, u64>,
     /// Whether all of those show.
     shows_all: bool,
     /// The repositories of the projects in the list, by the projects' folders, once they are read.
-    repositories: HashMap<PathBuf, worktrees::Repository>,
+    repositories: HashMap<MachinePathBuf, worktrees::Repository>,
     reading: Task<()>,
     /// The repository's own folder for each project that is another worktree of it, and none for the others.
-    mains: HashMap<PathBuf, Option<PathBuf>>,
+    mains: HashMap<MachinePathBuf, Option<MachinePathBuf>>,
     /// The projects whose worktrees show.
-    expanded: BTreeSet<PathBuf>,
+    expanded: BTreeSet<MachinePathBuf>,
     /// The colors of closed projects that have shown.
-    colors: RefCell<HashMap<PathBuf, usize>>,
+    colors: RefCell<HashMap<MachinePathBuf, usize>>,
     /// What the rows show of the projects.
     watched: HashMap<EntityId, Subscription>,
     /// The open list. The row that the keys are at is the folded one's too.
@@ -510,8 +510,8 @@ impl ProjectSidebar {
         let mut pinned = crate::pinned::pinned();
         pinned.retain(|root| groups.of(root).is_none());
         // Those with an open worktree are in the list as open ones are.
-        let is_open = |root: &PathBuf| projects.iter().any(|project| project.root == *root || project.main.as_ref() == Some(root));
-        let mut closed: Vec<PathBuf> = Vec::new();
+        let is_open = |root: &MachinePathBuf| projects.iter().any(|project| project.root == *root || project.main.as_ref() == Some(root));
+        let mut closed: Vec<MachinePathBuf> = Vec::new();
         self.used.clear();
         for recent in jolt_settings::recent_projects::recent_projects() {
             self.used.insert(recent.path.clone(), recent.activation_timestamp);
@@ -549,7 +549,7 @@ impl ProjectSidebar {
                 let is_waiting = projects.iter().any(|project| project.is_waiting && project.root == row.root);
                 !is_waiting && self.row(&row.root).is_none()
             };
-            let opened: Vec<PathBuf> = rows.iter().filter(is_new).filter_map(|row| row.main.clone()).collect();
+            let opened: Vec<MachinePathBuf> = rows.iter().filter(is_new).filter_map(|row| row.main.clone()).collect();
             self.rows = rows;
             for main in opened {
                 self.expand_project(&main, cx);
@@ -659,7 +659,8 @@ impl ProjectSidebar {
             };
             let worktrees = if let Item::Project(root) = &item { self.all_worktrees(root) } else { Vec::new() };
             items.extend(has.then_some(item));
-            let has = |root: &PathBuf| found.has_worktree(&self.name_of_worktree(root), self.branch_of_worktree(root).as_deref(), root);
+            let has =
+                |root: &MachinePathBuf| found.has_worktree(&self.name_of_worktree(root), self.branch_of_worktree(root).as_deref(), root);
             items.extend(worktrees.into_iter().filter(has).map(Item::Worktree));
         }
         items
@@ -760,11 +761,11 @@ impl ProjectSidebar {
         self.go_to(front.unwrap_or(Item::Place), cx);
     }
 
-    fn is_pinned(&self, root: &Path) -> bool {
+    fn is_pinned(&self, root: &MachinePath) -> bool {
         self.pinned.iter().any(|pinned| pinned == root)
     }
 
-    fn row(&self, root: &Path) -> Option<&Row> {
+    fn row(&self, root: &MachinePath) -> Option<&Row> {
         self.rows.iter().find(|row| row.root == root)
     }
 
@@ -772,7 +773,7 @@ impl ProjectSidebar {
         self.clones.iter().find(|row| row.cloning.entity_id() == id)
     }
 
-    fn color_of(&self, root: &Path) -> usize {
+    fn color_of(&self, root: &MachinePath) -> usize {
         *self.colors.borrow_mut().entry(root.to_owned()).or_insert_with(|| crate::project_widget::color_of(root))
     }
 
@@ -790,7 +791,7 @@ impl ProjectSidebar {
         }
     }
 
-    fn name_of_worktree(&self, root: &Path) -> SharedString {
+    fn name_of_worktree(&self, root: &MachinePath) -> SharedString {
         let known = self.worktree(root).map(|worktree| worktree.name.clone());
         known.or_else(|| self.branch_of_worktree(root)).unwrap_or_else(|| name_of(root))
     }
@@ -1064,7 +1065,7 @@ impl ProjectSidebar {
     }
 
     /// Takes a closed project out of the recent ones, and its worktrees, for which it would stay in the list.
-    fn forget(&self, root: &Path, cx: &mut App) {
+    fn forget(&self, root: &MachinePath, cx: &mut App) {
         for worktree in self.all_worktrees(root) {
             jolt_settings::recent_projects::remove(&worktree);
         }
@@ -1090,7 +1091,7 @@ impl ProjectSidebar {
         }
     }
 
-    fn show_row_menu(&mut self, root: PathBuf, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_row_menu(&mut self, root: MachinePathBuf, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let text = |id: &str, text: &'static str| ActionTexts::text(id, None, cx).unwrap_or(text.into());
         let mut others = MenuItem::new("CloseOtherProjects", text("CloseOtherProjects", "Close Other Projects"));
         others.set_enabled(self.rows.len() > 1);
@@ -1119,7 +1120,7 @@ impl ProjectSidebar {
     }
 
     /// What makes a worktree of the project's repository, if it has one that git may run in, and what shows those that there are.
-    fn worktree_entries(&self, root: &Path) -> Vec<MenuEntry> {
+    fn worktree_entries(&self, root: &MachinePath) -> Vec<MenuEntry> {
         if !self.has_repository(root) {
             return Vec::new();
         }
@@ -1129,11 +1130,11 @@ impl ProjectSidebar {
         std::iter::once(MenuEntry::Separator).chain([new].into_iter().chain(show).map(MenuEntry::Item)).collect()
     }
 
-    fn pin_text(&self, root: &Path) -> &'static str {
+    fn pin_text(&self, root: &MachinePath) -> &'static str {
         if self.is_pinned(root) { "Unpin" } else { "Pin" }
     }
 
-    fn toggle_pinned(&self, root: &Path, cx: &mut App) {
+    fn toggle_pinned(&self, root: &MachinePath, cx: &mut App) {
         projects_window::set_pinned(root.to_owned(), !self.is_pinned(root), cx);
     }
 
@@ -1159,7 +1160,7 @@ impl ProjectSidebar {
         ContextMenu::show(self, |this| &mut this.menu, entries, position, chosen, window, cx);
     }
 
-    fn show_closed_menu(&mut self, root: PathBuf, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_closed_menu(&mut self, root: MachinePathBuf, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let item = |id: &'static str, text: &'static str| MenuEntry::Item(MenuItem::new(id, text));
         let mut entries = vec![item("open", "Open")];
         entries.extend(self.place_entries(&root));
@@ -1352,7 +1353,7 @@ fn render_header(on_widget: &WidgetClick, cx: &App) -> Div {
 }
 
 /// Brings the project at `root` to the front, once the window has ended what it is doing.
-fn show(root: &Path, cx: &mut App) {
+fn show(root: &MachinePath, cx: &mut App) {
     let root = root.to_owned();
     projects_window::with_window(cx, |_, window, cx| crate::reopen_project(root, window.window_handle(), cx));
 }

@@ -7,13 +7,13 @@
 //! What the tooltip of a revision in a comparison's title tells of its commit.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use crate::git::Repository;
 use gpui::{App, Global, SharedString, Task};
 use jolt_git::Commit;
 use jolt_ui::notification_balloon::escape_html;
 use jolt_ui::popup_menu::ActionTexts;
+use jolt_util::machine_path::MachinePathBuf;
 
 /// `VcsUtil.MAX_COMMIT_MESSAGE_LENGTH` and `MAX_COMMIT_MESSAGE_LINES`.
 const MAX_LENGTH: usize = 50_000;
@@ -26,7 +26,7 @@ struct RevisionTooltips(HashMap<String, SharedString>);
 impl Global for RevisionTooltips {}
 
 /// The tooltip of the commit `hash` of the repository that `path` is in, none if git doesn't tell it.
-pub(crate) fn read(hash: &str, path: PathBuf, cx: &mut App) -> Task<Option<SharedString>> {
+pub(crate) fn read(hash: &str, path: MachinePathBuf, cx: &mut App) -> Task<Option<SharedString>> {
     if let Some(known) = cx.default_global::<RevisionTooltips>().0.get(hash) {
         return Task::ready(Some(known.clone()));
     }

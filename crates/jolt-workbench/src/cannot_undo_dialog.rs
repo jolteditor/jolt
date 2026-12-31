@@ -6,8 +6,6 @@
 
 //! The Cannot Undo dialog: the files that keep a change of several files from being undone.
 
-use std::path::PathBuf;
-
 use gpui::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
     SharedString, Size, Styled as _, WeakEntity, Window, div, px, size,
@@ -19,6 +17,7 @@ use jolt_ui::popup_menu::ActionTexts;
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::titled_separator::{SEPARATOR_LEFT_INSET, TitledSeparator};
 use jolt_ui::{ActiveTheme as _, FontMetrics};
+use jolt_util::machine_path::MachinePathBuf;
 
 use crate::dialogs::MESSAGE_ICON as ICON;
 use crate::editor_area::EditorArea;
@@ -37,7 +36,7 @@ struct CannotUndoDialog {
     lines: Vec<SharedString>,
     group: SharedString,
     /// What each is called, and where it is.
-    files: Vec<(String, PathBuf)>,
+    files: Vec<(String, MachinePathBuf)>,
     list: Entity<JbList>,
     area: WeakEntity<EditorArea>,
 }
@@ -163,7 +162,7 @@ impl Render for CannotUndoDialog {
 }
 
 /// Shows `text` with the `files` it is about, each with what it is called.
-pub(crate) fn show(text: &str, files: Vec<(String, PathBuf)>, area: WeakEntity<EditorArea>, window: &mut Window, cx: &mut App) {
+pub(crate) fn show(text: &str, files: Vec<(String, MachinePathBuf)>, area: WeakEntity<EditorArea>, window: &mut Window, cx: &mut App) {
     let lines = text.trim_start_matches("<html>").split("<br>").map(|line| line.trim().to_owned().into()).collect();
     let message = |key: &str, cx: &App| ActionTexts::message(IDE, key, &[], cx).unwrap_or_default();
     let (title, group) = (message("cannot.undo.title", cx), message("border.title.problem.files", cx).into());

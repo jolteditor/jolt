@@ -10,7 +10,6 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,6 +18,7 @@ use futures::future::join_all;
 use gpui::{App, BackgroundExecutor, Task, WeakEntity, Window};
 use jolt_editor::{ChangedText, CommandProvider, CommandRequest, ContextAction, Document, FoundCommand, Severity};
 use jolt_lsp::{Action, Client};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::language_servers::LanguageServers;
 use crate::refactoring::by_actions;
@@ -32,7 +32,7 @@ const EXTRACTIONS: [&str; 4] = ["IntroduceVariable", "IntroduceConstant", "Intro
 /// The commands of a file's editors.
 pub(crate) struct Commands {
     pub servers: WeakEntity<LanguageServers>,
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
 }
 
 /// What a server is to see in place of its text, which has more characters at `start`.
@@ -54,7 +54,13 @@ impl Supposed {
     }
 
     /// Asks a server about it, again if other questions interrupt that.
-    async fn ask<T>(&self, client: &Client, path: &Path, executor: &BackgroundExecutor, question: impl AsyncFn(&Client) -> T) -> Option<T> {
+    async fn ask<T>(
+        &self,
+        client: &Client,
+        path: &MachinePath,
+        executor: &BackgroundExecutor,
+        question: impl AsyncFn(&Client) -> T,
+    ) -> Option<T> {
         for _ in 0..TRIES {
             let added = self.added(&client.text(path)?)?;
             if let Some(supposition) = client.suppose(path, added) {
@@ -70,7 +76,7 @@ impl Supposed {
 }
 
 /// The fixes of the errors in the places' lines and of other problems at the places, and what else can be done there.
-async fn actions_at(client: &Client, path: &Path, places: &[usize]) -> Vec<(Option<Severity>, Action)> {
+async fn actions_at(client: &Client, path: &MachinePath, places: &[usize]) -> Vec<(Option<Severity>, Action)> {
     let Some(text) = client.text(path) else { return Vec::new() };
     let line = |offset: usize| text.char_to_line(offset.min(text.len_chars()));
     let mut fixes = Vec::new();
@@ -97,7 +103,7 @@ async fn actions_at(client: &Client, path: &Path, places: &[usize]) -> Vec<(Opti
 }
 
 /// The refactorings that a server can do, with what is to be selected for them.
-async fn refactorings_of(client: &Client, path: &Path, request: &CommandRequest) -> Vec<(&'static str, Range<usize>)> {
+async fn refactorings_of(client: &Client, path: &MachinePath, request: &CommandRequest) -> Vec<(&'static str, Range<usize>)> {
     let ranges = request.expression.iter().chain(&request.flow);
     let extractions = ranges.map(|range| async {
         let found = client.actions_of(path, range.clone(), &["refactor.extract"])?.await.ok()?.actions;

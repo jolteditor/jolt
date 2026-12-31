@@ -7,9 +7,8 @@
 
 //! The Find tool window's tabs: a search each.
 
-use std::path::{Path, PathBuf};
-
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, IntoElement, Render, WeakEntity, Window, div, prelude::*};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use jolt_editor::{DocumentChange, Editor};
 
@@ -31,7 +30,7 @@ pub(crate) enum UsageViewsEvent {
 }
 
 pub(crate) struct UsageViews {
-    root: PathBuf,
+    root: MachinePathBuf,
     area: WeakEntity<EditorArea>,
     contents: Contents<UsageView>,
     /// Searches that have found nothing yet, which have no tab, and whether each wants a new one.
@@ -42,7 +41,7 @@ pub(crate) struct UsageViews {
 impl EventEmitter<UsageViewsEvent> for UsageViews {}
 
 impl UsageViews {
-    pub fn new(root: PathBuf, area: WeakEntity<EditorArea>, cx: &mut App) -> Self {
+    pub fn new(root: MachinePathBuf, area: WeakEntity<EditorArea>, cx: &mut App) -> Self {
         Self { root, area, contents: Contents::new(cx), starting: Vec::new(), history: UsageHistory::default() }
     }
 
@@ -134,7 +133,7 @@ impl UsageViews {
         self.contents.selected().is_some_and(|tab| !tab.pinned)
     }
 
-    pub fn document_changed(&mut self, path: &Path, source: &Entity<Editor>, change: &DocumentChange, cx: &mut Context<Self>) {
+    pub fn document_changed(&mut self, path: &MachinePath, source: &Entity<Editor>, change: &DocumentChange, cx: &mut Context<Self>) {
         self.history.document_changed(path, change);
         for view in self.views().cloned().collect::<Vec<_>>() {
             view.update(cx, |view, cx| view.document_changed(path, source, change, cx));

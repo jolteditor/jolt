@@ -7,11 +7,10 @@
 
 //! What a tab of the log is filtered by, which is kept for the next time that the project is opened.
 
-use std::path::PathBuf;
-
 use gpui::App;
 use jolt_settings::LogProperties;
 use jolt_settings::log_properties::LogProperty;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 use jolt_vcs_log::{AppliedText, DateFilter, Filters};
 
 use jolt_util::strings::system_independent;
@@ -48,8 +47,9 @@ impl LogFilters {
             paths: values("structure"),
             root: values("roots")
                 .and_then(|values| values.into_iter().next())
-                .map(PathBuf::from)
-                .filter(|root| crate::files::exists(root, cx)),
+                .map(MachinePathBuf::from)
+                .filter(|root| crate::files::exists(root, cx))
+                .map(|root| crate::git::plain(&root)),
             no_merges: values("parent").is_some(),
         };
         let text = values("text").and_then(|values| values.into_iter().next()).filter(|text| !text.trim().is_empty());
@@ -71,7 +71,7 @@ impl LogFilters {
         keep("user", filters.user.clone());
         keep("date", filters.date.map(|date| vec![time(date.after), time(date.before)]));
         keep("structure", filters.paths.clone());
-        keep("roots", filters.root.as_deref().map(|root| vec![system_independent(root)]));
+        keep("roots", filters.root.as_deref().map(|root| vec![system_independent(MachinePath::new(root))]));
         // `VcsLogFilterObject.noMerges`: any number of parents up to one.
         keep("parent", filters.no_merges.then(|| vec!["null".to_owned(), "1".to_owned()]));
         keep("text", (!text.is_empty()).then(|| vec![text.text.clone()]));
@@ -85,14 +85,14 @@ impl LogFilters {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use jolt_util::machine_path::MachinePath;
 
     use super::*;
 
     #[gpui::test]
     fn what_is_kept_comes_back(cx: &mut gpui::TestAppContext) {
         let kept = |properties: &LogProperties| cx.update(|cx| LogFilters::kept(properties, cx));
-        let root = Path::new("/kept-filters-of-a-test");
+        let root = MachinePath::new("/kept-filters-of-a-test");
         jolt_settings::ProjectProperties::keep_in_memory(root);
         let [log, tab] = [LogProperties::of_log(root), LogProperties::of_tab(root, 1)];
         let none = LogFilters::default();

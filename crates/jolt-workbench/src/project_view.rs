@@ -21,11 +21,12 @@ mod nesting_dialog;
 mod dragging;
 mod options;
 mod presentation;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 use presentation::Presentation;
 pub(crate) use presentation::file_size;
 
-pub(crate) fn scratch_dir() -> Option<PathBuf> {
-    jolt_settings::scratch_folder()
+pub(crate) fn scratch_dir() -> Option<MachinePathBuf> {
+    jolt_settings::scratch_folder().map(Into::into)
 }
 /// The file color of the scope Non-Project Files, which excluded files are in
 /// (`NonProjectFilesScope.getDefaultColorName`, `FileColorManagerImpl.ourDefaultColors`).
@@ -38,7 +39,6 @@ mod scope;
 use scope::Model;
 pub(crate) use scope::{Pane, Sort};
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 
 use crate::file_statuses::FileStatuses;
 pub use crate::file_type::{file_icon, file_icon_for};
@@ -57,37 +57,37 @@ use jolt_ui::icons::{file_types, nodes};
 use jolt_ui::tree::{Tree, TreeEvent, TreeLayout, TreeNode};
 
 /// Emitted when the user opens a file from the tree.
-pub struct OpenFile(pub PathBuf);
+pub struct OpenFile(pub MachinePathBuf);
 
 pub struct SelectFile {
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     pub preview: bool,
 }
 impl EventEmitter<SelectFile> for ProjectView {}
 
 /// Emitted for a right click: the node it selected, if any, and where (`PopupHandler`).
 pub struct ShowContextMenu {
-    pub path: Option<PathBuf>,
+    pub path: Option<MachinePathBuf>,
     pub position: gpui::Point<gpui::Pixels>,
 }
 
 pub struct ProjectView {
-    root: PathBuf,
+    root: MachinePathBuf,
     model: Model,
     files: Entity<ProjectFiles>,
     /// Those that the rows were made from.
     revision: usize,
     rows: std::rc::Rc<std::cell::RefCell<Presentation>>,
     /// The files with errors.
-    problem_files: HashSet<PathBuf>,
-    states: HashMap<Pane, (HashSet<PathBuf>, Option<PathBuf>)>,
+    problem_files: HashSet<MachinePathBuf>,
+    states: HashMap<Pane, (HashSet<MachinePathBuf>, Option<MachinePathBuf>)>,
     follow: bool,
     single_files: bool,
     single_dirs: bool,
-    last_active: Option<PathBuf>,
+    last_active: Option<MachinePathBuf>,
     /// Whether the option for the scratches is on; the setting that allows them may be off.
     shows_scratches: bool,
-    tree: Entity<Tree<PathBuf>>,
+    tree: Entity<Tree<MachinePathBuf>>,
     navigation: Option<gpui::Task<()>>,
     expansion: Option<gpui::Task<()>>,
     /// Selects a file whose folders are being read.
@@ -96,8 +96,8 @@ pub struct ProjectView {
     look: Option<gpui::Task<()>>,
 }
 
-impl EventEmitter<jolt_ui::tree::TreeDrop<PathBuf>> for ProjectView {}
-impl EventEmitter<jolt_ui::tree::FilesDrop<PathBuf>> for ProjectView {}
+impl EventEmitter<jolt_ui::tree::TreeDrop<MachinePathBuf>> for ProjectView {}
+impl EventEmitter<jolt_ui::tree::FilesDrop<MachinePathBuf>> for ProjectView {}
 impl EventEmitter<OpenFile> for ProjectView {}
 impl EventEmitter<ShowContextMenu> for ProjectView {}
 
@@ -108,14 +108,14 @@ impl Focusable for ProjectView {
 }
 
 impl ProjectView {
-    pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(root: MachinePathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let location = location(&root);
         let bigger_font = jolt_ui::advanced_settings::BIGGER_FONT_IN_PROJECT_VIEW.is_on();
         let rows = std::rc::Rc::new(std::cell::RefCell::new(Presentation { bigger_font, ..Presentation::default() }));
         let renderer = {
             let rows = rows.clone();
             let (root, location) = (root.clone(), location.clone());
-            move |row: &jolt_ui::tree::TreeRow<PathBuf>, state: jolt_ui::tree::CellState, _: &mut Window, cx: &mut App| {
+            move |row: &jolt_ui::tree::TreeRow<MachinePathBuf>, state: jolt_ui::tree::CellState, _: &mut Window, cx: &mut App| {
                 // `ColoredTreeCellRenderer`: the speed search's matches marked in the name, the main
                 // text (the location and details are appended as other text).
                 let cell = project_cell(row, &root, &location, state.row_height, &rows.borrow(), cx);
@@ -166,9 +166,9 @@ impl ProjectView {
             window,
             cx,
         );
-        cx.subscribe(&tree, |_, _, event: &jolt_ui::tree::TreeDrop<PathBuf>, cx| cx.emit(event.clone())).detach();
-        cx.subscribe(&tree, |_, _, event: &jolt_ui::tree::FilesDrop<PathBuf>, cx| cx.emit(event.clone())).detach();
-        cx.subscribe(&tree, |this, tree, event: &TreeEvent<PathBuf>, cx| match event {
+        cx.subscribe(&tree, |_, _, event: &jolt_ui::tree::TreeDrop<MachinePathBuf>, cx| cx.emit(event.clone())).detach();
+        cx.subscribe(&tree, |_, _, event: &jolt_ui::tree::FilesDrop<MachinePathBuf>, cx| cx.emit(event.clone())).detach();
+        cx.subscribe(&tree, |this, tree, event: &TreeEvent<MachinePathBuf>, cx| match event {
             // Folders load their children when they expand.
             TreeEvent::ExpansionChanged(_) => this.rebuild(cx),
             // A folder without children is a leaf like a file, but doesn't open.
@@ -249,7 +249,7 @@ impl ProjectView {
         view.update_presentation(cx);
         if view.is_of_scratches() {
             view.model.opened = opened_files::listed();
-            view.tree.update(cx, |tree, cx| tree.expand_all_of([PathBuf::new()], cx));
+            view.tree.update(cx, |tree, cx| tree.expand_all_of([MachinePathBuf::new()], cx));
             view.look_for_opened(cx);
         }
         view.rebuild(cx);
@@ -257,7 +257,7 @@ impl ProjectView {
         view
     }
 
-    fn open(&mut self, path: &PathBuf, focus: bool, cx: &mut Context<Self>) {
+    fn open(&mut self, path: &MachinePathBuf, focus: bool, cx: &mut Context<Self>) {
         self.navigation = None;
         if focus {
             cx.emit(OpenFile(path.clone()));
@@ -267,7 +267,7 @@ impl ProjectView {
     }
 
     /// Whether a row is of a file.
-    fn is_file(&self, path: &Path) -> bool {
+    fn is_file(&self, path: &MachinePath) -> bool {
         !path.as_os_str().is_empty() && self.model.folders.is_folder(path) != Some(true)
     }
 
@@ -327,7 +327,7 @@ impl ProjectView {
         }));
     }
 
-    fn show_opened(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn show_opened(&mut self, files: Vec<MachinePathBuf>, cx: &mut Context<Self>) {
         if self.model.opened != files {
             self.model.opened = files;
             self.rebuild(cx);
@@ -335,7 +335,7 @@ impl ProjectView {
     }
 
     /// Adds those of the files in the editors that aren't scratch files to the list of files opened alone.
-    fn add_opened(&mut self, mut files: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn add_opened(&mut self, mut files: Vec<MachinePathBuf>, cx: &mut Context<Self>) {
         files.retain(|file| !file.starts_with(&self.root) && !self.model.opened.contains(file));
         if files.is_empty() {
             return;
@@ -343,17 +343,17 @@ impl ProjectView {
         opened_files::add(files.iter().cloned());
         let mut shown = opened_files::listed();
         shown.retain(|file| files.contains(file) || self.model.opened.contains(file));
-        self.tree.update(cx, |tree, cx| tree.expand_all_of([PathBuf::new()], cx));
+        self.tree.update(cx, |tree, cx| tree.expand_all_of([MachinePathBuf::new()], cx));
         self.show_opened(shown, cx);
     }
 
     /// Those of `files` that are in the list of files opened alone.
-    pub(crate) fn opened_among(&self, files: &[PathBuf]) -> Vec<PathBuf> {
+    pub(crate) fn opened_among(&self, files: &[MachinePathBuf]) -> Vec<MachinePathBuf> {
         files.iter().filter(|file| self.model.opened.contains(file)).cloned().collect()
     }
 
     /// Takes files off that list.
-    pub(crate) fn remove_opened(&mut self, files: &[PathBuf], cx: &mut Context<Self>) {
+    pub(crate) fn remove_opened(&mut self, files: &[MachinePathBuf], cx: &mut Context<Self>) {
         opened_files::remove(files);
         let mut left = self.model.opened.clone();
         left.retain(|file| !files.contains(file));
@@ -386,7 +386,7 @@ impl ProjectView {
         cx.try_global::<jolt_settings::PreviewTabs>().is_some_and(|v| v.0)
     }
 
-    fn scroll_to_source(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn scroll_to_source(&mut self, path: MachinePathBuf, cx: &mut Context<Self>) {
         let preview = Self::preview_enabled(cx);
         if !preview && !self.single_files {
             return;
@@ -411,12 +411,12 @@ impl ProjectView {
         self.tree.read(cx).popup_location()
     }
 
-    pub fn selected<'a>(&self, cx: &'a App) -> Option<&'a Path> {
-        self.tree.read(cx).selected().filter(|p| !p.as_os_str().is_empty()).map(PathBuf::as_path)
+    pub fn selected<'a>(&self, cx: &'a App) -> Option<&'a MachinePath> {
+        self.tree.read(cx).selected().filter(|p| !p.as_os_str().is_empty()).map(MachinePathBuf::as_path)
     }
 
     /// Every selected file and folder, in the order they were selected (`getSelectedPaths`).
-    pub fn selection(&self, cx: &App) -> Vec<PathBuf> {
+    pub fn selection(&self, cx: &App) -> Vec<MachinePathBuf> {
         self.tree.read(cx).selection_order().into_iter().filter(|p| !p.as_os_str().is_empty()).collect()
     }
 
@@ -436,14 +436,14 @@ impl ProjectView {
         !self.model.hide_excluded
     }
     fn changed_paths(&mut self, cx: &App) {
-        self.model.set_paths(&self.root, FileStatuses::changed(cx).map(Path::to_owned));
+        self.model.set_paths(&self.root, FileStatuses::changed(cx).map(MachinePath::to_owned));
     }
 
-    fn tree_root(&self) -> PathBuf {
+    fn tree_root(&self) -> MachinePathBuf {
         if self.pane() == Pane::Scratches
             && let Some(config) = jolt_settings::config_dir()
         {
-            return config.join("scratches");
+            return config.join("scratches").into();
         }
         self.root.clone()
     }
@@ -453,14 +453,14 @@ impl ProjectView {
     }
 
     /// Has the folders read that a file is in, so that the panes that can show it are known.
-    pub fn look_up(&self, path: &Path, cx: &mut App) {
-        let inside = path.ancestors().skip(1).take_while(|folder| folder.starts_with(&self.root)).map(Path::to_owned);
+    pub fn look_up(&self, path: &MachinePath, cx: &mut App) {
+        let inside = path.ancestors().skip(1).take_while(|folder| folder.starts_with(&self.root)).map(MachinePath::to_owned);
         self.files.update(cx, |files, cx| files.load(inside.collect::<Vec<_>>(), cx));
     }
 
     /// The panes that can show `path` (`ProjectViewSelectInTarget.canSelect`, `ScopePaneSelectInTarget.isSubIdSelectable`); the
     /// scopes are for files. `tabs` are the open files.
-    pub fn panes_with(&self, path: &Path, tabs: Vec<PathBuf>, cx: &App) -> Vec<Pane> {
+    pub fn panes_with(&self, path: &MachinePath, tabs: Vec<MachinePathBuf>, cx: &App) -> Vec<Pane> {
         let folders = self.files.read(cx).folders().clone();
         let is_dir = folders.is_folder(path).unwrap_or_default();
         let is_scratch = scratch_dir().is_some_and(|folder| path.starts_with(folder));
@@ -481,7 +481,7 @@ impl ProjectView {
         Pane::ALL.into_iter().filter(|pane| accepts(*pane)).collect()
     }
 
-    pub fn switch(&mut self, pane: Pane, tabs: Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub fn switch(&mut self, pane: Pane, tabs: Vec<MachinePathBuf>, cx: &mut Context<Self>) {
         if self.pane() == pane {
             return;
         }
@@ -559,7 +559,7 @@ impl ProjectView {
         let Some(mut anchor) = self.tree.read(cx).selected().cloned() else { return };
         if anchor.as_os_str().is_empty() {
             let Some(dir) = scratch_dir() else { return };
-            self.tree.update(cx, |tree, cx| tree.expand_all_of([PathBuf::new()], cx));
+            self.tree.update(cx, |tree, cx| tree.expand_all_of([MachinePathBuf::new()], cx));
             if self.is_of_scratches() {
                 return self.rebuild(cx);
             }
@@ -627,25 +627,25 @@ impl ProjectView {
     }
 
     /// Reads the folders again and selects `path`, its folders expanded (`ProjectView.selectPsiElement`).
-    pub fn select(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub fn select(&mut self, path: &MachinePath, cx: &mut Context<Self>) {
         let mut root = self.tree_root();
         let is_opened = self.pane() == Pane::Project && self.model.opened.iter().any(|file| file == path);
         if is_opened {
-            self.tree.update(cx, |tree, cx| tree.expand_all_of([PathBuf::new()], cx));
+            self.tree.update(cx, |tree, cx| tree.expand_all_of([MachinePathBuf::new()], cx));
         } else if self.pane() == Pane::Project
             && !self.model.hide_scratches
             && let Some(s) = scratch_dir()
             && path.starts_with(&s)
         {
             root = s;
-            self.tree.update(cx, |tree, cx| tree.expand_all_of([PathBuf::new()], cx));
+            self.tree.update(cx, |tree, cx| tree.expand_all_of([MachinePathBuf::new()], cx));
         }
         if !is_opened && !path.starts_with(&root) {
             return;
         }
-        let folders: Vec<PathBuf> = match is_opened {
+        let folders: Vec<MachinePathBuf> = match is_opened {
             true => Vec::new(),
-            false => path.ancestors().skip(1).take_while(|folder| folder.starts_with(&root)).map(Path::to_path_buf).collect(),
+            false => path.ancestors().skip(1).take_while(|folder| folder.starts_with(&root)).map(MachinePath::to_path_buf).collect(),
         };
         let (path, inside) = (path.to_owned(), folders.clone());
         match self.files.update(cx, |files, cx| files.known(folders, cx)) {
@@ -659,7 +659,7 @@ impl ProjectView {
         }
     }
 
-    fn select_known(&mut self, path: &Path, folders: Vec<PathBuf>, is_opened: bool, cx: &mut Context<Self>) {
+    fn select_known(&mut self, path: &MachinePath, folders: Vec<MachinePathBuf>, is_opened: bool, cx: &mut Context<Self>) {
         self.take_folders(cx);
         let known = &self.model.folders;
         let is_shown = || !known.is_gone(path) && self.model.accepts(path, known.is_folder(path) == Some(true), known.is_excluded(path));
@@ -693,7 +693,7 @@ impl ProjectView {
     }
 
     /// Reads the folders again after files have been given other names or places. One that keeps its folder is the same node.
-    pub(crate) fn relocated(&mut self, moves: &[(PathBuf, PathBuf)], cx: &mut Context<Self>) {
+    pub(crate) fn relocated(&mut self, moves: &[(MachinePathBuf, MachinePathBuf)], cx: &mut Context<Self>) {
         let renamed: Vec<_> = moves.iter().filter(|(old, new)| old.parent() == new.parent()).cloned().collect();
         self.tree.update(cx, |tree, _| {
             tree.rename_ids(|id| {
@@ -735,7 +735,7 @@ impl ProjectView {
     }
 
     /// Greys the rows of what is cut to the clipboard.
-    pub(crate) fn set_cut(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub(crate) fn set_cut(&mut self, paths: Vec<MachinePathBuf>, cx: &mut Context<Self>) {
         let cut: HashSet<_> = paths.into_iter().collect();
         if self.rows.borrow().cut != cut {
             self.rows.borrow_mut().cut = cut;
@@ -794,7 +794,7 @@ impl ProjectView {
     pub fn describe(&self, cx: &App) -> Vec<String> {
         let tree = self.tree.read(cx);
         let rows = self.rows.borrow();
-        let row = |row: &jolt_ui::tree::TreeRow<PathBuf>| {
+        let row = |row: &jolt_ui::tree::TreeRow<MachinePathBuf>| {
             let mark = if tree.is_selected(&row.id) { "* " } else { "" };
             let location = rows.locations.get(&row.id).map(|text| format!("\t{}", text.trim())).unwrap_or_default();
             format!("{}{mark}{}{location}", "  ".repeat(row.depth), rows.name(&row.id))
@@ -816,8 +816,8 @@ impl Render for ProjectView {
 /// A row's cell (`ProjectViewNode` presentation): the project folder in bold with its location, a
 /// folder or file with its icon, a changed file in its status's color.
 fn project_cell(
-    row: &jolt_ui::tree::TreeRow<PathBuf>,
-    root: &Path,
+    row: &jolt_ui::tree::TreeRow<MachinePathBuf>,
+    root: &MachinePath,
     location: &gpui::SharedString,
     height: f32,
     rows: &Presentation,
@@ -873,13 +873,13 @@ fn problem_attributes(cx: &App) -> Option<jolt_theme::TextAttributes> {
 }
 
 /// The color of a file's or folder's name: its status's (`ProjectViewNode.getFileStatus`), else the tree's.
-pub(crate) fn file_color(path: &Path, file: bool, cx: &App) -> gpui::Hsla {
+pub(crate) fn file_color(path: &MachinePath, file: bool, cx: &App) -> gpui::Hsla {
     let color = if file { FileStatuses::color(path, cx) } else { FileStatuses::folder_color(path, cx) };
     color.unwrap_or_else(|| tree_theme::foreground(cx.theme()))
 }
 
 /// The cell of a file or folder with its icon, before its name. A `height` of 0 only measures it.
-pub(crate) fn file_cell(path: &Path, file: bool, folders: &Folders, height: f32) -> ColoredCell {
+pub(crate) fn file_cell(path: &MachinePath, file: bool, folders: &Folders, height: f32) -> ColoredCell {
     let excluded = height != 0. && folders.is_excluded(path);
     let icon = if !file && excluded {
         // `SourceRootIconProvider.getIconIfExcluded`.
@@ -902,14 +902,14 @@ pub(crate) fn file_cell(path: &Path, file: bool, folders: &Folders, height: f32)
 }
 
 /// The text after a node's name that tells where it is.
-fn location(path: &Path) -> gpui::SharedString {
+fn location(path: &MachinePath) -> gpui::SharedString {
     // `PresentationData.getLocationPrefix`: a space and a thin space before the location.
     format!(" \u{2009}{}", display_location(path)).into()
 }
 
 /// `~/Projects/jolt` style location for the root node.
-fn display_location(path: &Path) -> String {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+fn display_location(path: &MachinePath) -> String {
+    let home = std::env::var_os("HOME").map(MachinePathBuf::from);
     match home.as_deref().and_then(|home| path.strip_prefix(home).ok()) {
         Some(relative) => format!("~/{}", relative.display()),
         None => path.display().to_string(),
@@ -922,7 +922,7 @@ mod tests {
 
     #[test]
     fn expand_only_selected_subtree() {
-        let root = PathBuf::from("/p");
+        let root = MachinePathBuf::from("/p");
         let selected = root.join("src");
         let folders = [
             Folders::of_test(&root, &["src/", "other/"]),

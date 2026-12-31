@@ -5,11 +5,11 @@
 //! Dragging bookmarks and lists in the Bookmarks tool window, and files onto it.
 
 use std::collections::HashSet;
-use std::path::Path;
 
 use gpui::App;
 use jolt_ui::DropPlace;
 use jolt_ui::tree::{AtRow, DraggedOver, Dragging, FilesDrop, TreeDrop};
+use jolt_util::machine_path::MachinePath;
 
 use super::model::{Bookmark, GroupId, Occurrence};
 use super::tree::{NodeId, Rows};
@@ -35,7 +35,8 @@ impl Attached {
         }
         let lines = bookmarks.iter().filter(|one| one.bookmark.is_line()).count();
         if groups_lines && lines > 0 {
-            let mut files: HashSet<&Path> = bookmarks.iter().filter(|one| one.bookmark.is_line()).map(|one| one.bookmark.path()).collect();
+            let mut files: HashSet<&MachinePath> =
+                bookmarks.iter().filter(|one| one.bookmark.is_line()).map(|one| one.bookmark.path()).collect();
             if lines < bookmarks.len() {
                 for one in &bookmarks {
                     if let Bookmark::File(path) = &one.bookmark {

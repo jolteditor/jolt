@@ -31,7 +31,7 @@ fn does_not_panic(cx: &mut TestAppContext, mut random: StdRng) {
         cx.set_global(PipetteScreen(Rc::new(NoScreen)));
         crate::dialog::bind_keys(cx);
         crate::storage::load(cx);
-        cx.set_global(crate::ProjectRoot(Some(project)));
+        cx.set_global(crate::ProjectRoot(Some(project.into())));
     });
     let mut pages = Vec::new();
     ids(&build_tree(&bundles()), &mut pages);

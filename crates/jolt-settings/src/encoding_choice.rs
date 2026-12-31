@@ -5,7 +5,6 @@
 
 //! The encodings to choose from for a file, and what comes of each.
 
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -15,6 +14,7 @@ use jolt_editor::charset::{Charset, Detected};
 use jolt_editor::document::{FileFormat, decode_in};
 use jolt_ui::list_popup::{ListEntry, ListItem};
 use jolt_ui::popup_menu::ActionTexts;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::encodings;
 
@@ -60,12 +60,12 @@ pub fn message(key: &str, args: &[&str], cx: &App) -> SharedString {
 }
 
 /// `checkCanConvert`: why the text can't be written in another encoding; `declared` is the one that it says it is in.
-pub fn refuses_to_convert(path: &Path, declared: Option<Charset>) -> Option<Refusal> {
+pub fn refuses_to_convert(path: &MachinePath, declared: Option<Charset>) -> Option<Refusal> {
     declared.map(|_| Refusal::ByFile).or_else(|| is_properties(path).then_some(Refusal::ByFileType(PROPERTIES)))
 }
 
 /// `checkCanReload`: why the file can't be read in another one.
-pub fn refuses_to_reload(path: &Path, declared: Option<Charset>, detected: Option<Detected>) -> Option<Refusal> {
+pub fn refuses_to_reload(path: &MachinePath, declared: Option<Charset>, detected: Option<Detected>) -> Option<Refusal> {
     match detected {
         Some(Detected::Bom) => Some(Refusal::ByBom),
         Some(Detected::Bytes) => Some(Refusal::ByBytes),
@@ -74,13 +74,13 @@ pub fn refuses_to_reload(path: &Path, declared: Option<Charset>, detected: Optio
 }
 
 /// Whether files with this path may refuse other encodings in every way: properties files, and those whose text says what it is in.
-pub fn may_refuse(path: &Path) -> bool {
+pub fn may_refuse(path: &MachinePath) -> bool {
     is_properties(path) || jolt_editor::document::may_declare_charset(path)
 }
 
 /// A file as it is now, on the disk and in its editor.
 pub struct Subject {
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     /// The file's.
     pub bytes: Vec<u8>,
     pub text: Arc<Document>,
@@ -92,7 +92,7 @@ pub struct Subject {
 
 impl Subject {
     /// The file with what the disk has; none if that is no text.
-    pub fn of(path: &Path, bytes: Vec<u8>) -> Option<Self> {
+    pub fn of(path: &MachinePath, bytes: Vec<u8>) -> Option<Self> {
         let text = jolt_editor::document::decode(&bytes, path)?;
         Some(Self {
             path: path.to_owned(),
@@ -164,7 +164,7 @@ impl Subject {
 #[derive(Clone)]
 pub enum Target {
     File(Rc<Subject>),
-    Folder(PathBuf),
+    Folder(MachinePathBuf),
     /// What goes for files without an encoding of their own; it can be taken away too.
     Default,
 }
@@ -191,7 +191,7 @@ impl Target {
 
     /// `createCharsetsActionGroup`: the encodings that are chosen most, without the one there is, and all of them in the group
     /// after them; or that group.
-    pub fn entries(&self, group: Option<&str>, root: Option<&Path>, cx: &App) -> Vec<ListEntry> {
+    pub fn entries(&self, group: Option<&str>, root: Option<&MachinePath>, cx: &App) -> Vec<ListEntry> {
         if group == Some(MORE) {
             return Charset::all().into_iter().map(|charset| self.item(charset)).collect();
         }

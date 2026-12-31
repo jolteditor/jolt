@@ -38,7 +38,7 @@ impl EditorArea {
     }
 
     /// Shows a file's bookmarks in its editors, and has them follow its text.
-    pub(super) fn show_bookmarks(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub(super) fn show_bookmarks(&mut self, path: &MachinePath, cx: &mut Context<Self>) {
         let Some(editor) = self.cached_editor(path) else { return };
         let document = editor.read(cx).document().clone();
         self.bookmarks.update(cx, |bookmarks, cx| bookmarks.follow(path, &document, cx));
@@ -73,7 +73,7 @@ impl EditorArea {
         &mut self,
         id: &str,
         editor: &Entity<Editor>,
-        path: &Path,
+        path: &MachinePath,
         line: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -83,7 +83,7 @@ impl EditorArea {
         self.perform_on_bookmark(id, context, Some(editor), place, window, cx)
     }
 
-    pub(super) fn line_bookmark_state(&self, path: &Path, line: usize, cx: &App) -> BookmarkState {
+    pub(super) fn line_bookmark_state(&self, path: &MachinePath, line: usize, cx: &App) -> BookmarkState {
         BookmarkState::new(Some(BookmarkContext::One(Bookmark::line(path, line))), self.bookmarks.read(cx))
     }
 
@@ -91,7 +91,7 @@ impl EditorArea {
     pub(crate) fn bookmark_clicked(
         &mut self,
         editor: &Entity<Editor>,
-        path: &Path,
+        path: &MachinePath,
         line: usize,
         click: BookmarkClick,
         cx: &mut Context<Self>,

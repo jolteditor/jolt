@@ -6,8 +6,8 @@
 //! What a call takes (`textDocument/signatureHelp`), and which of it the caret is at.
 
 use std::ops::Range;
-use std::path::Path;
 
+use jolt_util::machine_path::MachinePath;
 use lsp_types::*;
 
 use crate::client::Client;
@@ -70,7 +70,7 @@ impl Client {
     }
 
     /// Asks what the call at `offset` of an open file takes.
-    pub fn signatures(&self, path: &Path, offset: usize) -> Option<impl Future<Output = Option<Signatures>> + Send + use<>> {
+    pub fn signatures(&self, path: &MachinePath, offset: usize) -> Option<impl Future<Output = Option<Signatures>> + Send + use<>> {
         self.capabilities().signature_help_provider?;
         let text = self.text(path)?;
         let place = TextDocumentPositionParams::new(

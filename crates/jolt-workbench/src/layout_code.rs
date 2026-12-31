@@ -17,7 +17,6 @@ mod edits;
 mod files_dialogs;
 
 use std::ops::Range;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -31,6 +30,7 @@ use jolt_ui::PerformAction;
 use jolt_ui::balloon::Position;
 use jolt_ui::editor_hint::{EditorHint, HintLink};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::editor_area::{Base, FileChanges};
 use crate::language_servers::LanguageServers;
@@ -124,7 +124,7 @@ impl LanguageServers {
     fn ask(
         &self,
         step: Step,
-        path: &Path,
+        path: &MachinePath,
         text: &Arc<Document>,
         part: &Part,
         cx: &App,
@@ -173,7 +173,7 @@ impl LanguageServers {
 /// What an action of a server for all of a file changes in it.
 fn source_edits(
     client: &Client,
-    path: &Path,
+    path: &MachinePath,
     text: &Arc<Document>,
     source: SourceAction,
 ) -> Option<LocalBoxFuture<'static, Result<Edits, String>>> {
@@ -213,7 +213,7 @@ pub(crate) struct Done {
 /// one; none if the text was edited meanwhile, which ends it.
 pub(crate) async fn lay_out_editor(
     servers: &WeakEntity<LanguageServers>,
-    path: &Path,
+    path: &MachinePath,
     editor: &Entity<Editor>,
     text: Arc<Document>,
     steps: Vec<(Step, Part)>,
@@ -243,7 +243,7 @@ pub(crate) async fn lay_out_editor(
 /// the text, and gives the text after them; it ends with none from it.
 async fn lay_out(
     servers: &WeakEntity<LanguageServers>,
-    path: &Path,
+    path: &MachinePath,
     text: Arc<Document>,
     steps: Vec<(Step, Part)>,
     mut change: impl FnMut(Step, &Arc<Document>, &Edits, &mut AsyncWindowContext) -> Option<Arc<Document>>,
@@ -311,13 +311,19 @@ fn selection(editor: &Entity<Editor>, cx: &App) -> Option<Range<usize>> {
 }
 
 /// What `HEAD` has of a file.
-pub(crate) fn base_of(path: &Path, cx: &mut App) -> gpui::Task<Base> {
+pub(crate) fn base_of(path: &MachinePath, cx: &mut App) -> gpui::Task<Base> {
     let (repository, path) = (crate::git::Repository::discover(path, cx), path.to_path_buf());
     cx.background_spawn(async move { Base::of(repository.as_ref(), &path).await })
 }
 
 /// `ReformatCodeAction` in an editor: the selected text, or what the dialog was last told.
-pub(crate) fn reformat(servers: &WeakEntity<LanguageServers>, path: &Path, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
+pub(crate) fn reformat(
+    servers: &WeakEntity<LanguageServers>,
+    path: &MachinePath,
+    editor: Entity<Editor>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let last = LastRun::load();
     let (servers, path) = (servers.clone(), path.to_path_buf());
     let options = move |part: Part| Options { part, optimizes_imports: last.optimizes_imports, cleans_up: false };
@@ -341,7 +347,14 @@ pub(crate) fn reformat(servers: &WeakEntity<LanguageServers>, path: &Path, edito
 }
 
 /// `FileInEditorProcessor.processCode`, once the file may be changed.
-fn run(servers: WeakEntity<LanguageServers>, path: PathBuf, editor: Entity<Editor>, options: Options, window: &mut Window, cx: &mut App) {
+fn run(
+    servers: WeakEntity<LanguageServers>,
+    path: MachinePathBuf,
+    editor: Entity<Editor>,
+    options: Options,
+    window: &mut Window,
+    cx: &mut App,
+) {
     editor.update(cx, |editor, cx| {
         let start = move |_: &mut Editor, window: &mut Window, cx: &mut gpui::Context<Editor>| {
             let editor = cx.entity();
@@ -353,7 +366,7 @@ fn run(servers: WeakEntity<LanguageServers>, path: PathBuf, editor: Entity<Edito
 
 fn run_writable(
     servers: WeakEntity<LanguageServers>,
-    path: PathBuf,
+    path: MachinePathBuf,
     editor: Entity<Editor>,
     options: Options,
     window: &mut Window,

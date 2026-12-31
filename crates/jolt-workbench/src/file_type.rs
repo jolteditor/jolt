@@ -4,12 +4,12 @@
 //! The types of files with their icons, and those that only the content tells.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use gpui::App;
 use jolt_protocol::CheckTextFiles;
 use jolt_ui::icons::{file_types, nodes};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::workers;
 
@@ -51,21 +51,21 @@ pub(crate) fn icon_of(file_type: &FileType) -> &'static str {
 
 /// A file's type: by its name, or for a name without a known type by its content (`FileTypeManagerImpl`
 /// detects plain text in files of unknown type).
-pub(crate) fn of_file(path: &Path) -> &'static FileType {
+pub(crate) fn of_file(path: &MachinePath) -> &'static FileType {
     let name = path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
     of_name(&name).unwrap_or_else(|| if holds_text(path) { &PLAIN_TEXT } else { &UNKNOWN })
 }
 
 /// Which files without a known type hold text, as the worker found them. `None` for those that it was asked about
 /// (`FileTypeDetectionService` keeps it with the file).
-static DETECTED: LazyLock<Mutex<HashMap<PathBuf, Option<bool>>>> = LazyLock::new(Mutex::default);
+static DETECTED: LazyLock<Mutex<HashMap<MachinePathBuf, Option<bool>>>> = LazyLock::new(Mutex::default);
 
-fn detected() -> MutexGuard<'static, HashMap<PathBuf, Option<bool>>> {
+fn detected() -> MutexGuard<'static, HashMap<MachinePathBuf, Option<bool>>> {
     DETECTED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Not before the worker has told, for which the windows are drawn again.
-fn holds_text(path: &Path) -> bool {
+fn holds_text(path: &MachinePath) -> bool {
     if let Some(known) = detected().get(path) {
         return known.unwrap_or_default();
     }
@@ -83,17 +83,17 @@ fn holds_text(path: &Path) -> bool {
 }
 
 /// Has the files looked at again that have changed: these and those in them.
-pub(crate) fn forget_detected(has_changed: impl Fn(&Path) -> bool) {
+pub(crate) fn forget_detected(has_changed: impl Fn(&MachinePath) -> bool) {
     detected().retain(|path, _| !has_changed(path));
 }
 
 /// The icon of a file: its type's, with a mark for a scratch file.
-pub fn file_icon_for(path: &Path) -> &'static str {
+pub fn file_icon_for(path: &MachinePath) -> &'static str {
     patched_icon(path, icon_of(of_file(path)))
 }
 
 /// `ScratchRootType.patchIcon`, over a file's own icon.
-pub(crate) fn patched_icon(path: &Path, icon: &'static str) -> &'static str {
+pub(crate) fn patched_icon(path: &MachinePath, icon: &'static str) -> &'static str {
     if crate::scratches::is_scratch(path) { jolt_ui::scratch_icon(icon) } else { icon }
 }
 

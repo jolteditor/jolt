@@ -499,6 +499,8 @@ pub(crate) fn debug_rejected(spec: &str, window: &mut Window, cx: &mut App) -> R
 
 #[cfg(test)]
 mod tests {
+    use jolt_util::machine_path::MachinePath;
+
     use super::*;
     use crate::push_dialog::PushSource;
     use crate::test_support::{diverged_project, git, load_texts};
@@ -553,7 +555,7 @@ mod tests {
         let (_folder, _others, repository) = diverged_project();
         let at = crate::test_support::on_worker(&repository, cx);
         let root = repository.root().to_owned();
-        let known = git(&root, &["rev-parse", "origin/work"]);
+        let known = git(MachinePath::new(&root), &["rev-parse", "origin/work"]);
 
         // The last commit there isn't known here.
         let plain = push(&at, ForceMode::None, &known, cx);
@@ -571,7 +573,7 @@ mod tests {
         assert_eq!((actions, has_help), (vec!["Force push anyway".to_owned(), "Fetch and review\u{2026}".to_owned()], true));
 
         // Once they are fetched it can tell what a force push replaces.
-        git(&root, &["fetch", "-q", "origin"]);
+        git(MachinePath::new(&root), &["fetch", "-q", "origin"]);
         let (text, actions, has_help) = told(&plain, cx).await;
         assert_eq!(text, "<b>Push rejected</b><br/>Push to origin/work was rejected. origin/work has 2 commits that are not in main.");
         assert_eq!((actions, has_help), (vec!["Force push\u{2026}".to_owned()], false));
@@ -583,11 +585,14 @@ mod tests {
         let (text, actions, _) = told(&derived, cx).await;
         assert_eq!((text.as_str(), actions.len()), ("<b>Push rejected</b><br/>Push to origin/work was rejected", 0));
 
-        let now = git(&root, &["rev-parse", "origin/work"]);
+        let now = git(MachinePath::new(&root), &["rev-parse", "origin/work"]);
         let forced = push(&at, ForceMode::WithLease, &now, cx);
         let (text, ..) = told(&forced, cx).await;
         assert_eq!(text, "<b>Force pushed main to origin/work</b><br/>");
-        assert_eq!(git(&root, &["ls-remote", "origin", "work"]).split('\t').next(), Some(&*git(&root, &["rev-parse", "main"])));
+        assert_eq!(
+            git(MachinePath::new(&root), &["ls-remote", "origin", "work"]).split('\t').next(),
+            Some(&*git(MachinePath::new(&root), &["rev-parse", "main"]))
+        );
     }
 
     #[gpui::test]
@@ -609,11 +614,11 @@ mod tests {
         let (_folder, _others, repository) = diverged_project();
         let at = crate::test_support::on_worker(&repository, cx);
         let push = push(&at, ForceMode::Force, "", cx);
-        let before = git(repository.root(), &["ls-remote", "origin", "work"]);
+        let before = git(MachinePath::new(repository.root()), &["ls-remote", "origin", "work"]);
         let progress = Progress::default();
         progress.cancel();
         assert!(cx.spawn(async move |mut cx| push.execute(&progress, &mut cx).await).await.is_none());
-        assert_eq!(git(repository.root(), &["ls-remote", "origin", "work"]), before);
+        assert_eq!(git(MachinePath::new(repository.root()), &["ls-remote", "origin", "work"]), before);
     }
 
     #[gpui::test]

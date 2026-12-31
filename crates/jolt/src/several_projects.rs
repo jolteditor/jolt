@@ -1,10 +1,9 @@
 //! Several projects in one window.
 
-use std::path::{Path, PathBuf};
-
 use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
 use jolt_settings::trusted_projects::{self, TrustedState};
 use jolt_ui::PerformAction;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 use jolt_workbench::{LastOpen, OpenProjects, Showing, SidebarState};
 
 use crate::random_input::{own_folder, run_alone, start};
@@ -57,7 +56,7 @@ fn sidebar(cx: &TestAppContext) -> Vec<String> {
     lines
 }
 
-fn unsaved(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<PathBuf> {
+fn unsaved(window: AnyWindowHandle, cx: &mut TestAppContext) -> Vec<MachinePathBuf> {
     window.update(cx, |_, window, cx| jolt_workbench::unsaved_files(window, cx)).expect("it is open").expect("it shows a project")
 }
 
@@ -70,13 +69,13 @@ fn one_window(cx: &mut TestAppContext) {
     for root in &roots {
         std::fs::create_dir(root).expect("a folder");
         std::fs::write(root.join("text.txt"), "text\n").expect("a file");
-        cx.update(|cx| jolt_settings::trusted_projects::set_trusted(root, true, cx));
+        cx.update(|cx| jolt_settings::trusted_projects::set_trusted(MachinePath::new(root), true, cx));
     }
     // All at once: the first one's window is not there yet when the others are asked for.
     let showings = [Showing::InFront, Showing::InFront, Showing::Behind];
     cx.update(|cx| {
         for (root, showing) in roots.iter().zip(showings) {
-            jolt_workbench::open_project(root.clone(), showing, |_, _, _| {}, cx);
+            jolt_workbench::open_project(root.clone().into(), showing, |_, _, _| {}, cx);
         }
     });
     cx.run_until_parked_with_frame();
@@ -125,8 +124,8 @@ fn one_window(cx: &mut TestAppContext) {
     }
 
     // The focus is where it was in each.
-    let text = |root: &Path| std::fs::read_to_string(root.join("text.txt")).expect("the file");
-    window.update(cx, |_, window, cx| jolt_workbench::open_in(window, roots[1].join("text.txt"), cx)).expect("it is open");
+    let text = |root: &MachinePath| std::fs::read_to_string(root.join("text.txt").as_local().unwrap()).expect("the file");
+    window.update(cx, |_, window, cx| jolt_workbench::open_in(window, roots[1].join("text.txt").into(), cx)).expect("it is open");
     cx.run_until_parked_with_frame();
     let type_text = |text: &str, cx: &mut TestAppContext| {
         VisualTestContext::from_window(window, cx).simulate_input(text);
@@ -140,7 +139,7 @@ fn one_window(cx: &mut TestAppContext) {
     type_text("nowhere", cx);
     perform("NextProjectWindow", window, cx);
     assert_eq!(open(cx), ["A", "b", "c"]);
-    window.update(cx, |_, window, cx| jolt_workbench::open_in(window, roots[0].join("text.txt"), cx)).expect("it is open");
+    window.update(cx, |_, window, cx| jolt_workbench::open_in(window, roots[0].join("text.txt").into(), cx)).expect("it is open");
     cx.run_until_parked_with_frame();
     type_text("0", cx);
     perform("NextProjectWindow", window, cx);
@@ -149,23 +148,23 @@ fn one_window(cx: &mut TestAppContext) {
     type_text("3", cx);
     // Of all projects, in front or not.
     assert!(save_all(cx));
-    assert_eq!([&roots[0], &roots[1], &roots[2]].map(|root| text(root)), ["03text\n", "12text\n", "text\n"]);
+    assert_eq!([&roots[0], &roots[1], &roots[2]].map(|root| text(MachinePath::new(root))), ["03text\n", "12text\n", "text\n"]);
 
     // A project that is open comes to the front.
-    cx.update(|cx| jolt_workbench::open_or_activate(roots[1].clone(), cx));
+    cx.update(|cx| jolt_workbench::open_or_activate(roots[1].clone().into(), cx));
     cx.run_until_parked_with_frame();
     assert_eq!((cx.windows().len(), open(cx)), (1, vec!["a".into(), "B".into(), "c".into()]));
     // Closing one saves its files, lets go of all it had, and shows the next one, or the one before the last.
     type_text("4", cx);
     perform("CloseProject", window, cx);
-    assert_eq!((open(cx), text(&roots[1])), (vec!["a".into(), "C".into()], "124text\n".into()));
+    assert_eq!((open(cx), text(MachinePath::new(&roots[1]))), (vec!["a".into(), "C".into()], "124text\n".into()));
     assert_eq!(list(cx)[1..], ["  a", "* c", "  b (closed)"]);
     perform("CloseProject", window, cx);
     assert_eq!(open(cx), ["A"]);
     type_text("5", cx);
     perform("CloseProject", window, cx);
     // Without any the window stays, with this computer's home, and the next start knows that all were closed.
-    assert_eq!((cx.windows().len(), open(cx), text(&roots[0])), (1, Vec::new(), "035text\n".into()));
+    assert_eq!((cx.windows().len(), open(cx), text(MachinePath::new(&roots[0]))), (1, Vec::new(), "035text\n".into()));
     let mut left = list(cx)[1..].to_vec();
     left.sort();
     assert_eq!(left, ["  a (closed)", "  b (closed)", "  c (closed)"]);
@@ -191,7 +190,7 @@ fn one_window(cx: &mut TestAppContext) {
     assert_eq!((cx.windows().len(), open(cx)), (1, vec![chosen.to_uppercase()]));
     assert!(home(cx).is_empty());
     let chosen = folder.path().join(&chosen);
-    assert_eq!(jolt_workbench::last_open(), Some(LastOpen { folders: vec![chosen.clone()], front: Some(chosen) }));
+    assert_eq!(jolt_workbench::last_open(), Some(LastOpen { folders: vec![chosen.clone().into()], front: Some(chosen.into()) }));
 }
 
 #[test]
@@ -205,7 +204,7 @@ fn cloning(cx: &mut TestAppContext) {
     let Some(folder) = own_folder() else { return };
     start(&folder, "Islands Dark", cx);
     let folder = folder.path();
-    let git = |args: &[&str]| git(folder, args);
+    let git = |args: &[&str]| git(MachinePath::new(folder), args);
     git(&["init", "-q", "-b", "main", "from/lamp"]);
     std::fs::write(folder.join("from/lamp/text.txt"), "text\n").expect("a file");
     git(&["-C", "from/lamp", "add", "."]);
@@ -213,18 +212,18 @@ fn cloning(cx: &mut TestAppContext) {
     let other = folder.join("to/other");
     std::fs::create_dir_all(&other).expect("a folder");
     for (root, trusted) in [(&other, true), (&folder.join("to/lamp"), true)] {
-        cx.update(|cx| jolt_settings::trusted_projects::set_trusted(root, trusted, cx));
+        cx.update(|cx| jolt_settings::trusted_projects::set_trusted(MachinePath::new(root), trusted, cx));
     }
     cx.update(|cx| {
         jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx);
-        jolt_workbench::open_project(other.clone(), Showing::InFront, |_, _, _| {}, cx);
+        jolt_workbench::open_project(other.clone().into(), Showing::InFront, |_, _, _| {}, cx);
     });
     cx.run_until_parked_with_frame();
     let window = cx.windows()[0];
     let shown = |cx: &mut TestAppContext| cx.read(jolt_workbench::describe_empty).first().cloned().unwrap_or_default();
     let list = |cx: &mut TestAppContext| sidebar(cx)[1..].to_vec();
     // The address goes into the dialog, and the folder is beside the project used last.
-    let clone = |url: &Path, cx: &mut TestAppContext| {
+    let clone = |url: &MachinePath, cx: &mut TestAppContext| {
         perform("Git.Clone", window, cx);
         let dialog = *cx.windows().iter().find(|other| **other != window).expect("the dialog");
         let mut cx = VisualTestContext::from_window(dialog, cx);
@@ -234,7 +233,7 @@ fn cloning(cx: &mut TestAppContext) {
         cx.run_until_parked_with_frame();
     };
     let lamp = folder.join("from/lamp");
-    clone(&lamp, cx);
+    clone(MachinePath::new(&lamp), cx);
     assert_eq!((cx.windows().len(), open(cx)), (1, vec!["other".into(), "LAMP".into()]));
     // Git for Windows writes its line endings.
     assert_eq!(std::fs::read_to_string(folder.join("to/lamp/text.txt")).expect("the file").trim_end(), "text");
@@ -243,13 +242,13 @@ fn cloning(cx: &mut TestAppContext) {
     // One that fails says why, while the other projects can be used.
     let broken = folder.join("from/broken");
     std::fs::create_dir(&broken).expect("a folder");
-    clone(&broken, cx);
+    clone(MachinePath::new(&broken), cx);
     assert!(shown(cx).starts_with("clone broken Failed\t"), "{}", shown(cx));
     assert_eq!(
         (open(cx), list(cx)),
         (vec!["other".into(), "lamp".into()], ["  other", "  lamp main", "* broken\tFailed"].map(String::from).into())
     );
-    cx.update(|cx| jolt_workbench::open_or_activate(other.clone(), cx));
+    cx.update(|cx| jolt_workbench::open_or_activate(other.clone().into(), cx));
     cx.run_until_parked_with_frame();
     assert_eq!((shown(cx).as_str(), list(cx)), ("", ["* other", "  lamp main", "  broken\tFailed"].map(String::from).into()));
     // The field over the list finds it, and Enter shows it.
@@ -261,7 +260,7 @@ fn cloning(cx: &mut TestAppContext) {
     VisualTestContext::from_window(window, cx).simulate_keystrokes("enter");
     cx.run_until_parked_with_frame();
     assert!(shown(cx).starts_with("clone broken Failed\t"));
-    cx.update(|cx| jolt_workbench::open_or_activate(other.clone(), cx));
+    cx.update(|cx| jolt_workbench::open_or_activate(other.clone().into(), cx));
     cx.run_until_parked_with_frame();
     assert_eq!((shown(cx).as_str(), list(cx)), ("", ["* other", "  lamp main", "  broken\tFailed"].map(String::from).into()));
     let line = gpui::point(gpui::px(100.), gpui::px(line_at(2.)));
@@ -275,7 +274,7 @@ fn cloning(cx: &mut TestAppContext) {
     assert!(shown(cx).starts_with("clone broken Failed\t"));
     // Enter tries again: it is one by now.
     git(&["init", "-q", "-b", "main", "from/broken"]);
-    cx.update(|cx| jolt_settings::trusted_projects::set_trusted(&folder.join("to/broken"), true, cx));
+    cx.update(|cx| jolt_settings::trusted_projects::set_trusted(MachinePath::new(&folder.join("to/broken")), true, cx));
     VisualTestContext::from_window(window, cx).simulate_keystrokes("enter");
     cx.run_until_parked_with_frame();
     assert_eq!(
@@ -286,7 +285,7 @@ fn cloning(cx: &mut TestAppContext) {
     // Taking one off the list shows the project before it again.
     perform("CloseProject", window, cx);
     assert_eq!(open(cx), ["other", "LAMP"]);
-    clone(&folder.join("from"), cx);
+    clone(MachinePath::new(&folder.join("from")), cx);
     assert_eq!(list(cx), ["  other", "  lamp main", "* from\tFailed", "  broken main (closed)"]);
     click(gpui::MouseButton::Middle, cx);
     assert_eq!(
@@ -309,7 +308,7 @@ fn trust(cx: &mut TestAppContext) {
     for root in &roots {
         std::fs::create_dir(root).expect("a folder");
     }
-    let show = |root: &Path, cx: &mut TestAppContext| {
+    let show = |root: &MachinePath, cx: &mut TestAppContext| {
         cx.update(|cx| jolt_workbench::open_project(root.to_owned(), Showing::InFront, |_, _, _| {}, cx));
         cx.run_until_parked_with_frame();
         // The question comes once the user looks at the window, and waits until "Safe Mode" is painted.
@@ -323,31 +322,31 @@ fn trust(cx: &mut TestAppContext) {
         VisualTestContext::from_window(question, cx).simulate_keystrokes(keys);
         cx.run_until_parked_with_frame();
     };
-    let states = || roots.each_ref().map(|root| trusted_projects::state(root));
+    let states = || roots.each_ref().map(|root| trusted_projects::state(MachinePath::new(root)));
     // A project is there at once, in safe mode, and the question comes over it.
-    show(&roots[0], cx);
+    show(MachinePath::new(&roots[0]), cx);
     let window = cx.windows()[0];
     assert_eq!((cx.windows().len(), open(cx), states()[0]), (2, vec!["A".into()], TrustedState::Unsure));
     // Closing it is no answer, and it comes by itself only once.
     answer("escape", cx);
     assert_eq!((cx.windows(), states()[0]), (vec![window], TrustedState::Unsure));
-    show(&roots[1], cx);
+    show(MachinePath::new(&roots[1]), cx);
     assert_eq!((cx.windows().len(), open(cx)), (2, vec!["a".into(), "B".into()]));
     // What is typed as it comes can't trust the project.
     answer("enter", cx);
     assert_eq!((cx.windows(), states()[1]), (vec![window], TrustedState::No));
-    show(&roots[0], cx);
+    show(MachinePath::new(&roots[0]), cx);
     assert_eq!((cx.windows(), open(cx)), (vec![window], vec!["A".into(), "b".into()]));
     // The user can ask for it, and another project coming to the front closes it.
     perform("ShowTrustProjectDialog", window, cx);
     assert_eq!(cx.windows().len(), 2);
-    show(&roots[1], cx);
+    show(MachinePath::new(&roots[1]), cx);
     assert_eq!((cx.windows(), states()), (vec![window], [TrustedState::Unsure, TrustedState::No, TrustedState::Unsure]));
     perform("ShowTrustProjectDialog", window, cx);
     answer("enter", cx);
     assert_eq!((cx.windows(), states()[1]), (vec![window], TrustedState::Yes));
     // With the box ticked it trusts the projects beside it too, but for those with an answer.
-    show(&roots[2], cx);
+    show(MachinePath::new(&roots[2]), cx);
     answer("shift-tab shift-tab space tab enter", cx);
     assert_eq!((cx.windows(), states()), (vec![window], [TrustedState::Yes; 3]));
 }
@@ -358,9 +357,10 @@ fn ask_about_each_worktree() {
 }
 
 /// Runs git in `folder`.
-fn git(folder: &Path, args: &[&str]) {
+fn git(folder: &MachinePath, args: &[&str]) {
     let identity = ["-c", "user.name=A", "-c", "user.email=a@a", "-c", "commit.gpgsign=false"];
-    let output = std::process::Command::new("git").current_dir(folder).args(identity).args(args).output().expect("git runs");
+    let output =
+        std::process::Command::new("git").current_dir(folder.as_local().unwrap()).args(identity).args(args).output().expect("git runs");
     assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
 }
 
@@ -370,14 +370,14 @@ fn trust_of_worktrees(cx: &mut TestAppContext) {
     let Some(folder) = own_folder() else { return };
     start(&folder, "Islands Dark", cx);
     let folder = dunce::canonicalize(folder.path()).expect("its path");
-    git(&folder, &["init", "-q", "-b", "main", "app"]);
+    git(MachinePath::new(&folder), &["init", "-q", "-b", "main", "app"]);
     let app = folder.join("app");
-    git(&app, &["commit", "-q", "--allow-empty", "-m", "One"]);
+    git(MachinePath::new(&app), &["commit", "-q", "--allow-empty", "-m", "One"]);
     for (path, branch) in [(".claude/worktrees/one", "one"), ("../two", "two"), ("../three", "three")] {
-        git(&app, &["worktree", "add", "-q", path, "-b", branch]);
+        git(MachinePath::new(&app), &["worktree", "add", "-q", path, "-b", branch]);
     }
-    cx.update(|cx| trusted_projects::set_trusted(&app, true, cx));
-    let show = |root: &Path, cx: &mut TestAppContext| {
+    cx.update(|cx| trusted_projects::set_trusted(MachinePath::new(&app), true, cx));
+    let show = |root: &MachinePath, cx: &mut TestAppContext| {
         cx.update(|cx| jolt_workbench::open_project(root.to_owned(), Showing::InFront, |_, _, _| {}, cx));
         cx.run_until_parked_with_frame();
         cx.windows()[0].update(cx, |_, window, _| window.activate_window()).expect("it is open");
@@ -392,19 +392,19 @@ fn trust_of_worktrees(cx: &mut TestAppContext) {
         cx.run_until_parked_with_frame();
     };
     let roots = [folder.join("app/.claude/worktrees/one"), folder.join("two"), folder.join("three")];
-    let states = || roots.each_ref().map(|root| trusted_projects::state(root));
+    let states = || roots.each_ref().map(|root| trusted_projects::state(MachinePath::new(root)));
     use TrustedState::{No, Unsure, Yes};
     // One in the project's folder isn't trusted with the project.
-    assert_eq!((show(&app, cx), show(&roots[0], cx), states()), (1, 2, [Unsure; 3]));
+    assert_eq!((show(MachinePath::new(&app), cx), show(MachinePath::new(&roots[0]), cx), states()), (1, 2, [Unsure; 3]));
     answer("enter", cx);
     assert_eq!(states(), [No, Unsure, Unsure]);
     // With the box ticked all are, new ones too, but for those with an answer.
-    assert_eq!(show(&roots[1], cx), 2);
+    assert_eq!(show(MachinePath::new(&roots[1]), cx), 2);
     answer("shift-tab shift-tab space tab enter", cx);
-    assert_eq!((show(&roots[2], cx), states()), (1, [No, Yes, Yes]));
+    assert_eq!((show(MachinePath::new(&roots[2]), cx), states()), (1, [No, Yes, Yes]));
     // That can be taken back, also for one that has been open.
     let shared = app.join(".git");
-    cx.update(|cx| trusted_projects::set_worktrees_trusted(&shared, false, cx));
+    cx.update(|cx| trusted_projects::set_worktrees_trusted(MachinePath::new(&shared), false, cx));
     cx.run_until_parked_with_frame();
     assert_eq!(states(), [No, Yes, Unsure]);
 }
@@ -424,13 +424,13 @@ fn restart(cx: &mut TestAppContext) {
     for root in &roots {
         std::fs::create_dir(root).expect("a folder");
         std::fs::write(root.join("text.txt"), "text\n").expect("a file");
-        cx.update(|cx| jolt_settings::trusted_projects::set_trusted(root, true, cx));
+        cx.update(|cx| jolt_settings::trusted_projects::set_trusted(MachinePath::new(root), true, cx));
     }
-    let last = LastOpen { folders: roots.to_vec(), front: Some(roots[1].clone()) };
+    let last = LastOpen { folders: roots.to_vec().into_iter().map(Into::into).collect(), front: Some(roots[1].clone().into()) };
     cx.update(|cx| {
         jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx);
         jolt_workbench::restore_projects(last.clone(), cx);
-        jolt_workbench::open_project(roots[1].clone(), Showing::InFront, |_, _, _| {}, cx);
+        jolt_workbench::open_project(roots[1].clone().into(), Showing::InFront, |_, _, _| {}, cx);
     });
     cx.run_until_parked_with_frame();
     let window = cx.windows()[0];
@@ -457,7 +457,10 @@ fn restart(cx: &mut TestAppContext) {
     assert_eq!(kept(), [3, 0, 1, 2].map(|index| roots[index].clone()));
     // Under the last one, which is the nearest.
     drag(0., 6., cx);
-    assert_eq!((open(cx), kept()), (["(a)", "B", "(c)", "(d)"].map(String::from).to_vec(), roots.to_vec()));
+    assert_eq!(
+        (open(cx), kept()),
+        (["(a)", "B", "(c)", "(d)"].map(String::from).to_vec(), roots.iter().map(MachinePathBuf::from).collect::<Vec<_>>())
+    );
     // The keyboard does the same, from the project in front.
     let press = |keys: &str, cx: &mut TestAppContext| {
         VisualTestContext::from_window(window, cx).simulate_keystrokes(keys);
@@ -510,14 +513,14 @@ fn searching(cx: &mut TestAppContext) {
     let roots = ["website", "web", "editor", "old-web", "docs"].map(|name| folder.path().join(name));
     for root in &roots {
         std::fs::create_dir(root).expect("a folder");
-        cx.update(|cx| jolt_settings::trusted_projects::set_trusted(root, true, cx));
+        cx.update(|cx| jolt_settings::trusted_projects::set_trusted(MachinePath::new(root), true, cx));
     }
     // The last two were open before.
-    roots[3..].iter().for_each(|root| jolt_settings::recent_projects::project_opened(root));
+    roots[3..].iter().for_each(|root| jolt_settings::recent_projects::project_opened(MachinePath::new(root)));
     cx.update(|cx| {
         jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx);
         for root in &roots[..3] {
-            jolt_workbench::open_project(root.clone(), Showing::InFront, |_, _, _| {}, cx);
+            jolt_workbench::open_project(root.clone().into(), Showing::InFront, |_, _, _| {}, cx);
         }
     });
     cx.run_until_parked_with_frame();
@@ -593,15 +596,15 @@ fn closed(cx: &mut TestAppContext) {
     let roots = ["a", "b", "c", "d", "e", "f", "g"].map(|name| folder.path().join(name));
     for root in &roots {
         std::fs::create_dir(root).expect("a folder");
-        cx.update(|cx| jolt_settings::trusted_projects::set_trusted(root, true, cx));
-        jolt_settings::recent_projects::project_opened(root);
+        cx.update(|cx| jolt_settings::trusted_projects::set_trusted(MachinePath::new(root), true, cx));
+        jolt_settings::recent_projects::project_opened(MachinePath::new(root));
         // They are in the order of these times.
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     cx.update(|cx| {
         jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx);
-        jolt_workbench::open_project(roots[0].clone(), Showing::InFront, |_, _, _| {}, cx);
-        jolt_workbench::open_project(roots[1].clone(), Showing::InFront, |_, _, _| {}, cx);
+        jolt_workbench::open_project(roots[0].clone().into(), Showing::InFront, |_, _, _| {}, cx);
+        jolt_workbench::open_project(roots[1].clone().into(), Showing::InFront, |_, _, _| {}, cx);
     });
     cx.run_until_parked_with_frame();
     let window = cx.windows()[0];
@@ -654,7 +657,7 @@ fn closed(cx: &mut TestAppContext) {
     // One that waits for the next frame to ask whether it is trusted.
     let new = folder.path().join("h");
     std::fs::create_dir(&new).expect("a folder");
-    cx.update(|cx| jolt_workbench::open_project(new, Showing::InFront, |_, _, _| {}, cx));
+    cx.update(|cx| jolt_workbench::open_project(new.into(), Showing::InFront, |_, _, _| {}, cx));
     cx.run_until_parked_with_frame();
     assert_eq!(open(cx).last().map(String::as_str), Some("H"));
     window
@@ -678,20 +681,20 @@ fn at_home(cx: &mut TestAppContext) {
     let roots = ["a", "b", "c", "d"].map(|name| folder.join(name));
     for root in &roots {
         std::fs::create_dir(root).expect("a folder");
-        cx.update(|cx| trusted_projects::set_trusted(root, true, cx));
+        cx.update(|cx| trusted_projects::set_trusted(MachinePath::new(root), true, cx));
     }
-    git(folder, &["init", "-q", "-b", "main", "a"]);
-    git(folder, &["-C", "a", "commit", "-q", "--allow-empty", "-m", "one"]);
-    git(folder, &["-C", "a", "worktree", "add", "-q", "-b", "fix", "../fix"]);
-    jolt_settings::recent_projects::project_opened(&roots[2]);
-    let open_behind = |root: &Path, cx: &mut TestAppContext| {
+    git(MachinePath::new(folder), &["init", "-q", "-b", "main", "a"]);
+    git(MachinePath::new(folder), &["-C", "a", "commit", "-q", "--allow-empty", "-m", "one"]);
+    git(MachinePath::new(folder), &["-C", "a", "worktree", "add", "-q", "-b", "fix", "../fix"]);
+    jolt_settings::recent_projects::project_opened(MachinePath::new(&roots[2]));
+    let open_behind = |root: &MachinePath, cx: &mut TestAppContext| {
         cx.update(|cx| jolt_workbench::open_project(root.to_owned(), Showing::Behind, |_, _, _| {}, cx));
         cx.run_until_parked_with_frame();
     };
     cx.update(|cx| {
         jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx);
-        jolt_workbench::open_project(roots[0].clone(), Showing::InFront, |_, _, _| {}, cx);
-        jolt_workbench::open_project(roots[1].clone(), Showing::InFront, |_, _, _| {}, cx);
+        jolt_workbench::open_project(roots[0].clone().into(), Showing::InFront, |_, _, _| {}, cx);
+        jolt_workbench::open_project(roots[1].clone().into(), Showing::InFront, |_, _, _| {}, cx);
     });
     cx.run_until_parked_with_frame();
     let window = cx.windows()[0];
@@ -710,13 +713,13 @@ fn at_home(cx: &mut TestAppContext) {
     let front = jolt_workbench::last_open().and_then(|last| last.front);
     click(100., line_at(PLACE), cx);
     assert_eq!((home(cx), is_in_front(cx)), (["home", "  a +1", "  b", "  c (closed)"].map(String::from).into(), true));
-    assert_eq!((open(cx), front.as_ref()), (vec!["a".into(), "b".into()], Some(&roots[1])));
+    assert_eq!((open(cx), front.as_ref()), (vec!["a".into(), "b".into()], Some(&MachinePathBuf::from(&roots[1]))));
     assert_eq!(jolt_workbench::last_open().and_then(|last| last.front), front);
     // What acts on the project in front does nothing, and one that opens behind stays there.
     for id in ["CloseProject", "FindInPath", "SaveAll", "ActivateProjectToolWindow"] {
         perform(id, window, cx);
     }
-    open_behind(&roots[3], cx);
+    open_behind(MachinePath::new(&roots[3]), cx);
     assert_eq!((home(cx).len(), open(cx)), (5, vec!["a".into(), "b".into(), "d".into()]));
     // The keys expand and collapse a project with worktrees, close one, and open one.
     press("down right", cx);
@@ -745,7 +748,7 @@ fn at_home(cx: &mut TestAppContext) {
     perform("CloseAllProjects", window, cx);
     assert_eq!((home(cx).len(), open(cx)), (4, Vec::new()));
     // Now there is nothing to stay behind.
-    open_behind(&roots[0], cx);
+    open_behind(MachinePath::new(&roots[0]), cx);
     assert_eq!((home(cx), open(cx)), (Vec::new(), vec!["A".into()]));
 }
 
@@ -760,7 +763,7 @@ fn changes_at_home(cx: &mut TestAppContext) {
     let Some(folder) = own_folder() else { return };
     start(&folder, "Islands Dark", cx);
     let folder = folder.path();
-    let git = |args: &[&str]| git(folder, args);
+    let git = |args: &[&str]| git(MachinePath::new(folder), args);
     // One is open, one is closed, and one that isn't trusted has changes too.
     let roots = ["a", "b", "c"].map(|name| folder.join(name));
     for (root, name) in roots.iter().zip(["a", "b", "c"]) {
@@ -773,15 +776,15 @@ fn changes_at_home(cx: &mut TestAppContext) {
         git(&["-C", name, "branch", "-q", "upstream"]);
         git(&["-C", name, "branch", "-q", "--set-upstream-to=upstream"]);
         std::fs::write(root.join("one.txt"), "changed\n").expect("a file");
-        jolt_settings::recent_projects::project_opened(root);
-        cx.update(|cx| trusted_projects::set_trusted(root, name != "c", cx));
+        jolt_settings::recent_projects::project_opened(MachinePath::new(root));
+        cx.update(|cx| trusted_projects::set_trusted(MachinePath::new(root), name != "c", cx));
     }
     for message in ["two", "three"] {
         git(&["-C", "b", "commit", "-q", "--allow-empty", "-m", message]);
     }
     cx.update(|cx| {
         jolt_workbench::set_sidebar_state(Some(SidebarState::Folded), cx);
-        jolt_workbench::open_project(roots[0].clone(), Showing::InFront, |_, _, _| {}, cx);
+        jolt_workbench::open_project(roots[0].clone().into(), Showing::InFront, |_, _, _| {}, cx);
     });
     cx.run_until_parked_with_frame();
     let window = cx.windows()[0];
@@ -802,7 +805,7 @@ fn changes_at_home(cx: &mut TestAppContext) {
     // What others do in the meantime is there the next time.
     std::fs::write(roots[1].join("two.txt"), "changed\n").expect("a file");
     git(&["-C", "b", "branch", "-q", "-f", "upstream", "main~1"]);
-    cx.update(|cx| jolt_workbench::open_or_activate(roots[0].clone(), cx));
+    cx.update(|cx| jolt_workbench::open_or_activate(roots[0].clone().into(), cx));
     cx.run_until_parked_with_frame();
     go_home(cx);
     assert_eq!(changes(cx)[2], "b (closed)|main|2 changed files, 1 to push");
@@ -829,14 +832,14 @@ fn pinned(cx: &mut TestAppContext) {
     let roots = ["a", "b", "c", "d", "e"].map(|name| folder.path().join(name));
     for root in &roots {
         std::fs::create_dir(root).expect("a folder");
-        cx.update(|cx| jolt_settings::trusted_projects::set_trusted(root, true, cx));
-        jolt_settings::recent_projects::project_opened(root);
+        cx.update(|cx| jolt_settings::trusted_projects::set_trusted(MachinePath::new(root), true, cx));
+        jolt_settings::recent_projects::project_opened(MachinePath::new(root));
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     cx.update(|cx| {
         jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx);
         for root in &roots[..3] {
-            jolt_workbench::open_project(root.clone(), Showing::InFront, |_, _, _| {}, cx);
+            jolt_workbench::open_project(root.clone().into(), Showing::InFront, |_, _, _| {}, cx);
         }
     });
     cx.run_until_parked_with_frame();
@@ -928,27 +931,27 @@ fn worktrees(cx: &mut TestAppContext) {
     start(&folder, "Islands Dark", cx);
     let folder = dunce::canonicalize(folder.path()).expect("its path");
     for name in ["app", "lib"] {
-        git(&folder, &["init", "-q", "-b", "main", name]);
-        git(&folder.join(name), &["commit", "-q", "--allow-empty", "-m", "One"]);
-        cx.update(|cx| trusted_projects::set_trusted(&folder.join(name), true, cx));
+        git(MachinePath::new(&folder), &["init", "-q", "-b", "main", name]);
+        git(MachinePath::new(&folder.join(name)), &["commit", "-q", "--allow-empty", "-m", "One"]);
+        cx.update(|cx| trusted_projects::set_trusted(MachinePath::new(&folder.join(name)), true, cx));
     }
     let app = folder.join("app");
     let agent = app.join(".claude/worktrees/agent-a074cbb1");
     // Every one is used later than the one before it.
-    let add = |path: &Path, branch: &str| {
+    let add = |path: &MachinePath, branch: &str| {
         std::thread::sleep(std::time::Duration::from_millis(20));
-        git(&app, &["worktree", "add", "-q", &path.display().to_string(), "-b", branch]);
+        git(MachinePath::new(&app), &["worktree", "add", "-q", &path.display().to_string(), "-b", branch]);
         cx.update(|cx| trusted_projects::set_trusted(path, true, cx));
     };
     for name in ["one", "two", "three"] {
-        add(&folder.join(name), &format!("fix/{name}"));
+        add(MachinePath::new(&folder.join(name)), &format!("fix/{name}"));
     }
-    add(&agent, "worktree-agent-a074cbb1");
-    git(&agent, &["commit", "-q", "--allow-empty", "-m", "Skip empty lines"]);
+    add(MachinePath::new(&agent), "worktree-agent-a074cbb1");
+    git(MachinePath::new(&agent), &["commit", "-q", "--allow-empty", "-m", "Skip empty lines"]);
     cx.update(|cx| {
         jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx);
         for root in [&app, &folder.join("lib")] {
-            jolt_workbench::open_project(root.clone(), Showing::InFront, |_, _, _| {}, cx);
+            jolt_workbench::open_project(root.clone().into(), Showing::InFront, |_, _, _| {}, cx);
         }
     });
     cx.run_until_parked_with_frame();
@@ -961,7 +964,7 @@ fn worktrees(cx: &mut TestAppContext) {
         VisualTestContext::from_window(window, cx).simulate_keystrokes(keys);
         cx.run_until_parked_with_frame();
     };
-    let show = |root: &Path, cx: &mut TestAppContext| {
+    let show = |root: &MachinePath, cx: &mut TestAppContext| {
         cx.update(|cx| jolt_workbench::open_project(root.to_owned(), Showing::InFront, |_, _, _| {}, cx));
         cx.run_until_parked_with_frame();
     };
@@ -980,19 +983,19 @@ fn worktrees(cx: &mut TestAppContext) {
     perform("FocusProjectList", window, cx);
     press("left left", cx);
     assert_eq!(list(cx), "* app main +4\n  lib main");
-    show(&folder.join("lib"), cx);
+    show(MachinePath::new(&folder.join("lib")), cx);
     assert_eq!((list(cx), home(cx).len()), ("  app main +4\n* lib main".into(), 0));
 
     // One that opens is in view, and goes first. The projects are in the order of the list.
-    show(&folder.join("one"), cx);
+    show(MachinePath::new(&folder.join("one")), cx);
     let opened = ["  app main", "*   fix/one", "    Skip empty lines-", "    fix/three-", "    Show All 4", "  lib main"];
     assert_eq!((list(cx), open(cx)), (opened.join("\n"), vec!["app".into(), "ONE".into(), "lib".into()]));
     // While the project is collapsed, it is marked instead.
     perform("FocusProjectList", window, cx);
     press("left left", cx);
     assert_eq!(list(cx), "* app main +4\n  lib main");
-    show(&folder.join("lib"), cx);
-    show(&folder.join("one"), cx);
+    show(MachinePath::new(&folder.join("lib")), cx);
+    show(MachinePath::new(&folder.join("one")), cx);
     assert_eq!(list(cx), "* app main +4\n  lib main");
     // The folded list has the open ones beside their project.
     cx.update(|cx| jolt_workbench::set_sidebar_state(Some(SidebarState::Folded), cx));
@@ -1003,7 +1006,7 @@ fn worktrees(cx: &mut TestAppContext) {
     cx.update(|cx| jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx));
 
     // A project whose worktree is open stays, and goes with it.
-    cx.update(|cx| jolt_workbench::open_or_activate(app.clone(), cx));
+    cx.update(|cx| jolt_workbench::open_or_activate(app.clone().into(), cx));
     perform("CloseProject", window, cx);
     assert_eq!((list(cx), open(cx)), ("* app main- +4\n  lib main".into(), vec!["ONE".into(), "lib".into()]));
     perform("FocusProjectList", window, cx);
@@ -1021,13 +1024,13 @@ fn worktrees(cx: &mut TestAppContext) {
     press("escape", cx);
 
     // Others make and delete them.
-    show(&app, cx);
+    show(MachinePath::new(&app), cx);
     let is_recent = |name: &str| jolt_settings::recent_projects::recent_projects().iter().any(|recent| recent.path == folder.join(name));
     assert!(is_recent("one"));
-    git(&app, &["worktree", "remove", "../two"]);
-    git(&app, &["worktree", "remove", "../three"]);
+    git(MachinePath::new(&app), &["worktree", "remove", "../two"]);
+    git(MachinePath::new(&app), &["worktree", "remove", "../three"]);
     std::fs::remove_dir_all(folder.join("one")).expect("it goes");
-    show(&folder.join("lib"), cx);
+    show(MachinePath::new(&folder.join("lib")), cx);
     assert_eq!(list(cx), "* lib main\n  app main +1");
     // Without its folder it can't be told whose worktree one was, and it would be in the list as a project.
     assert!(!is_recent("one") && is_recent("lib"));
@@ -1057,14 +1060,14 @@ fn grouped(cx: &mut TestAppContext) {
     let roots = ["a", "b", "c", "d", "e"].map(|name| folder.path().join(name));
     for root in &roots {
         std::fs::create_dir(root).expect("a folder");
-        cx.update(|cx| trusted_projects::set_trusted(root, true, cx));
-        jolt_settings::recent_projects::project_opened(root);
+        cx.update(|cx| trusted_projects::set_trusted(MachinePath::new(root), true, cx));
+        jolt_settings::recent_projects::project_opened(MachinePath::new(root));
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     cx.update(|cx| {
         jolt_workbench::set_sidebar_state(Some(SidebarState::Folded), cx);
         for root in &roots[..3] {
-            jolt_workbench::open_project(root.clone(), Showing::InFront, |_, _, _| {}, cx);
+            jolt_workbench::open_project(root.clone().into(), Showing::InFront, |_, _, _| {}, cx);
         }
     });
     cx.run_until_parked_with_frame();
@@ -1239,18 +1242,18 @@ fn all_worktrees(cx: &mut TestAppContext) {
     let Some(folder) = own_folder() else { return };
     start(&folder, "Islands Dark", cx);
     let folder = dunce::canonicalize(folder.path()).expect("its path");
-    git(&folder, &["init", "-q", "-b", "main", "app"]);
+    git(MachinePath::new(&folder), &["init", "-q", "-b", "main", "app"]);
     let app = folder.join("app");
-    git(&app, &["commit", "-q", "--allow-empty", "-m", "One"]);
+    git(MachinePath::new(&app), &["commit", "-q", "--allow-empty", "-m", "One"]);
     for name in ["one", "two", "three", "four", "five"] {
         std::thread::sleep(std::time::Duration::from_millis(20));
         let path = folder.join(name);
-        git(&app, &["worktree", "add", "-q", &path.display().to_string(), "-b", &format!("fix/{name}")]);
+        git(MachinePath::new(&app), &["worktree", "add", "-q", &path.display().to_string(), "-b", &format!("fix/{name}")]);
     }
     let made = |name: &str| folder.join(name).exists();
-    git(&folder.join("one"), &["commit", "-q", "--allow-empty", "-m", "Round the amounts"]);
+    git(MachinePath::new(&folder.join("one")), &["commit", "-q", "--allow-empty", "-m", "Round the amounts"]);
     std::fs::write(folder.join("two/new.txt"), "text\n").expect("a file");
-    git(&app, &["worktree", "lock", "../three"]);
+    git(MachinePath::new(&app), &["worktree", "lock", "../three"]);
     let settle = |cx: &mut TestAppContext| {
         for _ in 0..8 {
             cx.run_until_parked_with_frame();
@@ -1258,7 +1261,7 @@ fn all_worktrees(cx: &mut TestAppContext) {
     };
     cx.update(|cx| {
         jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx);
-        jolt_workbench::open_project(app.clone(), Showing::InFront, |_, _, _| {}, cx);
+        jolt_workbench::open_project(app.clone().into(), Showing::InFront, |_, _, _| {}, cx);
     });
     settle(cx);
     let window = cx.windows()[0];
@@ -1286,7 +1289,7 @@ fn all_worktrees(cx: &mut TestAppContext) {
     let rows = page(cx);
     assert_eq!((rows[0].as_str(), rows.len()), ("worktrees of app", 6));
     assert!(rows[1..].iter().all(|row| row.ends_with(" |")), "{rows:?}");
-    cx.update(|cx| trusted_projects::set_trusted(&app, true, cx));
+    cx.update(|cx| trusted_projects::set_trusted(MachinePath::new(&app), true, cx));
     settle(cx);
     let rows = page(cx);
     assert_eq!(rows[0], "worktrees of app, *All 5, Not Merged 1, Merged 4");
@@ -1312,7 +1315,7 @@ fn all_worktrees(cx: &mut TestAppContext) {
     assert!(["four", "five"].contains(&opened.as_str()));
 
     // Those that are open, locked or have changes stay, and one that isn't merged isn't asked about.
-    cx.update(|cx| jolt_workbench::open_or_activate(app.clone(), cx));
+    cx.update(|cx| jolt_workbench::open_or_activate(app.clone().into(), cx));
     settle(cx);
     show(cx);
     let first = page(cx)[1].clone();
@@ -1344,13 +1347,13 @@ fn all_worktrees(cx: &mut TestAppContext) {
 
     // Trusting all of them can be undone: one that was asked about before has its own answer.
     let shared = app.join(".git");
-    let state = |name: &str| trusted_projects::state(&folder.join(name));
-    cx.update(|cx| trusted_projects::set_trusted(&folder.join("one"), true, cx));
-    cx.update(|cx| trusted_projects::set_worktrees_trusted(&shared, true, cx));
+    let state = |name: &str| trusted_projects::state(MachinePath::new(&folder.join(name)));
+    cx.update(|cx| trusted_projects::set_trusted(MachinePath::new(&folder.join("one")), true, cx));
+    cx.update(|cx| trusted_projects::set_worktrees_trusted(MachinePath::new(&shared), true, cx));
     settle(cx);
     assert!(page(cx)[0].ends_with(", all trusted"));
     assert_eq!([state("one"), state("two")], [TrustedState::Yes; 2]);
-    cx.update(|cx| trusted_projects::set_worktrees_trusted(&shared, false, cx));
+    cx.update(|cx| trusted_projects::set_worktrees_trusted(MachinePath::new(&shared), false, cx));
     settle(cx);
     assert!(!page(cx)[0].ends_with(", all trusted"));
     assert_eq!([state("one"), state("two")], [TrustedState::Yes, TrustedState::Unsure]);
@@ -1379,9 +1382,9 @@ fn new_worktree(cx: &mut TestAppContext) {
     let Some(folder) = own_folder() else { return };
     start(&folder, "Islands Dark", cx);
     let folder = dunce::canonicalize(folder.path()).expect("its path");
-    git(&folder, &["init", "-q", "-b", "main", "app"]);
+    git(MachinePath::new(&folder), &["init", "-q", "-b", "main", "app"]);
     let app = folder.join("app");
-    git(&app, &["commit", "-q", "--allow-empty", "-m", "One"]);
+    git(MachinePath::new(&app), &["commit", "-q", "--allow-empty", "-m", "One"]);
     let settle = |cx: &mut TestAppContext| {
         for _ in 0..6 {
             cx.run_until_parked_with_frame();
@@ -1389,7 +1392,7 @@ fn new_worktree(cx: &mut TestAppContext) {
     };
     cx.update(|cx| {
         jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx);
-        jolt_workbench::open_project(app.clone(), Showing::InFront, |_, _, _| {}, cx);
+        jolt_workbench::open_project(app.clone().into(), Showing::InFront, |_, _, _| {}, cx);
     });
     settle(cx);
     let window = cx.windows()[0];
@@ -1401,7 +1404,7 @@ fn new_worktree(cx: &mut TestAppContext) {
     // In safe mode git doesn't run.
     perform("Git.CreateNewWorkingTree", window, cx);
     assert_eq!(cx.windows().len(), 1);
-    cx.update(|cx| trusted_projects::set_trusted(&app, true, cx));
+    cx.update(|cx| trusted_projects::set_trusted(MachinePath::new(&app), true, cx));
     settle(cx);
 
     // Git gives a branch to a second worktree only if it is told to.
@@ -1417,12 +1420,12 @@ fn new_worktree(cx: &mut TestAppContext) {
     press("enter", cx);
     press("enter", cx);
     // An existing branch is asked about, whether it is trusted.
-    assert_eq!(trusted_projects::state(&folder.join("app-main")), TrustedState::Unsure);
+    assert_eq!(trusted_projects::state(MachinePath::new(&folder.join("app-main"))), TrustedState::Unsure);
     assert_eq!(open(cx), ["app", "APP-MAIN"]);
     press("escape", cx);
 
     // A new branch from one that is trusted isn't asked about.
-    cx.update(|cx| jolt_workbench::open_or_activate(app.clone(), cx));
+    cx.update(|cx| jolt_workbench::open_or_activate(app.clone().into(), cx));
     settle(cx);
     perform("Git.CreateNewWorkingTree", window, cx);
     settle(cx);
@@ -1433,7 +1436,7 @@ fn new_worktree(cx: &mut TestAppContext) {
     press("enter", cx);
     let made = folder.join("app-one-two");
     assert_eq!((open(cx), cx.windows().len()), (vec!["app".to_owned(), "app-main".to_owned(), "APP-ONE-TWO".to_owned()], 1));
-    assert_eq!(trusted_projects::state(&made), TrustedState::Yes);
+    assert_eq!(trusted_projects::state(MachinePath::new(&made)), TrustedState::Yes);
     assert_eq!(std::fs::read_to_string(app.join(".git/worktrees/app-one-two/HEAD")).expect("its branch"), "ref: refs/heads/fix/one-two\n");
 
     // Deleted from the menu of its line: what isn't saved goes with it, and the repository's own folder comes to the front.
@@ -1460,7 +1463,7 @@ fn new_worktree(cx: &mut TestAppContext) {
     assert!(made.exists());
     delete("fix/one-two", "shift-tab space enter", cx);
     assert_eq!((made.exists(), open(cx)), (false, vec!["APP".to_owned(), "app-main".to_owned()]));
-    assert_eq!(trusted_projects::state(&made), TrustedState::Unsure);
+    assert_eq!(trusted_projects::state(MachinePath::new(&made)), TrustedState::Unsure);
     assert!(!app.join(".git/refs/heads/fix/one-two").exists());
     assert!(!sidebar(cx).iter().any(|line| line.contains("one-two")));
 }
@@ -1478,9 +1481,9 @@ fn scratch(cx: &mut TestAppContext) {
     let root = folder.path().join("a");
     std::fs::create_dir(&root).expect("a folder");
     cx.update(|cx| {
-        trusted_projects::set_trusted(&root, true, cx);
+        trusted_projects::set_trusted(MachinePath::new(&root), true, cx);
         jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx);
-        jolt_workbench::open_project(root.clone(), Showing::InFront, |_, _, _| {}, cx);
+        jolt_workbench::open_project(root.clone().into(), Showing::InFront, |_, _, _| {}, cx);
     });
     cx.run_until_parked_with_frame();
     let window = cx.windows()[0];
@@ -1505,12 +1508,12 @@ fn scratch(cx: &mut TestAppContext) {
     // They open as a project does, which is neither asked about nor one of the recent ones.
     click(SCRATCH, cx);
     assert_eq!((list(cx), open(cx)), (vec!["* Scratch".into(), "  a".into()], vec!["SCRATCH".into(), "a".into()]));
-    assert_eq!((scratches.is_dir(), trusted_projects::state(&scratches)), (true, TrustedState::Yes));
+    assert_eq!((scratches.is_dir(), trusted_projects::state(MachinePath::new(&scratches))), (true, TrustedState::Yes));
     // New offers one way to make a file there.
     assert_eq!(new_menu(cx), ["NewFile", "NewDir"]);
     let recent = || jolt_settings::recent_projects::recent_projects().into_iter().map(|project| project.path).collect::<Vec<_>>();
     assert_eq!(recent(), [root.as_path()]);
-    assert_eq!(jolt_workbench::last_open().and_then(|last| last.front), Some(scratches.clone()));
+    assert_eq!(jolt_workbench::last_open().and_then(|last| last.front), Some(scratches.clone()).map(Into::into));
     // The next project is the one that isn't in front, and the one after that is itself.
     for _ in 0..2 {
         perform("NextProjectWindow", window, cx);
@@ -1561,13 +1564,13 @@ fn opened_alone(cx: &mut TestAppContext) {
         std::fs::write(file, "text").expect("a file");
     }
     cx.update(|cx| {
-        trusted_projects::set_trusted(&root, true, cx);
+        trusted_projects::set_trusted(MachinePath::new(&root), true, cx);
         jolt_workbench::set_sidebar_state(Some(SidebarState::Open), cx);
-        jolt_workbench::open_project(root.clone(), Showing::InFront, |_, _, _| {}, cx);
+        jolt_workbench::open_project(root.clone().into(), Showing::InFront, |_, _, _| {}, cx);
     });
     cx.run_until_parked_with_frame();
     let window = cx.windows()[0];
-    let open_files = |files: &[&PathBuf], origin, cx: &mut TestAppContext| {
+    let open_files = |files: &[&std::path::PathBuf], origin, cx: &mut TestAppContext| {
         let files = files.iter().map(|file| file.to_path_buf().into()).collect();
         cx.update(|cx| jolt_workbench::open_external(files, origin, false, cx)).expect("they are there");
         cx.run_until_parked_with_frame();
@@ -1594,7 +1597,9 @@ fn opened_alone(cx: &mut TestAppContext) {
     let rows = |rows: &[&str]| rows.iter().map(|row| row.to_string()).collect::<Vec<_>>();
 
     // Nothing is listed before.
-    cx.update(|cx| jolt_workbench::open_project(jolt_settings::scratch_folder().expect("a folder"), Showing::InFront, |_, _, _| {}, cx));
+    cx.update(|cx| {
+        jolt_workbench::open_project(jolt_settings::scratch_folder().expect("a folder").into(), Showing::InFront, |_, _, _| {}, cx)
+    });
     cx.run_until_parked_with_frame();
     assert_eq!(tree(cx), rows(&["* Scratch"]));
     // One in an open project goes there, from wherever it is opened, and any other one to the scratch files.
@@ -1640,7 +1645,9 @@ fn opened_alone(cx: &mut TestAppContext) {
     // The next time they are there too.
     perform("CloseProject", window, cx);
     assert_eq!(open(cx), ["A"]);
-    cx.update(|cx| jolt_workbench::open_project(jolt_settings::scratch_folder().expect("a folder"), Showing::InFront, |_, _, _| {}, cx));
+    cx.update(|cx| {
+        jolt_workbench::open_project(jolt_settings::scratch_folder().expect("a folder").into(), Showing::InFront, |_, _, _| {}, cx)
+    });
     cx.run_until_parked_with_frame();
     assert_eq!(tree(cx), rows(&["* Scratch", "own.txt", "Opened Files", "second.json", "first.txt"]));
 }

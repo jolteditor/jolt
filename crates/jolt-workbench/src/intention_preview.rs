@@ -11,7 +11,6 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,6 +24,7 @@ use jolt_ui::loading_decorator::{LOADING, LoadingDecorator, LoadingPlace};
 use jolt_ui::popup_window::{self, PopupHost};
 use jolt_ui::wrapped_text::{self, Run, WrappedText};
 use jolt_ui::{ActiveTheme as _, current_theme};
+use jolt_util::machine_path::MachinePathBuf;
 
 /// `IntentionPreviewPopupUpdateProcessor.MAX_HEIGHT` (of each place shown) and `MIN_WIDTH`.
 const MAX_HEIGHT: f32 = 300.;
@@ -301,7 +301,7 @@ pub(crate) type PreviewedList = Rc<dyn Fn(&App) -> (Option<Previewed>, Option<Bo
 
 /// `IntentionPreviewPopupUpdateProcessor` with its `PreviewHandler`: the preview of one list.
 pub(crate) struct IntentionPreview {
-    path: PathBuf,
+    path: MachinePathBuf,
     list: PreviewedList,
     /// Whether to show previews at all.
     shown: bool,
@@ -315,7 +315,7 @@ pub(crate) struct IntentionPreview {
 }
 
 impl IntentionPreview {
-    pub fn new(path: PathBuf, list: PreviewedList, cx: &mut Context<Self>) -> Self {
+    pub fn new(path: MachinePathBuf, list: PreviewedList, cx: &mut Context<Self>) -> Self {
         let mut preview = Self {
             path,
             list,

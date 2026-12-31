@@ -21,7 +21,6 @@ mod settings;
 pub(crate) mod snippet;
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,6 +39,7 @@ use jolt_ui::icons::{general, nodes};
 use jolt_ui::popup_menu::{ActionGroups, ActionShortcuts, ActionTexts, MenuEntry, MenuItem};
 use jolt_ui::tree::{CellPainter, CellState, Tree, TreeEvent, TreeLayout, TreeRow};
 use jolt_ui::{ActionButton, ActiveTheme as _, FontMetrics, PerformAction, action_toolbar::ActionToolbar, splitter::Splitter};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::editor_area::EditorArea;
 use crate::find_files::{Buffers, FileChange, FindRequest, Place, follow_change, plan_replacements, take_usages};
@@ -107,19 +107,19 @@ pub(crate) enum UsageViewEvent {
     GroupBy(Point<Pixels>),
     ContextMenu(Point<Pixels>),
     /// Navigate to a usage: its file and place, and whether the editor takes the focus.
-    Open(PathBuf, usize, bool),
-    OpenInRightSplit(PathBuf, usize),
+    Open(MachinePathBuf, usize, bool),
+    OpenInRightSplit(MachinePathBuf, usize),
     /// Asks to open files in one right split.
-    OpenAllInRightSplit(Vec<PathBuf>),
+    OpenAllInRightSplit(Vec<MachinePathBuf>),
     /// Select a folder in the Project tool window (`PsiDirectory.navigate`).
-    SelectFolder(PathBuf),
+    SelectFolder(MachinePathBuf),
     Replace(Vec<FileChange>),
     /// The replacements were made and no usage is left (`close`).
     Done,
 }
 
 pub(crate) struct UsageView {
-    root: PathBuf,
+    root: MachinePathBuf,
     search: UsageSearch,
     filters: Filters,
     area: WeakEntity<EditorArea>,
@@ -188,7 +188,13 @@ impl Taken {
 }
 
 impl UsageView {
-    pub fn new(root: PathBuf, search: UsageSearch, area: WeakEntity<EditorArea>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        root: MachinePathBuf,
+        search: UsageSearch,
+        area: WeakEntity<EditorArea>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let view = cx.weak_entity();
         let layout = TreeLayout::from_theme(cx);
         let tree = cx.new(|cx| {
@@ -502,7 +508,7 @@ impl UsageView {
 
     /// The files of the selected nodes and those under them, the lead's first
     /// (`CommonDataKeys.VIRTUAL_FILE_ARRAY`).
-    fn selected_files(&self, cx: &App) -> Vec<Arc<PathBuf>> {
+    fn selected_files(&self, cx: &App) -> Vec<Arc<MachinePathBuf>> {
         let targets = self.selection(cx).into_iter().filter_map(|node| self.target(node)).filter(|target| !target.folder);
         let targets = targets.map(|target| target.path.clone());
         let usages = self.selected_rows(cx).into_iter().filter_map(|row| Some(self.model.row(row).first()?.path.clone()));
@@ -511,7 +517,7 @@ impl UsageView {
     }
 
     /// What a node navigates to (`Node`'s navigatable): a usage's place, or a file's start or a target.
-    fn place(&self, node: NodeId) -> Option<(PathBuf, usize)> {
+    fn place(&self, node: NodeId) -> Option<(MachinePathBuf, usize)> {
         match node {
             NodeId::Usage(id) => self.model.row(id).first().map(|usage| ((*usage.path).clone(), usage.range.start)),
             NodeId::Group(id) => match &self.model.group(id)?.group {
@@ -590,7 +596,7 @@ impl UsageView {
     }
 
     /// The document of `path` changed: the usages in it follow.
-    pub fn document_changed(&mut self, path: &Path, source: &Entity<Editor>, change: &DocumentChange, cx: &mut Context<Self>) {
+    pub fn document_changed(&mut self, path: &MachinePath, source: &Entity<Editor>, change: &DocumentChange, cx: &mut Context<Self>) {
         if let Some(offset) = self.search.document_changed(path, change) {
             self.model.move_target(offset);
         }

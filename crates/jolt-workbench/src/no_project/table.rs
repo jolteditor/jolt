@@ -99,7 +99,7 @@ impl NoProject {
         if let Some(repositories) = &self.table.repositories {
             let line = |found: &GitRepositoryAtHome| {
                 let used = found.last_used.and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map_or(0, |time| time.as_secs() as i64);
-                Some(TableLine::repository(found.folder.to_path_buf()?, found.branch.clone().map(Into::into), used))
+                Some(TableLine::repository(crate::workers::path(&found.folder), found.branch.clone().map(Into::into), used))
             };
             return repositories.found.iter().flatten().filter_map(line).collect();
         }

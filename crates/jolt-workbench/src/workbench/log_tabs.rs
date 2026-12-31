@@ -74,7 +74,7 @@ pub(super) struct GitTabs {
 
 impl GitTabs {
     /// The log's, and the further ones that were open when the project was closed (`createTabs`).
-    pub(super) fn restored(root: &Path, log: &Entity<GitLogView>, window: &mut Window, cx: &mut Context<Workbench>) -> Self {
+    pub(super) fn restored(root: &MachinePath, log: &Entity<GitLogView>, window: &mut Window, cx: &mut Context<Workbench>) -> Self {
         let mut restored = Self { tabs: VcsTabs::new(), logs: Vec::new(), updates: Vec::new(), strip: ContentTabStrip::new(cx) };
         let mut has_unfiltered = false;
         for number in LogProperties::open_tabs(root) {
@@ -92,7 +92,7 @@ impl GitTabs {
 
     fn add(
         &mut self,
-        root: &Path,
+        root: &MachinePath,
         log: &Entity<GitLogView>,
         number: u64,
         filters: Option<LogFilters>,
@@ -109,7 +109,7 @@ impl GitTabs {
     }
 
     /// Remembers the further tabs of the log, in their order.
-    fn keep(&self, root: &Path) {
+    fn keep(&self, root: &MachinePath) {
         let shown = self.tabs.all().iter().flat_map(|tab| &tab.shows);
         let numbers: Vec<u64> =
             shown.filter_map(|shown| self.logs.iter().find(|log| log.shown() == *shown)).map(|log| log.number).collect();

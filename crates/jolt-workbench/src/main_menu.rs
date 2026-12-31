@@ -31,7 +31,6 @@
 
 mod files;
 
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -39,6 +38,7 @@ use gpui::{App, Global, SharedString};
 use jolt_ui::menu_bar::BarMenu;
 use jolt_ui::mnemonic::Mnemonic;
 use jolt_ui::popup_menu::{ActionTexts, MenuEntry, MenuIcon, MenuItem};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::context_menus::{FileContext, FileInfo};
 use crate::editor_area::breadcrumbs;
@@ -77,13 +77,13 @@ pub(crate) fn control_text(bundle: &str, key: &str, args: &[&str], cx: &App) -> 
 struct MainMenuContext {
     editor: Option<jolt_editor::EditMenuState>,
     /// The project whose state was asked for last. What another one's still gives is left out.
-    asked: Option<PathBuf>,
-    root: Option<PathBuf>,
+    asked: Option<MachinePathBuf>,
+    root: Option<MachinePathBuf>,
     context: Option<Rc<FileContext>>,
     /// The state of the first of the current files, once it is read.
     file: Option<Rc<FileContext>>,
     /// The other projects opened before: the text of each and where it is.
-    recent_projects: Vec<(String, PathBuf)>,
+    recent_projects: Vec<(String, MachinePathBuf)>,
     places: PlacesState,
     undo: [Option<String>; 2],
     window: WindowState,
@@ -442,7 +442,7 @@ pub fn group_entries(id: &str, cx: &App) -> Option<Vec<MenuEntry>> {
         "NewElementInMenuGroup" => Some(crate::context_menus::new_menu(state.root.as_deref(), cx)),
         // `RecentProjectsGroup`, without the project of the window.
         "$LRU" => {
-            let project = |(text, path): &(String, PathBuf)| {
+            let project = |(text, path): &(String, MachinePathBuf)| {
                 MenuEntry::Item(MenuItem::new(format!("{PROJECT_ACTION}{}", path.display()), text.clone()))
             };
             let mut entries: Vec<_> = state.recent_projects.iter().map(project).collect();
@@ -938,18 +938,18 @@ fn read_file(cx: &mut App) {
 /// (`RecentProjectListActionProvider.getActionsWithoutGroups`).
 pub(crate) fn refresh_recent_projects(cx: &mut App) {
     let root = cx.default_global::<MainMenuContext>().root.clone();
-    let paths: Vec<PathBuf> = jolt_settings::recent_projects::recent_projects().into_iter().map(|project| project.path).collect();
-    let name = |path: &PathBuf| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let is_distinct = |project: &PathBuf| paths.iter().filter(|path| name(path) == name(project)).count() == 1;
+    let paths: Vec<MachinePathBuf> = jolt_settings::recent_projects::recent_projects().into_iter().map(|project| project.path).collect();
+    let name = |path: &MachinePathBuf| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let is_distinct = |project: &MachinePathBuf| paths.iter().filter(|path| name(path) == name(project)).count() == 1;
     let others = paths.iter().filter(|path| Some(*path) != root.as_ref());
-    let shown = |path: &PathBuf| if is_distinct(path) { name(path) } else { crate::project_widget::path_to_display(path) };
+    let shown = |path: &MachinePathBuf| if is_distinct(path) { name(path) } else { crate::project_widget::path_to_display(path) };
     let others: Vec<_> = others.map(|path| (shown(path), path.clone())).collect();
     let read = crate::project_branches::read(others.iter().map(|(_, path)| path.clone()).collect(), cx);
     cx.spawn(async move |cx| {
         let mut branches = read.await.unwrap_or_default();
         let projects = others.into_iter().map(|(name, path)| (name, branches.remove(&path), path));
         cx.update(|cx| {
-            let named = |(name, branch, path): (String, Option<String>, PathBuf)| match branch {
+            let named = |(name, branch, path): (String, Option<String>, MachinePathBuf)| match branch {
                 Some(branch) => {
                     (message("messages.IdeBundle", "action.reopen.project.display.name.with.branch", &[&name, &branch], cx), path)
                 }
@@ -1064,7 +1064,7 @@ pub fn catch_up(cx: &mut App) {
 
 /// Reads the project's repository state in the background, then has the menu bar rebuilt, the current file and the recent projects
 /// read too.
-pub(crate) fn refresh(root: PathBuf, cx: &mut App) {
+pub(crate) fn refresh(root: MachinePathBuf, cx: &mut App) {
     forget_files(cx);
     cx.default_global::<MainMenuContext>().asked = Some(root.clone());
     let read = FileInfo::read(&root, None, cx);
@@ -1086,7 +1086,7 @@ pub(crate) fn refresh(root: PathBuf, cx: &mut App) {
 }
 
 /// The same for the project at `root`, if the menu is that one's: an operation can end in a project that isn't the active one.
-pub(crate) fn refresh_shown(root: &Path, cx: &mut App) {
+pub(crate) fn refresh_shown(root: &MachinePath, cx: &mut App) {
     if cx.default_global::<MainMenuContext>().asked.as_deref() == Some(root) {
         refresh(root.to_owned(), cx);
     }

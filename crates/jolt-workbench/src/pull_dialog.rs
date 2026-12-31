@@ -117,7 +117,7 @@ pub(crate) struct PullRequest {
 pub(crate) type Fetch = Rc<dyn Fn(Option<String>, Box<dyn FnOnce(&mut App)>, &mut App)>;
 
 pub(crate) struct PullDialog {
-    root: std::path::PathBuf,
+    root: jolt_util::machine_path::MachinePathBuf,
     repository: Repository,
     /// The name at its remote of the branch that the current one tracks.
     tracked: Option<String>,
@@ -166,7 +166,7 @@ impl PullDialog {
     pub fn new(
         repository: &Repository,
         info: &GitInfo,
-        root: std::path::PathBuf,
+        root: jolt_util::machine_path::MachinePathBuf,
         fetch: Fetch,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -375,7 +375,7 @@ pub(crate) fn branch_field<V: 'static>(
     items: Vec<SharedString>,
     text: &str,
     flat: Flat,
-    root: &std::path::Path,
+    root: &jolt_util::machine_path::MachinePath,
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> Entity<ComboBox> {
@@ -388,7 +388,7 @@ pub(crate) fn completed_field<V: 'static>(
     text: &str,
     placeholder: &str,
     flat: Flat,
-    root: &std::path::Path,
+    root: &jolt_util::machine_path::MachinePath,
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> Entity<ComboBox> {

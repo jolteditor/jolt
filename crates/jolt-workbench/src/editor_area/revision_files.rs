@@ -34,7 +34,7 @@ const PROGRESS_DELAY: Duration = Duration::from_millis(300);
 pub(crate) struct RevisionFile {
     hash: String,
     /// Where the file is in that commit, from the root of the file system.
-    path: PathBuf,
+    path: MachinePathBuf,
     opened: Opened,
     encoding: Option<&'static str>,
     /// What it was found in, in the Repositories tool window.
@@ -54,14 +54,14 @@ pub(crate) enum RevisionTab {
 }
 
 impl RevisionFile {
-    pub async fn read(repository: &Repository, hash: String, path: PathBuf) -> Result<Self, String> {
+    pub async fn read(repository: &Repository, hash: String, path: MachinePathBuf) -> Result<Self, String> {
         let bytes = repository.file_content(&hash, &path).await.map_err(|error| error.0)?;
         // `CharsetToolkit.guessEncoding`.
         let encoding = (!bytes.is_empty() && bytes.is_ascii()).then_some("US-ASCII");
         Ok(Self { opened: opened(&bytes, &path), hash, path, encoding, browsed: None })
     }
 
-    pub fn path(&self) -> &Path {
+    pub fn path(&self) -> &MachinePath {
         &self.path
     }
 
@@ -102,7 +102,7 @@ impl RevisionFile {
 }
 
 /// `AbstractVcsVirtualFile.isWritable`: never.
-struct NoAccess(PathBuf);
+struct NoAccess(MachinePathBuf);
 
 impl WriteAccess for NoAccess {
     fn is_writable(&self) -> bool {
@@ -116,7 +116,7 @@ impl WriteAccess for NoAccess {
 }
 
 /// `AbstractVcsVirtualFile.showLoadingContentFailedMessage`.
-fn cannot_load(path: &Path, error: &str, window: &Window, cx: &mut App) {
+fn cannot_load(path: &MachinePath, error: &str, window: &Window, cx: &mut App) {
     use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
     let message = |key, args: &[&str]| ActionTexts::message("messages.VcsBundle", key, args, cx).unwrap_or_default();
     let options = AlertOptions {
@@ -134,17 +134,17 @@ fn cannot_load(path: &Path, error: &str, window: &Window, cx: &mut App) {
 /// The revisions opened, by the paths their tabs have.
 #[derive(Default)]
 pub(super) struct RevisionFiles {
-    files: std::collections::HashMap<PathBuf, Rc<RevisionFile>>,
+    files: std::collections::HashMap<MachinePathBuf, Rc<RevisionFile>>,
     opened: usize,
 }
 
 impl RevisionFiles {
-    pub fn get(&self, key: &Path) -> Option<&Rc<RevisionFile>> {
+    pub fn get(&self, key: &MachinePath) -> Option<&Rc<RevisionFile>> {
         self.files.get(key)
     }
 
     /// The path among the tabs for a file: there is nothing at it on the disk, and it ends in the file's name.
-    fn add(&mut self, mut file: RevisionFile, tab: RevisionTab) -> PathBuf {
+    fn add(&mut self, mut file: RevisionFile, tab: RevisionTab) -> MachinePathBuf {
         let number = match tab {
             RevisionTab::New => {
                 self.opened += 1;
@@ -159,8 +159,8 @@ impl RevisionFiles {
             }
         };
         let path = file.path.components().filter(|part| matches!(part, std::path::Component::Normal(_)));
-        let folder = Path::new(std::path::MAIN_SEPARATOR_STR).join(format!("revision:{number}:{}", file.hash));
-        let key = folder.join(path.collect::<PathBuf>());
+        let folder = MachinePath::new(std::path::MAIN_SEPARATOR_STR).join(format!("revision:{number}:{}", file.hash));
+        let key = path.fold(folder.to_path_buf(), |key, part| key.join(part));
         self.files.entry(key.clone()).or_insert_with(|| Rc::new(file));
         key
     }
@@ -173,7 +173,7 @@ impl EditorTab {
     }
 
     /// Where its file is, or was.
-    pub(super) fn file_path(&self) -> &Path {
+    pub(super) fn file_path(&self) -> &MachinePath {
         self.revision.as_ref().map_or(&self.path, |revision| &revision.path)
     }
 
@@ -197,12 +197,12 @@ impl EditorTab {
 
 impl EditorArea {
     /// Whether `path` is a file on the disk, as far as is known, or a revision opened before (`VirtualFile.isValid`).
-    pub(crate) fn has_file(&self, path: &Path, cx: &App) -> bool {
+    pub(crate) fn has_file(&self, path: &MachinePath, cx: &App) -> bool {
         self.revisions.get(path).is_some() || (!super::is_key_of_other(path) && crate::files::is_file(path, cx))
     }
 
     /// The revision that the selected tab shows, with the tab's path.
-    pub(crate) fn active_revision(&self) -> Option<(&Path, &RevisionFile)> {
+    pub(crate) fn active_revision(&self) -> Option<(&MachinePath, &RevisionFile)> {
         let tab = self.tabs.get(self.active?)?;
         Some((&tab.path, tab.revision.as_deref()?))
     }
@@ -216,7 +216,7 @@ impl EditorArea {
         line: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> PathBuf {
+    ) -> MachinePathBuf {
         let key = self.revisions.add(file, tab);
         self.show_revision(key.clone(), line, window, cx);
         key
@@ -243,7 +243,13 @@ impl EditorArea {
 
     /// Opens files of a commit that the Repositories tool window shows, by their paths from the repository's root
     /// (`RepositoryBrowserPanel`'s OK action).
-    pub(crate) fn open_browsed(&mut self, commit: Arc<BrowsedCommit>, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_browsed(
+        &mut self,
+        commit: Arc<BrowsedCommit>,
+        paths: Vec<MachinePathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let tab = RevisionTab::Browsed(commit.clone());
         let files = async move {
             let mut files = Vec::new();
@@ -260,7 +266,7 @@ impl EditorArea {
     /// Opens what `files` reads in the background: files, or the path of one that can't be read and why.
     fn open_read(
         &mut self,
-        files: impl Future<Output = Vec<Result<RevisionFile, (PathBuf, String)>>> + Send + 'static,
+        files: impl Future<Output = Vec<Result<RevisionFile, (MachinePathBuf, String)>>> + Send + 'static,
         tab: RevisionTab,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -285,7 +291,7 @@ impl EditorArea {
         }
     }
 
-    fn show_revision(&mut self, key: PathBuf, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_revision(&mut self, key: MachinePathBuf, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         match line {
             Some(line) => self.jump(key, Some(line), window, cx),
             None => self.open(key, window, cx),
@@ -354,7 +360,7 @@ mod tests {
     use super::*;
 
     fn file(hash: &str) -> RevisionFile {
-        let path = Path::new("/work/src/lib.rs");
+        let path = MachinePath::new("/work/src/lib.rs");
         RevisionFile { opened: opened(b"a\n", path), hash: hash.into(), path: path.into(), encoding: None, browsed: None }
     }
 
@@ -365,7 +371,7 @@ mod tests {
         let second = files.add(file("0123456789"), RevisionTab::New);
         assert_ne!(first, second);
         assert_eq!(first.file_name(), Some("lib.rs".as_ref()));
-        assert!(files.get(&first).is_some() && !first.exists());
+        assert!(files.get(&first).is_some() && !first.as_local().unwrap().exists());
         let shared = files.add(file("0123456789"), RevisionTab::Shared);
         assert_eq!(files.add(file("0123456789"), RevisionTab::Shared), shared);
         assert_ne!(files.add(file("9876543210"), RevisionTab::Shared), shared);

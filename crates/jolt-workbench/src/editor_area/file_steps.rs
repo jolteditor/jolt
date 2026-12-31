@@ -26,20 +26,20 @@ use crate::workers;
 #[derive(Clone)]
 pub(crate) enum FileStep {
     /// A file or link, and what it was like when it was made.
-    Create(PathBuf, FileStamp),
+    Create(MachinePathBuf, FileStamp),
     CreateFolder,
     Rename {
-        old: PathBuf,
-        new: PathBuf,
+        old: MachinePathBuf,
+        new: MachinePathBuf,
     },
     /// With the files that undoing brings back.
-    Delete(PathBuf, Vec<PathBuf>),
+    Delete(MachinePathBuf, Vec<MachinePathBuf>),
     /// A file's copy, and what it was like when it was made.
-    Copy(PathBuf, FileStamp),
+    Copy(MachinePathBuf, FileStamp),
     Encoding(super::encodings::EncodingChange),
     /// Other contents for a file, and those it had, if they weren't too much to keep.
     Write {
-        path: PathBuf,
+        path: MachinePathBuf,
         stamp: FileStamp,
         before: Option<Arc<[u8]>>,
     },
@@ -48,7 +48,7 @@ pub(crate) enum FileStep {
 }
 
 /// `path` after `from` became `to`, if it was in it.
-pub(super) fn moved(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+pub(super) fn moved(path: &MachinePath, from: &MachinePath, to: &MachinePath) -> Option<MachinePathBuf> {
     let rest = path.strip_prefix(from).ok()?;
     Some(if rest.as_os_str().is_empty() { to.to_owned() } else { to.join(rest) })
 }
@@ -73,7 +73,7 @@ impl FileStep {
     }
 
     /// Whether the step made the file at `path`, as it is with that stamp, or moved it there.
-    pub fn leads_to(&self, path: &Path, stamp: Option<FileStamp>) -> bool {
+    pub fn leads_to(&self, path: &MachinePath, stamp: Option<FileStamp>) -> bool {
         match self {
             Self::Create(new, made) | Self::Copy(new, made) | Self::Write { path: new, stamp: made, .. } => {
                 new == path && stamp.is_some_and(|stamp| (stamp.modified, stamp.size) == (made.modified, made.size))
@@ -84,7 +84,7 @@ impl FileStep {
     }
 
     /// Whether the step made the file at `path`, or something in it, or moved it there, or changed its encoding.
-    pub fn concerns(&self, path: &Path) -> bool {
+    pub fn concerns(&self, path: &MachinePath) -> bool {
         match self {
             Self::Create(new, _) | Self::Copy(new, _) | Self::Rename { new, .. } => path.starts_with(new),
             Self::Encoding(change) => *path == change.path,
@@ -93,7 +93,7 @@ impl FileStep {
     }
 
     /// The text that the file at `path` had before the step wrote another into it.
-    pub fn text_before(&self, path: &Path) -> Option<Arc<Document>> {
+    pub fn text_before(&self, path: &MachinePath) -> Option<Arc<Document>> {
         match self {
             Self::Write { path: written, before: Some(before), .. } if written == path => {
                 match jolt_editor::document::opened(before, path) {
@@ -106,7 +106,7 @@ impl FileStep {
     }
 
     /// Where a file that is at `path` after the step was before it; none if it wasn't there.
-    pub fn before(&self, path: PathBuf) -> Option<PathBuf> {
+    pub fn before(&self, path: MachinePathBuf) -> Option<MachinePathBuf> {
         match self {
             Self::Create(new, _) | Self::Copy(new, _) if *new == path => None,
             Self::Rename { old, new } => Some(moved(&path, new, old).unwrap_or(path)),
@@ -136,45 +136,45 @@ pub(super) type Operation = (Vec<FileStep>, Option<String>);
 
 /// What is at paths.
 #[derive(Default)]
-pub(crate) struct Kinds(HashMap<PathBuf, PathKind>);
+pub(crate) struct Kinds(HashMap<MachinePathBuf, PathKind>);
 
 impl Kinds {
     /// Asks the worker of the project at `root`. Nothing is there without an answer.
-    pub fn read(root: &Path, paths: Vec<PathBuf>, cx: &mut App) -> BoxFuture<'static, Self> {
+    pub fn read(root: &MachinePath, paths: Vec<MachinePathBuf>, cx: &mut App) -> BoxFuture<'static, Self> {
         let worker = workers::of_project(root, cx);
         async move { Self::ask(&worker, paths).await }.boxed()
     }
 
-    pub async fn ask(worker: &workers::ProjectWorker, paths: Vec<PathBuf>) -> Self {
+    pub async fn ask(worker: &workers::ProjectWorker, paths: Vec<MachinePathBuf>) -> Self {
         let kinds = worker.ask(ReadPathKinds { paths: workers::folders(&paths) }).await;
         Self(paths.into_iter().zip(kinds.unwrap_or_default()).collect())
     }
 
-    pub fn is_file(&self, path: &Path) -> bool {
+    pub fn is_file(&self, path: &MachinePath) -> bool {
         self.0.get(path).is_some_and(PathKind::is_file)
     }
 
-    pub fn is_folder(&self, path: &Path) -> bool {
+    pub fn is_folder(&self, path: &MachinePath) -> bool {
         self.0.get(path).is_some_and(PathKind::is_folder)
     }
 
     /// `Path::exists`
-    pub fn exists(&self, path: &Path) -> bool {
+    pub fn exists(&self, path: &MachinePath) -> bool {
         self.0.get(path).is_some_and(|kind| kind.r#type != PathType::Missing)
     }
 
     /// Whether there is something, a broken link too.
-    pub fn is_there(&self, path: &Path) -> bool {
+    pub fn is_there(&self, path: &MachinePath) -> bool {
         self.0.get(path).is_some_and(PathKind::is_there)
     }
 
-    pub fn is_executable(&self, path: &Path) -> bool {
+    pub fn is_executable(&self, path: &MachinePath) -> bool {
         self.0.get(path).is_some_and(|kind| kind.is_executable)
     }
 
     /// Those of the files that can't be written, each once.
-    pub fn protected(&self, paths: &[PathBuf]) -> Vec<PathBuf> {
-        let mut found: Vec<PathBuf> = Vec::new();
+    pub fn protected(&self, paths: &[MachinePathBuf]) -> Vec<MachinePathBuf> {
+        let mut found: Vec<MachinePathBuf> = Vec::new();
         for path in paths {
             if self.0.get(path).is_some_and(|kind| kind.is_file() && kind.is_read_only) && !found.contains(path) {
                 found.push(path.clone());
@@ -184,16 +184,16 @@ impl Kinds {
     }
 
     /// Whether the worker said that there is nothing.
-    pub fn is_gone(&self, path: &Path) -> bool {
+    pub fn is_gone(&self, path: &MachinePath) -> bool {
         self.0.get(path).is_some_and(|kind| kind.r#type == PathType::Missing)
     }
 
-    pub fn is_link(&self, path: &Path) -> bool {
+    pub fn is_link(&self, path: &MachinePath) -> bool {
         self.0.get(path).is_some_and(|kind| kind.is_link)
     }
 
     /// Whether two paths name one file, as a change of case does on a case-insensitive file system.
-    pub fn is_same_file(&self, a: &Path, b: &Path) -> bool {
+    pub fn is_same_file(&self, a: &MachinePath, b: &MachinePath) -> bool {
         matches!((self.0.get(a), self.0.get(b)), (Some(a), Some(b)) if a.is_same_file(b))
     }
 }
@@ -213,7 +213,12 @@ pub(crate) fn back_in<T: 'static, E: 'static, A: 'static>(
 }
 
 /// Undoes or redoes what the worker did.
-pub(super) fn repeat(root: &Path, command: u64, is_redo: bool, cx: &mut App) -> BoxFuture<'static, (Vec<FileStep>, Result<(), String>)> {
+pub(super) fn repeat(
+    root: &MachinePath,
+    command: u64,
+    is_redo: bool,
+    cx: &mut App,
+) -> BoxFuture<'static, (Vec<FileStep>, Result<(), String>)> {
     let answer = workers::change(root, |_| RepeatFileCommand { command, is_redo }, &Progress::default(), cx);
     async move {
         let FileCommandRepeated { steps, error } =
@@ -224,7 +229,7 @@ pub(super) fn repeat(root: &Path, command: u64, is_redo: bool, cx: &mut App) -> 
 }
 
 /// Has the worker drop what it keeps to undo commands.
-pub(super) fn forget(root: &Path, commands: Vec<u64>, cx: &mut App) {
+pub(super) fn forget(root: &MachinePath, commands: Vec<u64>, cx: &mut App) {
     if !commands.is_empty() {
         // It is sent already.
         drop(workers::change(root, |_| ForgetFileCommands { commands }, &Progress::default(), cx));
@@ -233,7 +238,7 @@ pub(super) fn forget(root: &Path, commands: Vec<u64>, cx: &mut App) {
 
 impl EditorArea {
     /// A new file with a text, in the encoding that it is to have.
-    pub(super) fn new_file(&self, path: &Path, text: &str, if_exists: IfFileExists) -> FileAction {
+    pub(super) fn new_file(&self, path: &MachinePath, text: &str, if_exists: IfFileExists) -> FileAction {
         crate::encodings::creating(&self.root, path);
         FileAction::Create { path: workers::folder(path), content: crate::encodings::of_new_file(path, text), if_exists }
     }
@@ -281,7 +286,7 @@ impl EditorArea {
     }
 
     /// Closes the editors of a file, or of those in a folder, that is there no more.
-    fn close_under(&mut self, path: &Path, cx: &mut Context<Self>) {
+    fn close_under(&mut self, path: &MachinePath, cx: &mut Context<Self>) {
         self.documents.retain(|document| !document.path.starts_with(path));
         while let Some(index) = self.tabs.iter().position(|tab| tab.is_file() && tab.path.starts_with(path)) {
             self.close(index, cx);
@@ -292,23 +297,23 @@ impl EditorArea {
     /// be saved.
     pub(super) fn save_under(
         &mut self,
-        paths: &[PathBuf],
+        paths: &[MachinePathBuf],
         window: &mut Window,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Option<PathBuf>, &mut Window, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, Option<MachinePathBuf>, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let is_under = |open: &PathBuf| paths.iter().any(|path| open.starts_with(path));
-        let texts: Vec<PathBuf> = self.document_paths().into_iter().filter(is_under).collect();
+        let is_under = |open: &MachinePathBuf| paths.iter().any(|path| open.starts_with(path));
+        let texts: Vec<MachinePathBuf> = self.document_paths().into_iter().filter(is_under).collect();
         self.save_changed(texts, window, cx, |this, unsaved, window, cx| then(this, unsaved.into_iter().next(), window, cx));
     }
 
     /// Saves documents whose changes they may not have told of yet. `then` gets those that stay unsaved.
     pub(super) fn save_changed(
         &mut self,
-        paths: Vec<PathBuf>,
+        paths: Vec<MachinePathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Vec<PathBuf>, &mut Window, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, Vec<MachinePathBuf>, &mut Window, &mut Context<Self>) + 'static,
     ) {
         for path in &paths {
             if let Some(tab) = self.entry_mut(path) {
@@ -317,14 +322,14 @@ impl EditorArea {
         }
         let stored = paths.iter().cloned().map(Stored::Disk).collect();
         self.save_then(stored, window, cx, move |this, saved, window, cx| {
-            let is_unsaved = |path: &PathBuf| this.entry(path).and_then(|tab| tab.file.as_ref()).is_some_and(|state| state.dirty);
+            let is_unsaved = |path: &MachinePathBuf| this.entry(path).and_then(|tab| tab.file.as_ref()).is_some_and(|state| state.dirty);
             let unsaved = if saved.is_complete() { Vec::new() } else { paths.into_iter().filter(is_unsaved).collect() };
             then(this, unsaved, window, cx);
         });
     }
 
     /// Reads those files again that are open.
-    pub(super) fn reload_open(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reload_open(&mut self, paths: Vec<MachinePathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let open: Vec<_> = paths.into_iter().filter(|path| self.entry(path).is_some()).collect();
         if !open.is_empty() {
             self.reload(&open, window, cx);
@@ -343,7 +348,7 @@ mod tests {
 
     #[test]
     fn paths_follow_the_steps() {
-        let path = |text: &str| PathBuf::from(text);
+        let path = |text: &str| MachinePathBuf::from(text);
         let stamp = FileStamp { modified: 1, size: 0, is_read_only: false };
         let steps = [FileStep::Rename { old: path("/a"), new: path("/b") }, FileStep::Create(path("/b/new"), stamp)];
         let before = |of: &str| steps.iter().rev().try_fold(path(of), |path, step| step.before(path));

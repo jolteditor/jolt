@@ -273,7 +273,7 @@ mod tests {
 
     fn with(name: &str, text: &str, change: impl Fn(&Document, Position, Option<(Position, Position)>) -> Option<Replacement>) -> String {
         let mut doc = Document::from_text(&text.replace('|', ""));
-        doc.set_language(std::path::Path::new(name));
+        doc.set_language(jolt_util::machine_path::MachinePath::new(name));
         doc.parse(None);
         let marks: Vec<_> = text.chars().enumerate().filter(|(_, c)| *c == '|').map(|(index, _)| index).collect();
         let at = |offset| {

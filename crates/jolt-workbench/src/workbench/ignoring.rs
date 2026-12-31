@@ -26,7 +26,7 @@ pub(super) fn is_action(id: &str) -> bool {
 
 /// An ignore file's `text` with entries for `files` at its end (`addNewElements`), relative to `folder`. Each has whether it
 /// is a folder.
-fn with_entries(text: &str, folder: &Path, files: &[(PathBuf, bool)]) -> String {
+fn with_entries(text: &str, folder: &MachinePath, files: &[(MachinePathBuf, bool)]) -> String {
     let mut text = text.to_owned();
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
@@ -48,12 +48,12 @@ impl Workbench {
         &mut self,
         id: &str,
         repository: &crate::git::Repository,
-        files: &[PathBuf],
+        files: &[MachinePathBuf],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let root = repository.root().to_path_buf();
-        let files: Vec<PathBuf> = files.iter().filter(|file| file.starts_with(&root)).cloned().collect();
+        let files: Vec<MachinePathBuf> = files.iter().filter(|file| file.starts_with(&root)).cloned().collect();
         match id {
             "Git.RemoveFromVcs" => self.remove_from_repository(repository.clone(), &files, window, cx),
             "AddToGitExcludeAction" => {
@@ -81,7 +81,14 @@ impl Workbench {
     }
 
     /// `writeIgnoreFileEntries`: the file is saved and opened.
-    fn add_ignore_entries(&mut self, ignore_file: PathBuf, folder: &Path, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+    fn add_ignore_entries(
+        &mut self,
+        ignore_file: MachinePathBuf,
+        folder: &MachinePath,
+        files: &[MachinePathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if files.is_empty() {
             return;
         }
@@ -95,9 +102,9 @@ impl Workbench {
 
     fn write_ignore_entries(
         &mut self,
-        ignore_file: PathBuf,
-        folder: PathBuf,
-        files: Vec<(PathBuf, bool)>,
+        ignore_file: MachinePathBuf,
+        folder: MachinePathBuf,
+        files: Vec<(MachinePathBuf, bool)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -116,7 +123,7 @@ impl Workbench {
     }
 
     /// `CreateNewIgnoreFileAction`: asks over `window`, then makes the file in `root`.
-    fn create_ignore_file(&mut self, root: PathBuf, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    fn create_ignore_file(&mut self, root: MachinePathBuf, files: Vec<MachinePathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         const NAME: &str = ".gitignore";
         let place = crate::search_everywhere::user_home_relative(&root);
         let options = AlertOptions {
@@ -159,12 +166,13 @@ impl Workbench {
     fn remove_from_repository(
         &mut self,
         repository: crate::git::Repository,
-        files: &[PathBuf],
+        files: &[MachinePathBuf],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let recursive = files.iter().any(|file| crate::files::is_folder(file, cx));
-        let paths: Vec<PathBuf> = files.iter().filter_map(|file| Some(file.strip_prefix(repository.root()).ok()?.to_path_buf())).collect();
+        let paths: Vec<MachinePathBuf> =
+            files.iter().filter_map(|file| Some(file.strip_prefix(repository.root()).ok()?.to_path_buf())).collect();
         if paths.is_empty() {
             return;
         }
@@ -195,8 +203,8 @@ mod tests {
 
     #[test]
     fn entries_go_to_the_end_of_the_file() {
-        let folder = PathBuf::from("/project");
-        let files = [(folder.join("a.txt"), false), (folder.join("some dir"), true), (PathBuf::from("/elsewhere/b.txt"), false)];
+        let folder = MachinePathBuf::from("/project");
+        let files = [(folder.join("a.txt"), false), (folder.join("some dir"), true), (MachinePathBuf::from("/elsewhere/b.txt"), false)];
         assert_eq!(with_entries("", &folder, &files), "/a.txt\n/some dir/\n");
         assert_eq!(with_entries("*.log", &folder, &files[..1]), "*.log\n/a.txt\n");
         assert_eq!(with_entries("*.log\n", &folder, &[(folder.join("some dir/x"), false)]), "*.log\n/some dir/x\n");

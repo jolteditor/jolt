@@ -7,11 +7,13 @@
 
 use std::path::{Path, PathBuf};
 
+use jolt_util::machine_path::MachinePathBuf;
+
 /// `ImageFileTypeManager`'s that have a size of their own.
 const SIZED_PICTURES: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "ico", "webp", "avif"];
 
 pub struct ReferencedFile {
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     pub is_folder: bool,
     /// The width and height of a picture.
     pub picture: Option<(u32, u32)>,
@@ -23,7 +25,7 @@ pub fn files_at(start: &Path, path: &str, with_pictures: bool) -> Vec<Referenced
     let file = |path: PathBuf| {
         let is_folder = path.is_dir();
         let picture = if with_pictures && !is_folder { picture_size(&path) } else { None };
-        ReferencedFile { path, is_folder, picture }
+        ReferencedFile { path: path.into(), is_folder, picture }
     };
     entries.into_iter().flatten().flatten().map(|entry| file(entry.path())).collect()
 }

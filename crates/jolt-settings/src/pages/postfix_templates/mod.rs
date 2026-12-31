@@ -12,7 +12,6 @@ mod model;
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -36,6 +35,7 @@ use jolt_ui::table::Table;
 use jolt_ui::tool_window_balloon::MessageType;
 use jolt_ui::toolbar_decorator::{DecoratorButton, ToolbarDecorator};
 use jolt_ui::tree::{CellState, TreeEvent};
+use jolt_util::machine_path::MachinePath;
 
 use crate::single_page::SinglePage;
 use crate::text::{control_text, message};
@@ -493,7 +493,7 @@ impl SinglePage for PostfixTemplatesPage {
 }
 
 /// "Edit postfix templates settings": the page in a dialog of its own, with the template selected.
-pub fn edit_postfix_template(root: &Path, group: &str, form: &Form, window: &mut Window, cx: &mut App) {
+pub fn edit_postfix_template(root: &MachinePath, group: &str, form: &Form, window: &mut Window, cx: &mut App) {
     let page = cx.new(PostfixTemplatesPage::new);
     page.update(cx, |page, cx| page.select_template(group, &form.key, cx));
     let (preferred, least) = page.update(cx, |page, cx| page.sizes(window, cx));

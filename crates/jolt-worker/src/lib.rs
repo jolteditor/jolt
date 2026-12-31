@@ -900,7 +900,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn on_worker(path: &Path) -> WorkerPath {
-        MachinePath::local(path).on_machine().clone()
+        MachinePath::new(path).on_machine()
     }
 
     #[test]

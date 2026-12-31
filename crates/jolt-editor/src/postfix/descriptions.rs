@@ -9,8 +9,9 @@
 //! the other languages' is what their templates make of a sample.
 
 use std::ops::Range;
-use std::path::Path;
 use std::sync::OnceLock;
+
+use jolt_util::machine_path::MachinePath;
 
 use super::templates::{Scope, Takes};
 use super::{Candidate, Form, PostfixSettings, Site};
@@ -137,7 +138,7 @@ fn made(group: &str, form: &Form) -> Option<Description> {
     let before = around.replace("NAME", name).replace("TYPE", sort).replace("CODE", &format!("<spot>{code}</spot>{}", form.key_with_dot()));
     let before = Example::parse(&before, &format!("before.{extension}"));
     let mut doc = Document::from_text(&before.text);
-    doc.set_language(Path::new(&before.name));
+    doc.set_language(MachinePath::new(&before.name));
     doc.parse(None);
     let start = before.spots.first()?.end;
     let site = Site::new(&doc, start..start + 1 + form.key.chars().count())?;

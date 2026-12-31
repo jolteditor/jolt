@@ -44,7 +44,7 @@ pub(crate) fn selected_change(rows: &CommitRows, files: &[FileInCommit], has_gra
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use jolt_util::machine_path::{MachinePath, MachinePathBuf};
     use std::sync::Arc;
 
     use jolt_git::Commit;
@@ -64,9 +64,9 @@ mod tests {
         let (_folder, repository) = crate::test_support::repository(&[("a", "a")]);
         let shown = GitLogRows { start: 0, rows: shown.rows(0..files.len(), &repository).unwrap() };
         let mut rows = CommitRows::of_view(1, files.len(), 1, vec![shown]);
-        let mut paths: Vec<PathBuf> = Vec::new();
+        let mut paths: Vec<MachinePathBuf> = Vec::new();
         let mut path = |path: &str| {
-            let known = paths.iter().position(|known| known.as_path() == Path::new(path));
+            let known = paths.iter().position(|known| known.as_path() == MachinePath::new(path));
             known.unwrap_or_else(|| {
                 paths.push(path.into());
                 paths.len() - 1

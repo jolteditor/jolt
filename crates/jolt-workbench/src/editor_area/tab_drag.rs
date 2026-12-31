@@ -32,7 +32,7 @@ use super::*;
 
 /// A tab that was pressed, and may be dragged since (`DragHelper`).
 pub(super) struct TabDrag {
-    path: PathBuf,
+    path: MachinePathBuf,
     side: usize,
     window: gpui::AnyWindowHandle,
     /// Where it was pressed, in the window.
@@ -66,7 +66,7 @@ struct Along {
 }
 
 impl TabDrag {
-    pub fn path(&self) -> &Path {
+    pub fn path(&self) -> &MachinePath {
         &self.path
     }
 
@@ -75,7 +75,7 @@ impl TabDrag {
     }
 
     /// The tab dragged since it was pressed in the group `side`, and where it is while it moves along its row.
-    pub fn label(&self, side: usize) -> Option<(&Path, Option<f32>)> {
+    pub fn label(&self, side: usize) -> Option<(&MachinePath, Option<f32>)> {
         let moved = match &self.stage {
             Stage::Along(along) => Some(along.start),
             Stage::Out => None,
@@ -85,7 +85,7 @@ impl TabDrag {
     }
 
     /// Whether the tab at `path` of the group `side` is out of its row.
-    pub fn is_out(&self, path: &Path, side: usize) -> bool {
+    pub fn is_out(&self, path: &MachinePath, side: usize) -> bool {
         matches!(self.stage, Stage::Out) && self.side == side && self.path == path
     }
 }

@@ -7,13 +7,12 @@
 
 //! "Create Patch…" and "Copy as Patch to Clipboard".
 
-use std::path::{Path, PathBuf};
-
 use gpui::{AppContext as _, Context, SharedString, Window};
 use jolt_settings::vcs_configuration;
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
 use jolt_ui::notification_balloon::{Notification, NotificationType};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::{Workbench, notify, notify_success};
 use crate::change_diff::ChangeRequest;
@@ -131,8 +130,15 @@ impl Workbench {
         }));
     }
 
-    fn ask_about_patch_file(&mut self, file: PathBuf, request: Request, target: PatchTarget, window: &mut Window, cx: &mut Context<Self>) {
-        let folder = file.parent().unwrap_or(Path::new("")).display().to_string();
+    fn ask_about_patch_file(
+        &mut self,
+        file: MachinePathBuf,
+        request: Request,
+        target: PatchTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = file.parent().unwrap_or(MachinePath::new("")).display().to_string();
         let name = file.file_name().unwrap_or_default().to_string_lossy();
         let options = AlertOptions {
             title: message(VCS, "patch.creation.save.patch.file.title", &[], cx).into(),
@@ -221,7 +227,7 @@ impl Workbench {
     /// The texts of the changed files' documents, and, for a patch of what is included, what the commit takes of them.
     fn local_texts(&mut self, changes: &[ChangeRequest], partial: Option<&PartialTexts>, cx: &mut Context<Self>) -> LocalTexts {
         let mut texts = LocalTexts::default();
-        let paths: Vec<PathBuf> = changes.iter().filter_map(ChangeRequest::local_path).map(Into::into).collect();
+        let paths: Vec<MachinePathBuf> = changes.iter().filter_map(ChangeRequest::local_path).map(Into::into).collect();
         self.editors.update(cx, |editors, cx| {
             for path in paths {
                 if let Some(editor) = editors.cached_editor(&path) {
@@ -286,7 +292,7 @@ impl Workbench {
     }
 
     /// Shows the file in the system's file manager, or asks whether to, as the settings say (`SHOW_PATCH_IN_EXPLORER`).
-    fn show_created_patch(&mut self, project: &Path, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_created_patch(&mut self, project: &MachinePath, file: MachinePathBuf, window: &mut Window, cx: &mut Context<Self>) {
         match vcs_configuration::shows_created_patch(project) {
             Some(true) => return context_menus::reveal(&file, cx),
             Some(false) => return,

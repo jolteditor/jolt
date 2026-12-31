@@ -20,7 +20,6 @@
 pub mod contents;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 
 use gpui::{
@@ -38,6 +37,7 @@ use jolt_ui::menu_bar::{self, BarMenu};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
 use jolt_ui::toolbar_combo::{ToolbarCombo, least_text_width};
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, window_header};
+use jolt_util::machine_path::MachinePathBuf;
 
 use self::contents::{ToolbarAction, ToolbarContents, ToolbarItem};
 use crate::bar_focus::{BarFocus, Press, Stop};
@@ -398,9 +398,9 @@ impl MainToolbarModel {
 
 /// The color index the project's `.idea/workspace.xml` stores: the `ProjectColorInfo` component
 /// holds JSON with an `associatedIndex` (`ProjectColorInfoManager`), -1 or out of range for none.
-pub fn stored_color_index(root: &std::path::Path) -> Option<usize> {
+pub fn stored_color_index(root: &jolt_util::machine_path::MachinePath) -> Option<usize> {
     /// Of the projects that were asked for, none until the worker has answered.
-    static COLORS: LazyLock<Mutex<HashMap<PathBuf, Option<usize>>>> = LazyLock::new(Mutex::default);
+    static COLORS: LazyLock<Mutex<HashMap<MachinePathBuf, Option<usize>>>> = LazyLock::new(Mutex::default);
     let colors = || COLORS.lock().unwrap_or_else(|error| error.into_inner());
     if let Some(color) = colors().get(root) {
         return *color;

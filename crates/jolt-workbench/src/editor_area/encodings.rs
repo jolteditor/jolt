@@ -13,7 +13,6 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -31,6 +30,7 @@ use jolt_ui::notification_balloon::{Notification, NotificationType};
 use jolt_ui::popup_menu::ActionTexts;
 use jolt_ui::popup_window;
 use jolt_ui::title_panel::TitlePanel;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::file_dialogs::{CANCEL_ORDER, south_order};
 use super::file_steps::{Done, FileStep};
@@ -52,7 +52,7 @@ pub(crate) enum Changing {
 /// A file's change of encoding, to be undone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EncodingChange {
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     old: Charset,
     new: Charset,
     changing: Changing,
@@ -65,7 +65,7 @@ pub(super) struct Reloading {
     change: Option<EncodingChange>,
 }
 
-type Fix = fn(&mut EditorArea, &Path, &mut Window, &mut Context<EditorArea>);
+type Fix = fn(&mut EditorArea, &MachinePath, &mut Window, &mut Context<EditorArea>);
 
 /// What is wrong with the encoding of a file, and what can be done about it.
 struct EncodingProblem {
@@ -87,7 +87,7 @@ impl EditorArea {
     /// Goes on with the file as the actions on its encoding see it; none if it has no text.
     fn with_encoding_subject(
         &mut self,
-        path: &Path,
+        path: &MachinePath,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Option<Subject>, &mut Window, &mut Context<Self>) + 'static,
@@ -110,7 +110,7 @@ impl EditorArea {
 
     /// The popup with the encodings for a file (`ChangeFileEncodingAction.createPopup`), which the status bar's widget has with the
     /// actions on the byte order mark (`EncodingPanelActions`).
-    pub(crate) fn show_encodings(&mut self, path: &Path, place: EncodingsPlace, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_encodings(&mut self, path: &MachinePath, place: EncodingsPlace, window: &mut Window, cx: &mut Context<Self>) {
         self.with_encoding_subject(path, window, cx, |this, subject, window, cx| {
             if let Some(subject) = subject.filter(|subject| subject.refusal().is_none()) {
                 this.show_encodings_for(subject, place, window, cx);
@@ -275,7 +275,7 @@ impl EditorArea {
     }
 
     /// `EncodingUtil.saveIn`, of a file that can be written and has no other changes.
-    fn convert(&mut self, path: &Path, charset: Charset, made: Option<EncodingChange>, window: &mut Window, cx: &mut Context<Self>) {
+    fn convert(&mut self, path: &MachinePath, charset: Charset, made: Option<EncodingChange>, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_encoding(path, charset, cx);
         let dir = self.recovery_dir.clone();
         let Some(tab) = self.entry_mut(path) else { return };
@@ -301,7 +301,7 @@ impl EditorArea {
     }
 
     /// `EncodingProjectManager.setEncoding`.
-    fn keep_encoding(&mut self, path: &Path, charset: Charset, cx: &mut Context<Self>) {
+    fn keep_encoding(&mut self, path: &MachinePath, charset: Charset, cx: &mut Context<Self>) {
         encodings::change(&self.root, |encodings| _ = encodings.files.insert(path.to_owned(), charset));
         self.reload_line_status_base(path, cx);
     }
@@ -317,7 +317,7 @@ impl EditorArea {
 
     /// Before a file is read again: takes the encoding it is to be read in, if it is read again for that
     /// (`FileDocumentManagerListener.beforeFileContentReload`).
-    pub(super) fn before_reload(&mut self, path: &Path, cx: &mut Context<Self>) -> Option<Reloading> {
+    pub(super) fn before_reload(&mut self, path: &MachinePath, cx: &mut Context<Self>) -> Option<Reloading> {
         let reloading = self.reloading.remove(path)?;
         self.keep_encoding(path, reloading.charset, cx);
         Some(reloading)
@@ -330,7 +330,7 @@ impl EditorArea {
     }
 
     /// `RemoveBomAction`, for files; those in UTF-16 need theirs (`CharsetToolkit.getMandatoryBom`).
-    pub(crate) fn remove_boms(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn remove_boms(&mut self, paths: Vec<MachinePathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let plain = |format: FileFormat| FileFormat { bom: format.charset.mandatory_bom().is_some() && format.bom, ..format };
         self.change_formats(paths, plain, window, cx, |_, formats, window, cx| {
             let mandatory = formats.iter().filter(|(_, format)| format.bom);
@@ -491,14 +491,14 @@ impl EditorArea {
     }
 
     /// `ChangeEncodingFix`.
-    fn choose_other_encoding(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_other_encoding(&mut self, path: &MachinePath, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(place) = self.cached_editor(path).map(|editor| PopupPlace::at_caret(editor.read(cx), cx)) {
             self.show_encodings(path, EncodingsPlace::Fix(place), window, cx);
         }
     }
 
     /// `ReloadInAnotherEncodingFix`: only while nothing is unsaved.
-    fn reload_in_other_encoding(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    fn reload_in_other_encoding(&mut self, path: &MachinePath, window: &mut Window, cx: &mut Context<Self>) {
         if !self.entry(path).is_some_and(EditorTab::dirty) {
             self.choose_other_encoding(path, window, cx);
         }
@@ -518,7 +518,7 @@ impl EditorArea {
     }
 
     /// `ApplyEditorConfigEncodingQuickFix`. IntelliJ writes the text even if it loses characters; this asks before.
-    fn apply_asked_encoding(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_asked_encoding(&mut self, path: &MachinePath, window: &mut Window, cx: &mut Context<Self>) {
         self.with_encoding_subject(path, window, cx, |this, subject, window, cx| {
             if let Some(subject) = subject {
                 this.apply_asked_encoding_to(subject, window, cx);
@@ -571,10 +571,11 @@ impl EditorArea {
 
     fn apply_encodings_to_saved(&mut self, mut chosen: Encodings, window: &mut Window, cx: &mut Context<Self>) {
         let before = encodings::of_project(&self.root).files;
-        let is_content = |path: &Path| path.starts_with(&self.root) && !self.is_excluded(path);
+        let is_content = |path: &MachinePath| path.starts_with(&self.root) && !self.is_excluded(path);
         let files: BTreeMap<_, _> =
             chosen.files.iter().filter(|(path, _)| is_content(path)).map(|(path, charset)| (path.clone(), *charset)).collect();
-        let is_asked = |(path, charset): &(PathBuf, Charset)| !crate::files::is_folder(path, cx) && before.get(path) != Some(charset);
+        let is_asked =
+            |(path, charset): &(MachinePathBuf, Charset)| !crate::files::is_folder(path, cx) && before.get(path) != Some(charset);
         let asked = files.clone().into_iter().filter(is_asked).collect();
         chosen.files = files;
         self.ask_for_encodings(asked, chosen, window, cx);
@@ -582,7 +583,7 @@ impl EditorArea {
 
     fn ask_for_encodings(
         &mut self,
-        mut asked: VecDeque<(PathBuf, Charset)>,
+        mut asked: VecDeque<(MachinePathBuf, Charset)>,
         mut chosen: Encodings,
         window: &mut Window,
         cx: &mut Context<Self>,

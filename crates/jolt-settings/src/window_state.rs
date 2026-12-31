@@ -12,13 +12,13 @@
 //! GPUI's window coordinates are a display's own, so a place names its display too. They are kept in the system's units, as
 //! IntelliJ's are, whatever the UI's scale.
 
-use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, Bounds, DisplayId, Pixels, PlatformDisplay, Window, point, px, size};
 use jolt_ui::dialog::DialogPlace;
 use jolt_ui::ide_scale::{IdeScale, area_from_screen, area_to_screen};
+use jolt_util::machine_path::MachinePath;
 use serde_json::{Value, json};
 
 use crate::storage::{AppProperties, ProjectProperties};
@@ -49,7 +49,7 @@ impl Screen {
 }
 
 /// The last place of the window `key` of the project at `root`, whose frame is `frame`.
-pub fn restore(root: &Path, key: &str, frame: &Window, cx: &App) -> Option<(DisplayId, Bounds<Pixels>)> {
+pub fn restore(root: &MachinePath, key: &str, frame: &Window, cx: &App) -> Option<(DisplayId, Bounds<Pixels>)> {
     let displays = displays(cx);
     let screens: Vec<_> = displays.iter().map(|display| Screen::new(display.as_ref())).collect();
     let own = Screen::new(display_of(frame, cx)?.as_ref());
@@ -63,14 +63,14 @@ pub fn restore(root: &Path, key: &str, frame: &Window, cx: &App) -> Option<(Disp
 }
 
 /// Remembers `window` as the window `key` of the project at `root`, whose frame is `frame`.
-pub fn store(root: &Path, key: &str, window: &Window, frame: &Window, cx: &App) {
+pub fn store(root: &MachinePath, key: &str, window: &Window, frame: &Window, cx: &App) {
     let Some(display) = display_of(window, cx) else { return };
     store_bounds(root, key, window.bounds(), display.as_ref(), frame, cx);
 }
 
 /// Remembers `bounds` on `display` as those of the window `key`, as [`store`] does. A window whose
 /// own size isn't to be kept (`putSize` with none) has an empty one, and comes back with that.
-pub fn store_bounds(root: &Path, key: &str, bounds: Bounds<Pixels>, display: &dyn PlatformDisplay, frame: &Window, cx: &App) {
+pub fn store_bounds(root: &MachinePath, key: &str, bounds: Bounds<Pixels>, display: &dyn PlatformDisplay, frame: &Window, cx: &App) {
     let Some(own) = display_of(frame, cx) else { return };
     store_between(root, key, bounds, display, own.as_ref(), cx);
 }
@@ -97,7 +97,14 @@ fn with_state(mut states: Value, keys: &[String], state: &Value) -> Value {
 }
 
 /// [`store_bounds`] for a frame on the display `own`.
-fn store_between(root: &Path, key: &str, bounds: Bounds<Pixels>, display: &dyn PlatformDisplay, own: &dyn PlatformDisplay, cx: &App) {
+fn store_between(
+    root: &MachinePath,
+    key: &str,
+    bounds: Bounds<Pixels>,
+    display: &dyn PlatformDisplay,
+    own: &dyn PlatformDisplay,
+    cx: &App,
+) {
     let screens: Vec<_> = displays(cx).iter().map(|display| Screen::new(display.as_ref())).collect();
     let (screen, own) = (Screen::new(display), Screen::new(own));
     let state = state_of(bounds, &screen);
@@ -133,7 +140,7 @@ pub(crate) fn app_place(key: &'static str, parent: &Window, cx: &App) -> DialogP
 }
 
 /// The place of the dialog `key` of the project at `root`, opened over `parent` (`DialogWrapper.getDimensionServiceKey`).
-pub fn dialog_place(root: &Path, key: &str, parent: &Window, cx: &App) -> DialogPlace {
+pub fn dialog_place(root: &MachinePath, key: &str, parent: &Window, cx: &App) -> DialogPlace {
     let (root, key, own) = (root.to_owned(), key.to_owned(), display_of(parent, cx));
     DialogPlace {
         last: restore(&root, &key, parent, cx),

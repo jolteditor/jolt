@@ -10,7 +10,6 @@
 //! background, and the project in the folder opened or closed.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Context, Entity, Global, Window};
@@ -22,6 +21,7 @@ use jolt_protocol::{
 use jolt_settings::{ProjectProperties, trusted_projects};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper, INSET_X};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::branch_actions::{self, BranchAction};
 use crate::main_menu::message;
@@ -43,7 +43,7 @@ const DELETE_FAILED: &str = "git.working.tree.not.deleted";
 
 /// `collectDataAndCreateWorkingTree`: asks for the worktree that is to be made of the repository of the project in `root`, from the
 /// branch or tag `from` if there is one, makes it and opens it.
-pub(crate) fn new_worktree(root: PathBuf, from: Option<(RefKind, String)>, cx: &mut App) {
+pub(crate) fn new_worktree(root: MachinePathBuf, from: Option<(RefKind, String)>, cx: &mut App) {
     let repository = workers::repository(&root, false, cx);
     let refs = workers::ask(&root, |folder| ReadGitRefs { folder }, cx);
     cx.spawn(async move |cx| {
@@ -65,14 +65,14 @@ pub(crate) fn new_worktree(root: PathBuf, from: Option<(RefKind, String)>, cx: &
 }
 
 fn show_dialog(
-    root: PathBuf,
+    root: MachinePathBuf,
     repository: GitRepository,
     refs: GitRefs,
     from: Option<(RefKind, String)>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let location = usual_location(&root, repository.root.to_path_buf().as_deref().unwrap_or(&root));
+    let location = usual_location(&root, &crate::workers::path(&repository.root));
     let content = cx.new(|cx| NewWorktreeDialog::new(&repository, refs, from.as_ref(), &location.display().to_string(), window, cx));
     let (preferred, least) = content.update(cx, |dialog, cx| {
         let preferred = dialog.preferred_size(DIALOG_WIDTH - 2. * INSET_X, window, cx);
@@ -103,22 +103,22 @@ fn show_dialog(
 }
 
 /// Where the last worktree was put, or else beside the project (`computeInitialParentPath`).
-fn usual_location(root: &Path, repository: &Path) -> PathBuf {
+fn usual_location(root: &MachinePath, repository: &MachinePath) -> MachinePathBuf {
     if let Some(last) = ProjectProperties::get(root, LAST_LOCATION).as_ref().and_then(|last| last.as_str()) {
-        return PathBuf::from(last);
+        return MachinePathBuf::from(last);
     }
     let above = repository.ancestors().skip(1).find(|folder| !folder.starts_with(root));
-    above.map_or_else(|| std::env::home_dir().unwrap_or_default().join("Projects"), Path::to_owned)
+    above.map_or_else(|| std::env::home_dir().unwrap_or_default().join("Projects").into(), MachinePath::to_owned)
 }
 
 /// Who shows what goes on in the project in `root`: itself, or if it is closed, the one in front.
-fn shown_in(root: &Path, cx: &App) -> Option<Entity<Workbench>> {
+fn shown_in(root: &MachinePath, cx: &App) -> Option<Entity<Workbench>> {
     let own = OpenProjects::at(root, cx).and_then(|project| project.workbench.upgrade());
     own.or_else(|| ProjectsWindow::find(cx)?.read(cx).ok()?.front())
 }
 
 /// `doCreateWorkingTree`.
-fn create(root: PathBuf, chosen: Chosen, shares_branch: bool, cx: &mut App) {
+fn create(root: MachinePathBuf, chosen: Chosen, shares_branch: bool, cx: &mut App) {
     let progress = Progress::default();
     let process = shown_in(&root, cx).map(|workbench| {
         let (processes, progress) = (workbench.read(cx).processes.clone(), progress.clone());
@@ -128,7 +128,7 @@ fn create(root: PathBuf, chosen: Chosen, shares_branch: bool, cx: &mut App) {
         (processes, id)
     });
     let NewWorktree { folder, from, branch, is_trusted } = chosen.worktree.clone();
-    let worktree = workers::folder(&folder);
+    let worktree = workers::folder(MachinePath::new(&folder));
     let add = |folder| AddGitWorktree { folder, worktree, from, branch, is_trusted, shares_branch };
     let added = workers::change(&root, add, &progress, cx);
     cx.spawn(async move |cx| {
@@ -142,7 +142,7 @@ fn create(root: PathBuf, chosen: Chosen, shares_branch: bool, cx: &mut App) {
             match added {
                 AddedGitWorktree::Cancelled => {}
                 AddedGitWorktree::Made(made) => {
-                    let folder = made.to_path_buf().unwrap_or(folder);
+                    let folder = crate::workers::path(&made);
                     trusted_projects::worktree_made(&folder, chosen.is_own, cx);
                     crate::open_or_activate(folder, cx);
                 }
@@ -155,7 +155,7 @@ fn create(root: PathBuf, chosen: Chosen, shares_branch: bool, cx: &mut App) {
 }
 
 /// `GitCheckoutInOtherWorktreeDialogs.buildAndShow`: the worktree in `folder` has `branch` checked out.
-pub(crate) fn conflict(branch: &str, folder: &Path, buttons: &[&'static str]) -> AlertOptions {
+pub(crate) fn conflict(branch: &str, folder: &MachinePath, buttons: &[&'static str]) -> AlertOptions {
     AlertOptions {
         title: "Worktree Conflict".into(),
         message: format!("Branch '{branch}' is already checked out in a worktree at:\n{}", path_to_display(folder)).into(),
@@ -168,8 +168,8 @@ pub(crate) fn conflict(branch: &str, folder: &Path, buttons: &[&'static str]) ->
 }
 
 /// `confirmCreateWorktreeIgnoringOtherWorktree`: another worktree has the branch, which git only gives to a second one when it is told.
-fn ask_to_share(root: PathBuf, chosen: Chosen, GitBranchInUse { branch, folder, error }: GitBranchInUse, cx: &mut App) {
-    let options = conflict(&branch, &folder.to_path_buf().unwrap_or_default(), &["Create Anyway", "&Cancel"]);
+fn ask_to_share(root: MachinePathBuf, chosen: Chosen, GitBranchInUse { branch, folder, error }: GitBranchInUse, cx: &mut App) {
+    let options = conflict(&branch, &crate::workers::path(&folder), &["Create Anyway", "&Cancel"]);
     projects_window::with_window(cx, move |_, window, cx| {
         let answered = move |choice: Option<usize>, cx: &mut App| match choice {
             Some(0) => create(root, chosen, true, cx),
@@ -182,13 +182,13 @@ fn ask_to_share(root: PathBuf, chosen: Chosen, GitBranchInUse { branch, folder, 
 
 /// The worktrees that are being deleted (`rootsUnderDeletion`).
 #[derive(Default)]
-struct Deleting(HashSet<PathBuf>);
+struct Deleting(HashSet<MachinePathBuf>);
 
 impl Global for Deleting {}
 
 /// Asks whether to delete the worktree in `folder` of the repository in `main`, and deletes it. The dialog is Jolt's own: it says what
 /// is lost, and that an open project closes, for which IntelliJ asks another question (`shouldStopDeletion`).
-pub(crate) fn delete_worktree(main: PathBuf, folder: PathBuf, cx: &mut App) {
+pub(crate) fn delete_worktree(main: MachinePathBuf, folder: MachinePathBuf, cx: &mut App) {
     if !trusted_projects::is_trusted(&main) || is_deleting(&folder, cx) {
         return;
     }
@@ -236,7 +236,7 @@ pub(crate) fn counted(count: usize, what: &str) -> String {
 }
 
 /// What is asked, and what goes with the folder. Commits go with it only if no branch has them.
-fn question(folder: &Path, loss: &GitWorktreeLoss, is_open: bool) -> String {
+fn question(folder: &MachinePath, loss: &GitWorktreeLoss, is_open: bool) -> String {
     let mut lost = Vec::new();
     if loss.files > 0 {
         lost.push(counted(loss.files, "changed file"));
@@ -260,7 +260,7 @@ fn question(folder: &Path, loss: &GitWorktreeLoss, is_open: bool) -> String {
 #[cfg(test)]
 #[test]
 fn what_the_question_says() {
-    let folder = Path::new("/work/app-side");
+    let folder = MachinePath::new("/work/app-side");
     let ask = |files, commits, worktrees, is_detached, is_open| {
         question(folder, &GitWorktreeLoss { files, commits, worktrees, is_detached, branch: None }, is_open)
             .replace("Delete worktree at /work/app-side?", "")
@@ -276,10 +276,10 @@ fn what_the_question_says() {
 
 /// `doDeleteWorkingTree`: closes the projects in the folder, the repository's own coming to the front for one that was there, and then
 /// deletes it, unless one of them has files that can't be saved.
-fn close_and_delete(main: PathBuf, folder: PathBuf, branch: Option<String>, cx: &mut App) {
+fn close_and_delete(main: MachinePathBuf, folder: MachinePathBuf, branch: Option<String>, cx: &mut App) {
     let roots = cx.default_global::<OpenProjects>().0.iter().map(|project| project.root.clone());
-    let open: Vec<PathBuf> = roots.filter(|root| root.starts_with(&folder) && !main.starts_with(root)).collect();
-    let is_in_front = |root: &PathBuf| OpenProjects::at(root, cx).is_some_and(|project| project.in_front);
+    let open: Vec<MachinePathBuf> = roots.filter(|root| root.starts_with(&folder) && !main.starts_with(root)).collect();
+    let is_in_front = |root: &MachinePathBuf| OpenProjects::at(root, cx).is_some_and(|project| project.in_front);
     if open.iter().any(is_in_front) && OpenProjects::at(&main, cx).is_some() {
         crate::open_or_activate(main.clone(), cx);
     }
@@ -290,7 +290,7 @@ fn close_and_delete(main: PathBuf, folder: PathBuf, branch: Option<String>, cx: 
 
 /// Closes projects, up to one that can't be saved, which `then` doesn't follow.
 fn close_each(
-    mut roots: std::vec::IntoIter<PathBuf>,
+    mut roots: std::vec::IntoIter<MachinePathBuf>,
     projects: &mut ProjectsWindow,
     window: &mut Window,
     cx: &mut Context<ProjectsWindow>,
@@ -305,7 +305,7 @@ fn close_each(
 }
 
 /// `git worktree remove` in the background. With `files_first` the folder itself is deleted before (`retryDeletionOnWindows`).
-fn delete(main: PathBuf, folder: PathBuf, branch: Option<String>, files_first: bool, cx: &mut App) {
+fn delete(main: MachinePathBuf, folder: MachinePathBuf, branch: Option<String>, files_first: bool, cx: &mut App) {
     if !cx.default_global::<Deleting>().0.insert(folder.clone()) {
         return;
     }
@@ -339,7 +339,7 @@ fn delete(main: PathBuf, folder: PathBuf, branch: Option<String>, files_first: b
 }
 
 /// Nothing is known any more of the worktree that was in `folder`.
-pub(crate) fn forget_deleted(folder: &Path, cx: &mut App) {
+pub(crate) fn forget_deleted(folder: &MachinePath, cx: &mut App) {
     // Another worktree in that place is another one.
     trusted_projects::worktree_made(folder, false, cx);
     let recent = jolt_settings::recent_projects::recent_projects();
@@ -350,7 +350,7 @@ pub(crate) fn forget_deleted(folder: &Path, cx: &mut App) {
 }
 
 /// `onWorkingTreeDeleted` and `notifyWorkingTreesDeletedSuccess`, and the branch deleted, which can be restored.
-fn tell_deleted(main: &Path, folder: &Path, branch: Option<String>, cx: &mut App) {
+fn tell_deleted(main: &MachinePath, folder: &MachinePath, branch: Option<String>, cx: &mut App) {
     forget_deleted(folder, cx);
     let Some(workbench) = shown_in(main, cx) else { return };
     let name = folder.file_name().unwrap_or_default().to_string_lossy();
@@ -362,7 +362,7 @@ fn tell_deleted(main: &Path, folder: &Path, branch: Option<String>, cx: &mut App
 }
 
 /// `retryDeletionOnWindows`.
-fn ask_to_try_again(main: PathBuf, folder: PathBuf, branch: Option<String>, cx: &mut App) {
+fn ask_to_try_again(main: MachinePathBuf, folder: MachinePathBuf, branch: Option<String>, cx: &mut App) {
     // GitBundle `Git.WorkingTrees.dialog.inuse.message`.
     let message = message("messages.GitBundle", "Git.WorkingTrees.dialog.inuse.message", &[&path_to_display(&folder)], cx);
     projects_window::with_window(cx, move |_, window, cx| {
@@ -385,22 +385,22 @@ fn ask_to_try_again(main: PathBuf, folder: PathBuf, branch: Option<String>, cx: 
 }
 
 /// `notifyWorktreeAddFailed`.
-fn failed(root: &Path, error: &Error, cx: &mut App) {
+fn failed(root: &MachinePath, error: &Error, cx: &mut App) {
     tell_error(root, ADD_FAILED, "Worktree creation failed", error, cx);
 }
 
 /// `notifyWorkingTreesDeletedError`.
-pub(crate) fn deletion_failed(root: &Path, error: &Error, cx: &mut App) {
+pub(crate) fn deletion_failed(root: &MachinePath, error: &Error, cx: &mut App) {
     tell_error(root, DELETE_FAILED, "Worktree deletion failed", error, cx);
 }
 
 /// Whether the worktree in `folder` is being deleted.
-pub(crate) fn is_deleting(folder: &Path, cx: &App) -> bool {
+pub(crate) fn is_deleting(folder: &MachinePath, cx: &App) -> bool {
     cx.try_global::<Deleting>().is_some_and(|deleting| deleting.0.contains(folder))
 }
 
 /// An error of git's, in a dialog when no project is open that could show a notification.
-fn tell_error(root: &Path, id: &str, title: &'static str, error: &Error, cx: &mut App) {
+fn tell_error(root: &MachinePath, id: &str, title: &'static str, error: &Error, cx: &mut App) {
     let message = error.presentable();
     if let Some(workbench) = shown_in(root, cx) {
         return notify_error_with_details(&workbench.downgrade(), id, title, &message, cx);

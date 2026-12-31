@@ -27,14 +27,6 @@ pub(crate) fn bytes(path: &Path) -> Vec<u8> {
     path.as_os_str().as_encoded_bytes().to_vec()
 }
 
-/// `None` for what can't be a path on this system.
-pub(crate) fn path(bytes: Vec<u8>) -> Option<PathBuf> {
-    #[cfg(unix)]
-    return Some(PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes)));
-    #[cfg(not(unix))]
-    return String::from_utf8(bytes).ok().map(PathBuf::from);
-}
-
 /// What a message has as a `Wire`.
 pub(crate) trait Field<Wire>: Sized {
     fn into_wire(self) -> Wire;
@@ -99,7 +91,7 @@ impl Field<Vec<u8>> for PathBuf {
     }
 
     fn from_wire(wire: Vec<u8>) -> Result<Self, Unknown> {
-        path(wire).ok_or(NOT_KNOWN)
+        jolt_util::machine_path::path_of(wire).ok_or(NOT_KNOWN)
     }
 }
 

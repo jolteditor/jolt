@@ -5,8 +5,7 @@
 
 //! The colors written in a file (`textDocument/documentColor`).
 
-use std::path::Path;
-
+use jolt_util::machine_path::MachinePath;
 use lsp_types::*;
 
 use crate::client::Client;
@@ -35,7 +34,7 @@ impl DocumentColor {
 
 impl Client {
     /// Asks for the colors of an open file; the answer has none if the server can't say now.
-    pub fn document_colors(&self, path: &Path) -> Option<impl Future<Output = Option<Vec<DocumentColor>>> + Send + use<>> {
+    pub fn document_colors(&self, path: &MachinePath) -> Option<impl Future<Output = Option<Vec<DocumentColor>>> + Send + use<>> {
         if let ColorProviderCapability::Simple(false) = self.capabilities().color_provider? {
             return None;
         }

@@ -10,7 +10,6 @@
 //! type (Files) or source (All), and buttons that check all, none or the others.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
 
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement as _, Pixels, Render, Styled as _, Subscription, Window,
@@ -21,6 +20,7 @@ use jolt_ui::ActiveTheme;
 use jolt_ui::button::{self, Button};
 use jolt_ui::elements_chooser::{self, Element, ElementsChooser, MarksChanged};
 use jolt_ui::window_mouse::{WindowMouse, resize_zones};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::{ACTIONS, ALL, CLASSES, FILES, SYMBOLS, SearchEverywhere, TEXT, ide_message};
 
@@ -46,7 +46,7 @@ pub(super) struct Hidden {
 }
 
 impl Hidden {
-    pub fn load(root: &Path) -> Self {
+    pub fn load(root: &MachinePath) -> Self {
         let names = |saved: Option<serde_json::Value>| saved.and_then(|names| serde_json::from_value(names).ok()).unwrap_or_default();
         Self {
             file_types: names(ProjectProperties::get(root, HIDDEN_FILE_TYPES)),
@@ -70,7 +70,7 @@ impl Hidden {
     }
 
     /// Leaves out these names and shows the others.
-    pub fn set(&mut self, tab: &str, names: BTreeSet<String>, root: &Path) {
+    pub fn set(&mut self, tab: &str, names: BTreeSet<String>, root: &MachinePath) {
         let value = serde_json::json!(names);
         match tab {
             ALL => {
@@ -132,7 +132,7 @@ fn choices(tab: &str, cx: &App) -> Vec<(&'static str, Element)> {
 pub(super) struct OpenFilter {
     /// None while the window opens.
     window: Option<WindowHandle<FilterPopup>>,
-    root: PathBuf,
+    root: MachinePathBuf,
     _changed: Subscription,
 }
 
@@ -205,7 +205,7 @@ impl SearchEverywhere {
             window_min_size: Some(MIN_SIZE.map(px)),
             ..Default::default()
         };
-        self.filter_popup = Some(OpenFilter { window: None, root, _changed: changed });
+        self.filter_popup = Some(OpenFilter { window: None, root: root, _changed: changed });
         let id = chooser.entity_id();
         self.filter_chooser = Some(id);
         let task = cx.open_window(options, move |window, cx| {

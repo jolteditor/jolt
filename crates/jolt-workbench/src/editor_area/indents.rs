@@ -10,12 +10,11 @@
 
 //! The status bar's indents widget: how the file is indented, where that comes from, and a popup to change it.
 
-use std::path::PathBuf;
-
 use gpui::{App, AppContext as _, Context, SharedString, Window};
 use jolt_editor::Document;
 use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListPopupEvent, PopupChain};
 use jolt_ui::popup_menu::ActionTexts;
+use jolt_util::machine_path::MachinePathBuf;
 
 use super::{EditorArea, EditorAreaEvent, TabContent};
 use crate::editor_config::{self, IndentSource};
@@ -41,7 +40,7 @@ pub(crate) struct IndentState {
 }
 
 impl IndentState {
-    pub(super) fn of(path: &std::path::Path, document: &Document, is_enabled: bool, cx: &App) -> Self {
+    pub(super) fn of(path: &jolt_util::machine_path::MachinePath, document: &Document, is_enabled: bool, cx: &App) -> Self {
         let style = document.indent_style();
         let (icon, remark) = match editor_config::indent_source(path) {
             IndentSource::EditorConfig(_) => (Some("expui/ide/configFile.svg"), Some(EDITOR_CONFIG.into())),
@@ -78,9 +77,9 @@ fn capitalized(text: &str) -> String {
 
 #[derive(Clone)]
 enum Step {
-    Open(PathBuf),
+    Open(MachinePathBuf),
     /// The files to open, in a next step.
-    Files(Vec<PathBuf>),
+    Files(Vec<MachinePathBuf>),
     UseConfig(bool),
     ShowFiles,
     /// New lines are indented as the settings say, or as the text is.
@@ -113,7 +112,7 @@ impl Entries {
 }
 
 /// The popup's title and entries (`createPopup`).
-fn entries(path: &std::path::Path, document: &Document, cx: &App) -> (SharedString, Entries) {
+fn entries(path: &jolt_util::machine_path::MachinePath, document: &Document, cx: &App) -> (SharedString, Entries) {
     let mut found = Entries::default();
     let language = document.syntax().map_or("Plain text", |syntax| syntax.language().display_name());
     let configure = |found: &mut Entries| {
@@ -168,8 +167,8 @@ fn entries(path: &std::path::Path, document: &Document, cx: &App) -> (SharedStri
 }
 
 /// `EditorConfigPresentationUtil.getFileName`.
-fn file_name(path: &std::path::Path) -> String {
-    let folder = path.parent().and_then(std::path::Path::file_name).unwrap_or_default();
+fn file_name(path: &jolt_util::machine_path::MachinePath) -> String {
+    let folder = path.parent().and_then(jolt_util::machine_path::MachinePath::file_name).unwrap_or_default();
     format!("{}/{}", folder.to_string_lossy(), editor_config::FILE_NAME)
 }
 
@@ -219,7 +218,7 @@ impl EditorArea {
         );
     }
 
-    fn perform_indent_step(&mut self, step: Step, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn perform_indent_step(&mut self, step: Step, path: MachinePathBuf, window: &mut Window, cx: &mut Context<Self>) {
         match step {
             Step::Open(file) => self.open(file, window, cx),
             Step::Files(_) => {}
@@ -246,6 +245,6 @@ mod tests {
     fn names() {
         assert_eq!(capitalized("2 spaces"), "2 Spaces");
         assert_eq!(capitalized("Tab"), "Tab");
-        assert_eq!(file_name(std::path::Path::new("/a/b/.editorconfig")), "b/.editorconfig");
+        assert_eq!(file_name(jolt_util::machine_path::MachinePath::new("/a/b/.editorconfig")), "b/.editorconfig");
     }
 }

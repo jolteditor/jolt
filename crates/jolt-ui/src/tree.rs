@@ -3472,9 +3472,9 @@ mod tests {
         cx.run_until_parked_with_frame();
         let (origin, layout) = tree.read_with(cx, |tree, _| (tree.viewport().origin, tree.layout()));
         let position = origin + gpui::point(px(60.), px(layout.inset_top + 2.5 * layout.row_height));
-        let files = vec![std::path::PathBuf::from("a.txt")];
+        let files = vec![jolt_util::machine_path::MachinePathBuf::from("a.txt")];
         cx.simulate_keystrokes("a");
-        cx.simulate_event(gpui::FileDropEvent::Entered { position, paths: gpui::ExternalPaths(files.iter().cloned().collect()) });
+        cx.simulate_event(gpui::FileDropEvent::Entered { position, paths: gpui::ExternalPaths(["a.txt".into()].into_iter().collect()) });
         cx.run_until_parked_with_frame();
         cx.simulate_event(gpui::FileDropEvent::Submit { position });
         cx.run_until_parked_with_frame();

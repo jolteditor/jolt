@@ -8,3 +8,4 @@ publish.workspace = true
 
 [dependencies]
 regex.workspace = true
+serde = "1"

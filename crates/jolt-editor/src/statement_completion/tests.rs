@@ -1,4 +1,4 @@
-use std::path::Path;
+use jolt_util::machine_path::MachinePath;
 
 use super::complete;
 use crate::{Document, SmartKeysSettings};
@@ -7,7 +7,7 @@ use crate::{Document, SmartKeysSettings};
 fn completed(name: &str, text: &str, is_chosen: bool) -> String {
     let caret = text.find('|').expect("a caret");
     let mut document = Document::from_text(&text.replacen('|', "", 1));
-    document.set_language(Path::new(name));
+    document.set_language(MachinePath::new(name));
     document.parse(None);
     let caret = text[..caret].chars().count();
     let done = complete(&document, caret, is_chosen, SmartKeysSettings::default()).expect("a known language");

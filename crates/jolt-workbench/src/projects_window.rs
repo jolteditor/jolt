@@ -1,13 +1,12 @@
 //! A window with projects: those that are open in it, of which it shows one, the one in front. Without any it shows ways to open
 //! one.
 
-use std::path::{Path, PathBuf};
-
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, FocusHandle, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Subscription, Task, Window, WindowHandle, div,
 };
 use jolt_ui::application_activation::ApplicationActivation;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::cloning::{CloneRequest, CloneState, Cloned, Cloning};
 use crate::groups::GroupId;
@@ -47,9 +46,9 @@ const FRONT: &str = "projects.front";
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LastOpen {
     /// Their folders, in the order of the list.
-    pub folders: Vec<PathBuf>,
+    pub folders: Vec<MachinePathBuf>,
     /// The one of them that was in front.
-    pub front: Option<PathBuf>,
+    pub front: Option<MachinePathBuf>,
 }
 
 impl gpui::Global for LastOpen {}
@@ -57,8 +56,8 @@ impl gpui::Global for LastOpen {}
 /// The projects that were open last. None if no Jolt has kept them yet.
 pub fn last_open() -> Option<LastOpen> {
     let get = jolt_settings::AppProperties::get;
-    let folders: Vec<_> = get(OPEN)?.as_array()?.iter().filter_map(|folder| Some(PathBuf::from(folder.as_str()?))).collect();
-    let front = get(FRONT).and_then(|front| Some(PathBuf::from(front.as_str()?)));
+    let folders: Vec<_> = get(OPEN)?.as_array()?.iter().filter_map(|folder| Some(MachinePathBuf::from(folder.as_str()?))).collect();
+    let front = get(FRONT).and_then(|front| Some(MachinePathBuf::from(front.as_str()?)));
     let front = front.filter(|front| folders.contains(front)).or_else(|| folders.first().cloned());
     Some(LastOpen { folders, front })
 }
@@ -69,16 +68,16 @@ pub fn restore_projects(last: LastOpen, cx: &mut App) {
 }
 
 /// The projects that the window which opens next lists, the one that was in front first.
-pub(crate) fn restored(cx: &App) -> Vec<PathBuf> {
+pub(crate) fn restored(cx: &App) -> Vec<MachinePathBuf> {
     let Some(last) = cx.try_global::<LastOpen>() else { return Vec::new() };
     let behind = last.folders.iter().filter(|folder| Some(*folder) != last.front.as_ref());
     last.front.iter().chain(behind).cloned().collect()
 }
 
 struct Project {
-    root: PathBuf,
+    root: MachinePathBuf,
     /// The repository's own folder, if this is another worktree of it.
-    main: Option<PathBuf>,
+    main: Option<MachinePathBuf>,
     /// None while it is waiting ([`crate::OpenProject::is_waiting`]).
     workbench: Option<Entity<Workbench>>,
     /// What has the focus when the project comes to the front again.
@@ -86,13 +85,13 @@ struct Project {
 }
 
 impl Project {
-    fn new(root: PathBuf, workbench: Option<Entity<Workbench>>) -> Self {
-        let main = jolt_git::LinkedWorktree::main_of(&root);
+    fn new(root: MachinePathBuf, workbench: Option<Entity<Workbench>>) -> Self {
+        let main = crate::git::main_of(&root);
         Self { root, main, workbench, focused: None }
     }
 
     /// The project that it is in the list with.
-    fn owner(&self) -> &Path {
+    fn owner(&self) -> &MachinePath {
         self.main.as_deref().unwrap_or(&self.root)
     }
 
@@ -110,7 +109,7 @@ struct Clone {
 
 impl ProjectsWindow {
     /// A window with the project at `root`, if there is one to show.
-    pub(crate) fn new(root: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(root: Option<MachinePathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let this = cx.weak_entity();
         jolt_ui::window_header::on_close(window, cx, move |window, cx| {
             crate::closing::closes_after(window, |close, window| {
@@ -186,7 +185,13 @@ impl ProjectsWindow {
     }
 
     /// Opens the project at `root` unless it is.
-    pub(crate) fn open(&mut self, root: PathBuf, showing: Showing, window: &mut Window, cx: &mut Context<Self>) -> Entity<Workbench> {
+    pub(crate) fn open(
+        &mut self,
+        root: MachinePathBuf,
+        showing: Showing,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Workbench> {
         let shows_nothing = self.shows_nothing(cx);
         let listed = self.projects.iter().position(|project| project.root == root);
         let open = listed.and_then(|index| self.projects[index].workbench.clone());
@@ -235,7 +240,7 @@ impl ProjectsWindow {
     }
 
     /// Shows the page with all worktrees of the repository whose own folder is `main`. The projects stay open.
-    pub(crate) fn show_worktrees(&mut self, main: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_worktrees(&mut self, main: MachinePathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.show_page(|empty, window, cx| empty.show_worktrees(main, window, cx), window, cx);
     }
 
@@ -347,7 +352,7 @@ impl ProjectsWindow {
     }
 
     /// Puts the project at `root` above or `below` another one in the list, along with the worktrees that are below it.
-    fn move_project(&mut self, root: &Path, other: &Path, below: bool, cx: &mut Context<Self>) {
+    fn move_project(&mut self, root: &MachinePath, other: &MachinePath, below: bool, cx: &mut Context<Self>) {
         if crate::pinned::move_pinned(root, other, below) {
             return self.arrange(cx);
         }
@@ -366,11 +371,11 @@ impl ProjectsWindow {
     fn arrange(&mut self, cx: &mut Context<Self>) {
         let mut placed = crate::groups::Groups::load().projects(None);
         placed.extend(crate::pinned::pinned());
-        let owners: Vec<PathBuf> = self.projects.iter().map(|project| project.owner().to_owned()).collect();
+        let owners: Vec<MachinePathBuf> = self.projects.iter().map(|project| project.owner().to_owned()).collect();
         self.projects.sort_by_key(|project| {
             // The scratch files are over the projects.
             let is_project = !crate::scratches::is_place(&project.root);
-            let place = |roots: &[PathBuf]| roots.iter().position(|root| root == project.owner()).unwrap_or(usize::MAX);
+            let place = |roots: &[MachinePathBuf]| roots.iter().position(|root| root == project.owner()).unwrap_or(usize::MAX);
             (is_project, place(&placed), place(&owners), project.main.is_some())
         });
         OpenProjects::arrange(self.projects.iter().map(|project| project.root.as_path()), cx);
@@ -378,7 +383,7 @@ impl ProjectsWindow {
     }
 
     /// Lists the projects at `roots` as open ones. Each loads once it is selected, as after a start.
-    fn open_waiting(&mut self, mut roots: Vec<PathBuf>, window: &Window, cx: &mut Context<Self>) {
+    fn open_waiting(&mut self, mut roots: Vec<MachinePathBuf>, window: &Window, cx: &mut Context<Self>) {
         roots.retain(|root| crate::files::exists(root, cx) && self.projects.iter().all(|project| project.root != *root));
         OpenProjects::wait(window.window_handle().window_id(), &roots, cx);
         self.projects.extend(roots.into_iter().map(|root| Project::new(root, None)));
@@ -393,9 +398,9 @@ impl ProjectsWindow {
                 jolt_settings::AppProperties::set(key, value);
             }
         };
-        keep(OPEN, self.projects.iter().map(|project| project.root.to_string_lossy()).collect());
+        keep(OPEN, self.projects.iter().map(|project| project.root.to_stored()).collect());
         if let Some(front) = self.front.and_then(|front| self.project(front)) {
-            keep(FRONT, front.root.to_string_lossy().into());
+            keep(FRONT, front.root.to_stored().into());
         }
     }
 
@@ -478,7 +483,7 @@ impl ProjectsWindow {
 
     /// The project to show instead of the one at `index`: the one after it, or else the one before it. One that is waiting only if
     /// there is no other. Without a project it is this computer's home, not the scratch files.
-    fn nearest(&self, index: usize, cx: &App) -> Option<PathBuf> {
+    fn nearest(&self, index: usize, cx: &App) -> Option<MachinePathBuf> {
         let near = || self.projects.iter().skip(index + 1).chain(self.projects.iter().take(index).rev());
         let near = || near().filter(|project| !crate::scratches::is_place(&project.root));
         let found = near()
@@ -491,7 +496,7 @@ impl ProjectsWindow {
     /// last one the window shows ways to open another. `then` hears whether all was saved.
     pub(crate) fn close(
         &mut self,
-        root: &Path,
+        root: &MachinePath,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(bool, &mut Self, &mut Window, &mut Context<Self>) + 'static,
@@ -519,7 +524,7 @@ impl ProjectsWindow {
         workbench.update(cx, |workbench, cx| workbench.prepare_to_close(window, cx, saved));
     }
 
-    fn close_saved(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    fn close_saved(&mut self, root: &MachinePath, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.projects.iter().position(|project| project.root == root) else { return };
         match self.projects[index].workbench.clone() {
             Some(workbench) => {
@@ -573,7 +578,7 @@ impl Render for ProjectsWindow {
 }
 
 /// Brings the open project at `root` to the front of its window, and that one to the front of the others. Whether it is open.
-pub(crate) fn activate(root: &Path, cx: &mut App) -> bool {
+pub(crate) fn activate(root: &MachinePath, cx: &mut App) -> bool {
     let Some(id) = OpenProjects::at(root, cx).map(|project| project.workbench.entity_id()) else { return false };
     let Some(window) = window_of(root, cx) else { return false };
     let shown = window.update(cx, |this, window, cx| {
@@ -625,7 +630,7 @@ pub(crate) fn show_scratch(cx: &mut App) {
 }
 
 /// Shows the scratch files, and opens the one at `path`.
-pub(crate) fn show_scratch_file(path: PathBuf, cx: &mut App) {
+pub(crate) fn show_scratch_file(path: MachinePathBuf, cx: &mut App) {
     if let Some(folder) = crate::scratches::place() {
         let open = |workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| {
             workbench.open_file_at(path, None, 0, window, cx);
@@ -645,7 +650,7 @@ pub(crate) fn new_scratch_file(cx: &mut App) {
 }
 
 /// Shows the page with all worktrees of the repository whose own folder is `main`.
-pub(crate) fn show_worktrees(main: PathBuf, cx: &mut App) {
+pub(crate) fn show_worktrees(main: MachinePathBuf, cx: &mut App) {
     with_window(cx, |this, window, cx| this.show_worktrees(main, window, cx));
 }
 
@@ -694,7 +699,7 @@ pub fn describe_empty(cx: &App) -> Vec<String> {
 }
 
 /// The window that the project at `root` is open in.
-pub(crate) fn window_of(root: &Path, cx: &App) -> Option<WindowHandle<ProjectsWindow>> {
+pub(crate) fn window_of(root: &MachinePath, cx: &App) -> Option<WindowHandle<ProjectsWindow>> {
     AnyWindowHandle::downcast(&crate::project_window(root, cx)?)
 }
 
@@ -721,7 +726,7 @@ pub(crate) fn open_dropped(files: &gpui::ExternalPaths, cx: &mut App) {
 }
 
 /// Keeps a project at the top of the list, open or not, or lets it go.
-pub(crate) fn set_pinned(root: PathBuf, on: bool, cx: &mut App) {
+pub(crate) fn set_pinned(root: MachinePathBuf, on: bool, cx: &mut App) {
     crate::pinned::set_pinned(&root, on);
     with_window(cx, |this, _, cx| this.arrange(cx));
 }
@@ -732,7 +737,7 @@ pub(crate) fn arrange(cx: &mut App) {
 }
 
 /// Neither a group nor a pin keeps the project at `root` in the list any more.
-pub(crate) fn give_up_place(root: PathBuf, cx: &mut App) {
+pub(crate) fn give_up_place(root: MachinePathBuf, cx: &mut App) {
     let mut groups = crate::groups::Groups::load();
     if groups.take_out(&root) {
         groups.store();
@@ -741,7 +746,7 @@ pub(crate) fn give_up_place(root: PathBuf, cx: &mut App) {
 }
 
 /// Lists the projects at `roots` as open ones.
-pub(crate) fn open_waiting(roots: Vec<PathBuf>, cx: &mut App) {
+pub(crate) fn open_waiting(roots: Vec<MachinePathBuf>, cx: &mut App) {
     with_window(cx, |this, window, cx| this.open_waiting(roots, window, cx));
 }
 
@@ -751,17 +756,17 @@ pub fn new_group(cx: &mut App) {
 }
 
 /// Puts the project at `root` above or `below` another one in the list.
-pub(crate) fn move_project(root: PathBuf, other: PathBuf, below: bool, cx: &mut App) {
+pub(crate) fn move_project(root: MachinePathBuf, other: MachinePathBuf, below: bool, cx: &mut App) {
     with_window(cx, move |this, _, cx| this.move_project(&root, &other, below, cx));
 }
 
 /// `CloseProjectsActionBase`: closes the projects at `roots`, each once its files are saved.
-pub(crate) fn close_projects(roots: Vec<PathBuf>, cx: &mut App) {
+pub(crate) fn close_projects(roots: Vec<MachinePathBuf>, cx: &mut App) {
     close_projects_then(roots, cx, |_| {});
 }
 
 /// The same, and goes on once each is closed or stays open.
-pub(crate) fn close_projects_then(mut roots: Vec<PathBuf>, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+pub(crate) fn close_projects_then(mut roots: Vec<MachinePathBuf>, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
     cx.defer(move |cx| {
         // The one in front last, so that none comes to the front only to be closed.
         roots.sort_by_key(|root| OpenProjects::at(root, cx).map(|project| project.in_front));
@@ -769,7 +774,7 @@ pub(crate) fn close_projects_then(mut roots: Vec<PathBuf>, cx: &mut App, then: i
     });
 }
 
-fn close_next(mut roots: std::vec::IntoIter<PathBuf>, cx: &mut App, then: Box<dyn FnOnce(&mut App)>) {
+fn close_next(mut roots: std::vec::IntoIter<MachinePathBuf>, cx: &mut App, then: Box<dyn FnOnce(&mut App)>) {
     let (Some(root), Some(window)) = (roots.next(), ProjectsWindow::find(cx)) else { return then(cx) };
     let closed = window.update(cx, |this, window, cx| {
         this.close(&root, window, cx, |_, _, _, cx| cx.defer(move |cx| close_next(roots, cx, then)));

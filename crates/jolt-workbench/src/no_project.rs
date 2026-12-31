@@ -10,7 +10,6 @@ mod table;
 mod usage;
 mod worktrees;
 
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -29,6 +28,7 @@ use jolt_ui::menu_bar::MenuBar;
 use jolt_ui::popup_menu::ContextMenu;
 use jolt_ui::scrollbar::{self, Scrollbar};
 use jolt_ui::{ActiveTheme, icon};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::bar_focus::{BarFocus, PassesTo};
 use crate::cloning::{CloneState, Cloning};
@@ -191,7 +191,7 @@ impl NoProject {
     }
 
     /// Shows the page with all worktrees of the repository whose own folder is `main`.
-    pub fn show_worktrees(&mut self, main: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn show_worktrees(&mut self, main: MachinePathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if self.shown(cx) != Shown::Worktrees(main.clone()) {
             window.set_window_title(&format!("{} \u{2013} Worktrees", project_sidebar::name_of(&main)));
             let sidebar = self.sidebar.clone();
@@ -465,7 +465,7 @@ impl Render for NoProject {
         });
         // A clone, or a project whose worktrees show, is in the toolbar like any project, and so is a group.
         let title = self.title(cx);
-        let color = |root: &Path| (ToolbarSubject::Project, Some(project_widget::color_of(root) - 1));
+        let color = |root: &MachinePath| (ToolbarSubject::Project, Some(project_widget::color_of(root) - 1));
         let project = match &self.content {
             Content::Home => None,
             Content::Group(_) => Some((ToolbarSubject::Group, None)),

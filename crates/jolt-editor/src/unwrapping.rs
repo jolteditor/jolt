@@ -184,7 +184,7 @@ mod tests {
     fn check(file: &str, before: &str, names: &[&str], after: &[(usize, &str)]) {
         let caret = before.split('|').next().unwrap_or_default().chars().count();
         let mut doc = Document::from_text(&before.replacen('|', "", 1));
-        doc.set_language(std::path::Path::new(file));
+        doc.set_language(jolt_util::machine_path::MachinePath::new(file));
         doc.parse(None);
         let found = unwrappings(&doc, caret, None);
         assert_eq!(found.iter().map(|option| option.name.as_str()).collect::<Vec<_>>(), names);

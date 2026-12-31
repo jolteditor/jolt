@@ -9,8 +9,8 @@
 //! What a server suggests to type at a place (`textDocument/completion`).
 
 use std::ops::Range;
-use std::path::Path;
 
+use jolt_util::machine_path::MachinePath;
 use lsp_types::*;
 use ropey::Rope;
 use serde::Deserialize;
@@ -108,7 +108,7 @@ impl Client {
     }
 
     /// Asks for suggestions at `offset` of an open file. `typed` tells that typing asks, not the user.
-    pub fn suggestions(&self, path: &Path, offset: usize, typed: bool) -> Option<impl Future<Output = Suggestions> + Send + use<>> {
+    pub fn suggestions(&self, path: &MachinePath, offset: usize, typed: bool) -> Option<impl Future<Output = Suggestions> + Send + use<>> {
         self.completion_options()?;
         let text = self.text(path)?;
         let offset = offset.min(text.len_chars());
@@ -135,7 +135,7 @@ impl Client {
     /// Asks for the rest of what the server knows of a suggestion for the text as it is now.
     pub fn suggestion_details(
         &self,
-        path: &Path,
+        path: &MachinePath,
         suggestion: &Suggestion,
     ) -> Option<impl Future<Output = SuggestionDetails> + Send + use<>> {
         let text = self.text(path)?;

@@ -1,12 +1,12 @@
 //! What several modules' tests need.
 
-use std::path::Path;
 use std::rc::Rc;
 
 use futures::FutureExt as _;
 use gpui::App;
 use jolt_git::Repository;
 use jolt_ui::popup_menu::{ActionGroups, ActionTexts, MenuEntry, MenuItem};
+use jolt_util::machine_path::MachinePath;
 
 /// Has the texts of the bundles.
 pub(crate) fn load_texts(cx: &mut App) {
@@ -40,8 +40,8 @@ pub(crate) fn hash(number: usize) -> String {
 }
 
 /// Runs git in a folder and gives what it printed.
-pub(crate) fn git(folder: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git").current_dir(folder).args(args).output().expect("git runs");
+pub(crate) fn git(folder: &MachinePath, args: &[&str]) -> String {
+    let output = std::process::Command::new("git").current_dir(folder.as_local().unwrap()).args(args).output().expect("git runs");
     assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
     String::from_utf8_lossy(&output.stdout).trim_end().to_owned()
 }
@@ -49,7 +49,7 @@ pub(crate) fn git(folder: &Path, args: &[&str]) -> String {
 /// A repository on `main` with these files in its first commit.
 pub(crate) fn repository(files: &[(&str, &str)]) -> (tempfile::TempDir, Repository) {
     let folder = tempfile::tempdir().expect("a folder");
-    git(folder.path(), &["init", "-q", "-b", "main"]);
+    git(MachinePath::new(folder.path()), &["init", "-q", "-b", "main"]);
     let settings = [
         "user.name=T",
         "user.email=t@example.org",
@@ -59,9 +59,9 @@ pub(crate) fn repository(files: &[(&str, &str)]) -> (tempfile::TempDir, Reposito
         "core.hooksPath=none",
     ];
     for (key, value) in settings.iter().filter_map(|setting| setting.split_once('=')) {
-        git(folder.path(), &["config", key, value]);
+        git(MachinePath::new(folder.path()), &["config", key, value]);
     }
-    commit(folder.path(), files, "first");
+    commit(MachinePath::new(folder.path()), files, "first");
     let repository = Repository::locate(folder.path()).expect("the repository");
     (folder, repository)
 }
@@ -75,11 +75,15 @@ pub(crate) fn connect(cx: &mut gpui::TestAppContext) {
 /// The repository as the app has it: a worker does what it is asked for.
 pub(crate) fn on_worker(repository: &Repository, cx: &mut gpui::TestAppContext) -> crate::git::Repository {
     connect(cx);
-    cx.update(|cx| crate::git::Repository::in_folder(repository.root(), cx))
+    cx.update(|cx| crate::git::Repository::in_folder(MachinePath::new(repository.root()), cx))
 }
 
 /// Has the worker told what is in these folders of the project at `root`. It is known for as long as the test has the result.
-pub(crate) fn know(root: &Path, folders: &[&str], cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::project_files::ProjectFiles> {
+pub(crate) fn know(
+    root: &MachinePath,
+    folders: &[&str],
+    cx: &mut gpui::TestAppContext,
+) -> gpui::Entity<crate::project_files::ProjectFiles> {
     connect(cx);
     let files = cx.update(|cx| crate::project_files::ProjectFiles::of(root, cx));
     let folders = folders.iter().map(|folder| root.join(folder)).collect();
@@ -101,11 +105,11 @@ pub(crate) fn told<T>(mut told: futures::channel::oneshot::Receiver<T>, cx: &mut
 }
 
 /// Commits the files with all else that has changed.
-pub(crate) fn commit(folder: &Path, files: &[(&str, &str)], message: &str) {
+pub(crate) fn commit(folder: &MachinePath, files: &[(&str, &str)], message: &str) {
     for (name, text) in files {
         let path = folder.join(name);
-        std::fs::create_dir_all(path.parent().expect("a folder")).expect("made");
-        std::fs::write(path, text).expect("written");
+        std::fs::create_dir_all(path.parent().expect("a folder").as_local().unwrap()).expect("made");
+        std::fs::write(path.as_local().unwrap(), text).expect("written");
     }
     git(folder, &["add", "-A"]);
     git(folder, &["commit", "-q", "-m", message]);
@@ -116,23 +120,31 @@ pub(crate) fn commit(folder: &Path, files: &[(&str, &str)], message: &str) {
 pub(crate) fn diverged_project() -> (tempfile::TempDir, tempfile::TempDir, Repository) {
     let (folder, repository) = repository(&[("a.txt", "a")]);
     let root = repository.root();
-    jolt_settings::ProjectProperties::keep_in_memory(root);
+    jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(root));
     let others = tempfile::tempdir().expect("a folder");
-    git(others.path(), &["init", "-q", "--bare", "remote"]);
+    git(MachinePath::new(others.path()), &["init", "-q", "--bare", "remote"]);
     let remote = others.path().join("remote").to_string_lossy().into_owned();
-    git(root, &["remote", "add", "origin", &remote]);
-    git(root, &["push", "-q", "-u", "origin", "main:work"]);
-    git(others.path(), &["clone", "-q", "-b", "work", &remote, "clone"]);
+    git(MachinePath::new(root), &["remote", "add", "origin", &remote]);
+    git(MachinePath::new(root), &["push", "-q", "-u", "origin", "main:work"]);
+    git(MachinePath::new(others.path()), &["clone", "-q", "-b", "work", &remote, "clone"]);
     let clone = others.path().join("clone");
     for setting in ["user.name=O", "user.email=o@example.org", "commit.gpgsign=false"] {
         let (key, value) = setting.split_once('=').expect("a value");
-        git(&clone, &["config", key, value]);
+        git(MachinePath::new(&clone), &["config", key, value]);
     }
-    commit(&clone, &[("b.txt", "b")], "theirs");
-    git(&clone, &["push", "-q", "origin", "work"]);
-    git(root, &["fetch", "-q", "origin"]);
-    commit(&clone, &[("b.txt", "bb")], "theirs, later");
-    git(&clone, &["push", "-q", "origin", "work"]);
-    commit(root, &[("a.txt", "ours")], "ours");
+    commit(MachinePath::new(&clone), &[("b.txt", "b")], "theirs");
+    git(MachinePath::new(&clone), &["push", "-q", "origin", "work"]);
+    git(MachinePath::new(root), &["fetch", "-q", "origin"]);
+    commit(MachinePath::new(&clone), &[("b.txt", "bb")], "theirs, later");
+    git(MachinePath::new(&clone), &["push", "-q", "origin", "work"]);
+    commit(MachinePath::new(root), &[("a.txt", "ours")], "ours");
     (folder, others, repository)
+}
+
+pub(crate) fn is_there(path: &MachinePath) -> bool {
+    path.as_local().is_some_and(std::path::Path::exists)
+}
+
+pub(crate) fn is_folder(path: &MachinePath) -> bool {
+    path.as_local().is_some_and(std::path::Path::is_dir)
 }

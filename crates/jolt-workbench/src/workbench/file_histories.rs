@@ -24,7 +24,7 @@ const CONTEXT_MENU: &str = "Vcs.FileHistory.ContextMenu";
 
 impl Workbench {
     /// `TabbedShowHistoryAction`: the history of a file or of folders.
-    pub(super) fn show_history(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_history(&mut self, paths: &[MachinePathBuf], window: &mut Window, cx: &mut Context<Self>) {
         match paths {
             [path] if !files::is_folder(path, cx) => self.show_file_history(path, None, None, window, cx),
             folders => self.show_folder_history(folders, window, cx),
@@ -32,7 +32,7 @@ impl Workbench {
     }
 
     /// `VcsLogDirectoryHistoryProvider.showFileHistoryUi`: a tab of the log with the folders' commits, which may be open already.
-    fn show_folder_history(&mut self, folders: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+    fn show_folder_history(&mut self, folders: &[MachinePathBuf], window: &mut Window, cx: &mut Context<Self>) {
         let filters = {
             let repository = self.log_view.read(cx).data().read(cx).repository();
             repository.and_then(|repository| log_filters::of_folders(repository.root(), folders, |path| files::is_folder(path, cx)))
@@ -51,7 +51,7 @@ impl Workbench {
     /// `target` if there is one.
     pub(crate) fn show_file_history(
         &mut self,
-        path: &Path,
+        path: &MachinePath,
         revision: Option<String>,
         target: Option<&str>,
         window: &mut Window,
@@ -65,7 +65,7 @@ impl Workbench {
         // `VcsUtil.getLastCommitPath`: a file renamed since is known by its former name.
         let path = Box::pin(async move { if is_current { repository.last_commit_path(&relative).await } else { relative } });
         workers::detach(workers::then_in(path, self, window, cx, move |this, path, window, cx| {
-            this.show_history_of(HistoryOf { repository_root, path, revision }, target.as_deref(), window, cx);
+            this.show_history_of(HistoryOf { repository_root: repository_root, path, revision }, target.as_deref(), window, cx);
         }));
     }
 
@@ -83,7 +83,7 @@ impl Workbench {
 
     /// What the Git tool window has selected for actions on files: a history's file; in the log's table the repository's folder,
     /// and among a commit's changes the selected files.
-    pub(super) fn files_of_vcs_tab(&self, window: &Window, cx: &App) -> Vec<PathBuf> {
+    pub(super) fn files_of_vcs_tab(&self, window: &Window, cx: &App) -> Vec<MachinePathBuf> {
         if let Some(history) = self.shown_history(cx) {
             let of = history.read(cx).of();
             return Some(of.repository_root.join(&of.path)).filter(|path| files::exists(path, cx)).into_iter().collect();

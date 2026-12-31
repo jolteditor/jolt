@@ -1,9 +1,8 @@
 //! What a usage view shows the results of.
 
-use std::path::Path;
-
 use gpui::App;
 use jolt_editor::DocumentChange;
+use jolt_util::machine_path::MachinePath;
 
 use super::language::LanguageUsages;
 use super::model::Targets;
@@ -56,7 +55,7 @@ impl UsageSearch {
     }
 
     /// The place asked about follows the change of a file; where it is now, if it is in that file.
-    pub fn document_changed(&mut self, path: &Path, change: &DocumentChange) -> Option<usize> {
+    pub fn document_changed(&mut self, path: &MachinePath, change: &DocumentChange) -> Option<usize> {
         let Self::Language(usages) = self else { return None };
         let place = jolt_editor::apply_change(usages.offset..usages.offset, change).filter(|_| usages.path == path)?;
         usages.offset = place.start;

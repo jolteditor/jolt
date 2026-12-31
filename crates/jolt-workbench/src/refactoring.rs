@@ -12,7 +12,6 @@
 //! Optimize Imports and Rename in an editor, through the file's language servers, of which the first
 //! that can does it; and Extract and Inline, by the actions that all of them have.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,6 +21,7 @@ use jolt_editor::{Editor, RefactoringProvider};
 use jolt_lsp::{Action, Client, FileChange, SourceAction};
 use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
 use jolt_ui::popup_menu::ContextMenu;
+use jolt_util::machine_path::MachinePathBuf;
 
 use crate::editor_area::EditorArea;
 use crate::language_servers::LanguageServers;
@@ -68,7 +68,7 @@ pub(crate) fn by_actions(action: &str) -> Option<ByActions> {
 /// The refactorings of a file's editors.
 pub(crate) struct Refactorer {
     pub servers: WeakEntity<LanguageServers>,
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
 }
 
 impl Refactorer {

@@ -8,6 +8,7 @@
 //! written when settings are applied and read at startup.
 
 use jolt_ui::words::CaretStopBoundary;
+use jolt_util::machine_path::MachinePath;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -699,27 +700,27 @@ pub struct ProjectProperties;
 
 impl ProjectProperties {
     /// The file that a repository's worktrees have in common, those of a bare one too.
-    fn path(root: &Path) -> Option<PathBuf> {
-        let worktree = jolt_git::LinkedWorktree::at(root);
+    fn path(root: &MachinePath) -> Option<PathBuf> {
+        let worktree = crate::linked_worktree(root);
         let shared = worktree.and_then(|worktree| worktree.main_folder().or(worktree.shared));
-        Self::own_path(shared.as_deref().unwrap_or(root))
+        shared.map_or_else(|| Self::own_path(root), |shared| Self::own_path(MachinePath::new(&shared)))
     }
 
-    fn own_path(root: &Path) -> Option<PathBuf> {
+    fn own_path(root: &MachinePath) -> Option<PathBuf> {
         // The folder's name and an FNV-1a hash of its path, stable from run to run.
-        let text = root.to_string_lossy();
+        let text = root.to_stored();
         let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ byte as u64).wrapping_mul(0x0100_0000_01b3));
         let name = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         Some(config_dir()?.join("projects").join(format!("{name}.{hash:016x}.json")))
     }
 
-    pub fn get(root: &Path, key: &str) -> Option<Value> {
+    pub fn get(root: &MachinePath, key: &str) -> Option<Value> {
         property(&Self::path(root)?, key)
     }
 
     /// What is set for the project isn't written to a file, for tests.
     #[doc(hidden)]
-    pub fn keep_in_memory(root: &Path) {
+    pub fn keep_in_memory(root: &MachinePath) {
         for path in [Self::path(root), Self::own_path(root)].into_iter().flatten() {
             IN_MEMORY.lock().unwrap_or_else(PoisonError::into_inner).insert(path.clone());
             PROPERTIES.lock().unwrap_or_else(PoisonError::into_inner).insert(path, Map::new());
@@ -727,34 +728,34 @@ impl ProjectProperties {
     }
 
     /// `getInt`.
-    pub fn get_int(root: &Path, key: &str, default: i64) -> i64 {
+    pub fn get_int(root: &MachinePath, key: &str, default: i64) -> i64 {
         Self::get(root, key).and_then(|value| value.as_i64()).unwrap_or(default)
     }
 
-    pub fn set(root: &Path, key: &str, value: Value) {
+    pub fn set(root: &MachinePath, key: &str, value: Value) {
         if let Some(path) = Self::path(root) {
             set_property(&path, key, value);
         }
     }
 
     /// Whether the projects in both folders have the same ones.
-    pub(crate) fn are_shared(root: &Path, other: &Path) -> bool {
+    pub(crate) fn are_shared(root: &MachinePath, other: &MachinePath) -> bool {
         Self::path(root) == Self::path(other)
     }
 
     /// What is kept for this folder, also if it is a worktree.
-    pub fn get_own(root: &Path, key: &str) -> Option<Value> {
+    pub fn get_own(root: &MachinePath, key: &str) -> Option<Value> {
         property(&Self::own_path(root)?, key)
     }
 
-    pub fn set_own(root: &Path, key: &str, value: Value) {
+    pub fn set_own(root: &MachinePath, key: &str, value: Value) {
         if let Some(path) = Self::own_path(root) {
             set_property(&path, key, value);
         }
     }
 
     /// Forgets all of this folder whose key starts with `prefix`.
-    pub(crate) fn remove_all_own(root: &Path, prefix: &str) {
+    pub(crate) fn remove_all_own(root: &MachinePath, prefix: &str) {
         if let Some(path) = Self::own_path(root) {
             change_properties(&path, |map| map.retain(|key, _| !key.starts_with(prefix)));
         }
@@ -1208,24 +1209,27 @@ mod tests {
         write("other/.git", &format!("gitdir: {}\n", folder.join("app/.git/worktrees/side").display()));
         let [app, side, other] = ["app", "side", "other"].map(|name| folder.join(name));
         for root in [&app, &side, &other] {
-            ProjectProperties::keep_in_memory(root);
-            encodings::project_opened(root, None);
+            ProjectProperties::keep_in_memory(MachinePath::new(root));
+            encodings::project_opened(MachinePath::new(root), None);
         }
-        let of = |root: &Path| (ProjectProperties::get(root, "a"), ProjectProperties::get_own(root, "b"));
+        let of = |root: &MachinePath| (ProjectProperties::get(root, "a"), ProjectProperties::get_own(root, "b"));
 
-        ProjectProperties::set(&side, "a", 1.into());
-        ProjectProperties::set_own(&side, "b", 2.into());
-        assert_eq!([&app, &side, &other].map(|root| of(root)), [(Some(1.into()), None), (Some(1.into()), Some(2.into())), (None, None)]);
+        ProjectProperties::set(MachinePath::new(&side), "a", 1.into());
+        ProjectProperties::set_own(MachinePath::new(&side), "b", 2.into());
+        assert_eq!(
+            [&app, &side, &other].map(|root| of(MachinePath::new(root))),
+            [(Some(1.into()), None), (Some(1.into()), Some(2.into())), (None, None)]
+        );
 
         // The message that is being written stays, those of commits are offered in all.
-        vcs_configuration::set_last_commit_message(&app, "Draft");
-        vcs_configuration::save_commit_message(&side, "Done");
-        assert_eq!(vcs_configuration::last_commit_message(&app).as_deref(), Some("Draft"));
-        assert_eq!(vcs_configuration::recent_messages(&app), ["Done"]);
+        vcs_configuration::set_last_commit_message(MachinePath::new(&app), "Draft");
+        vcs_configuration::save_commit_message(MachinePath::new(&side), "Done");
+        assert_eq!(vcs_configuration::last_commit_message(MachinePath::new(&app)).as_deref(), Some("Draft"));
+        assert_eq!(vcs_configuration::recent_messages(MachinePath::new(&app)), ["Done"]);
 
         // Encodings are held for open projects, for each with its own files.
-        encodings::change(&app, |encodings| drop(encodings.files.insert(app.join("a.txt"), Charset::UTF_16LE)));
-        assert_eq!(encodings::of(&side.join("a.txt")), Charset::UTF_16LE);
-        assert_eq!(encodings::of(&other.join("a.txt")), Charset::UTF_8);
+        encodings::change(MachinePath::new(&app), |encodings| drop(encodings.files.insert(app.join("a.txt").into(), Charset::UTF_16LE)));
+        assert_eq!(encodings::of(MachinePath::new(&side.join("a.txt"))), Charset::UTF_16LE);
+        assert_eq!(encodings::of(MachinePath::new(&other.join("a.txt"))), Charset::UTF_8);
     }
 }

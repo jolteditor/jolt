@@ -9,7 +9,6 @@
 //! "Delete local copies of added files".
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, ParentElement, Render, Size, Styled, Window,
@@ -22,6 +21,7 @@ use jolt_ui::checkbox::{self, CheckBox};
 use jolt_ui::colored_text::{IPAD_LEFT, TEXT_BORDER, fragments};
 use jolt_ui::popup_menu::ContextMenu;
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::change_diff::ChangeRequest;
 use crate::changes_tree::{
@@ -46,7 +46,7 @@ const DELETE_ADDED_KEY: &str = "delete.locally.added.files";
 
 pub(crate) struct RollbackDialog {
     repository: Repository,
-    project_root: PathBuf,
+    project_root: MachinePathBuf,
     changes: Vec<Change>,
     head: Option<String>,
     /// The changes the rollback takes, by path from the repository root.
@@ -62,7 +62,8 @@ impl RollbackDialog {
     fn show_diff(&mut self, cx: &mut Context<Self>) {
         let (chain, index) = {
             let (files, index) = self.tree.read(cx).selection_or_all(cx);
-            let changes: HashMap<&Path, &Change> = self.changes.iter().map(|change| (change.path.as_path(), change)).collect();
+            let changes: HashMap<&MachinePath, &Change> =
+                self.changes.iter().map(|change| (MachinePath::new(&change.path), change)).collect();
             let changes = files.into_iter().filter_map(|file| changes.get(file.path.as_path()));
             let request = |change: &&Change| ChangeRequest::local(self.repository.root(), change, self.head.as_deref());
             (changes.map(request).collect::<Vec<_>>(), index)
@@ -77,13 +78,13 @@ impl RollbackDialog {
         repository: Repository,
         changes: Vec<Change>,
         head: Option<String>,
-        project_root: &Path,
-        include: &[PathBuf],
+        project_root: &MachinePath,
+        include: &[MachinePathBuf],
         cx: &mut Context<Self>,
     ) -> Self {
         let included: Inclusion = Default::default();
-        for change in changes.iter().filter(|change| include.contains(&change.path)) {
-            included.borrow_mut().set(&change.path, true);
+        for change in changes.iter().filter(|change| include.iter().any(|path| *path == change.path)) {
+            included.borrow_mut().set(MachinePath::new(&change.path), true);
         }
         let options = ChangesTreeOptions {
             kind: TreeKind::Browser,
@@ -153,7 +154,7 @@ impl RollbackDialog {
 
     fn included_changes(&self) -> Vec<Change> {
         let included = self.included.borrow();
-        self.changes.iter().filter(|change| included.contains(&change.path)).cloned().collect()
+        self.changes.iter().filter(|change| included.contains(MachinePath::new(&change.path))).cloned().collect()
     }
 }
 

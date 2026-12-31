@@ -22,7 +22,6 @@
 //! ([`commit_changes`]), and both trees draw their nodes with [`node_cell`].
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
 
 use gpui::Context;
 use jolt_git::{FileStatus, StatusRecord};
@@ -32,6 +31,7 @@ use jolt_ui::icons::nodes;
 use jolt_ui::strings::{format_int, shorten_text_with_symbol};
 use jolt_ui::tree::Tree;
 use jolt_ui::tree_state::StateNode;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::changes_comparator::compare_paths;
 use crate::file_statuses::{self, PathStatus};
@@ -48,15 +48,15 @@ const BROWSE: &str = "browse";
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Place {
     /// The repository's folder.
-    pub root: PathBuf,
+    pub root: MachinePathBuf,
     /// The project's folder in it, as its module, and its name.
-    pub module: PathBuf,
+    pub module: MachinePathBuf,
     pub name: String,
 }
 
 impl Place {
-    pub(crate) fn new(repository: &Path, project: &Path) -> Self {
-        let module = project.strip_prefix(repository).map(Path::to_path_buf).unwrap_or_default();
+    pub(crate) fn new(repository: &MachinePath, project: &MachinePath) -> Self {
+        let module = project.strip_prefix(repository).map(MachinePath::to_path_buf).unwrap_or_default();
         let name = project.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         Self { root: repository.to_owned(), module, name }
     }
@@ -138,10 +138,10 @@ impl Kind {
     }
 
     /// The path a renamed file came from, under this kind (`NodeKind.origPath`).
-    fn orig_path(self, record: &StatusRecord) -> Option<PathBuf> {
+    fn orig_path(self, record: &StatusRecord) -> Option<MachinePathBuf> {
         match self {
-            Kind::Staged => record.staged_orig_path().map(Path::to_path_buf),
-            Kind::Unstaged => record.unstaged_orig_path().map(Path::to_path_buf),
+            Kind::Staged => record.staged_orig_path().map(Into::into),
+            Kind::Unstaged => record.unstaged_orig_path().map(Into::into),
             _ => None,
         }
     }
@@ -153,10 +153,10 @@ pub(crate) enum NodeId {
     Kind(Kind),
     /// The project, as its module (`ChangesBrowserModuleNode`).
     Module(Kind),
-    Directory(Kind, PathBuf),
+    Directory(Kind, MachinePathBuf),
     /// A file under a kind (`GitFileStatusNode`), with the kind it is listed as: an untracked
     /// file is listed under "Unstaged" as untracked.
-    File(Kind, Kind, PathBuf),
+    File(Kind, Kind, MachinePathBuf),
 }
 
 impl NodeId {
@@ -172,27 +172,27 @@ impl NodeId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FileEntry {
     pub kind: Kind,
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     /// Whether it is a folder, ignored as a whole.
     pub is_directory: bool,
     pub status: Option<FileStatus>,
-    pub orig_path: Option<PathBuf>,
+    pub orig_path: Option<MachinePathBuf>,
     /// What a renamed or moved file's name is followed by ([`origin_text`]).
     pub origin: Option<String>,
 }
 
 impl FileEntry {
-    fn new(kind: Kind, path: PathBuf, status: Option<FileStatus>, orig_path: Option<PathBuf>, place: &Place) -> Self {
+    fn new(kind: Kind, path: MachinePathBuf, status: Option<FileStatus>, orig_path: Option<MachinePathBuf>, place: &Place) -> Self {
         let origin = orig_path.as_ref().and_then(|from| origin_text(&path, from, &place.module, &place.name));
         // Git lists an ignored folder with a separator at its path's end.
         let is_directory = path.as_os_str().as_encoded_bytes().ends_with(b"/");
-        Self { kind, path: path.components().collect(), is_directory, status, orig_path, origin }
+        Self { kind, path: path.tidy(), is_directory, status, orig_path, origin }
     }
 }
 
 /// `Change.getOriginText`: where the file at `path` came from, its old name in the same folder or the old place in another
 /// (VcsBundle `change.file.renamed.from.text`, `change.file.moved.from.text`). `module` is the project's folder and `name` its name.
-fn origin_text(path: &Path, from: &Path, module: &Path, name: &str) -> Option<String> {
+fn origin_text(path: &MachinePath, from: &MachinePath, module: &MachinePath, name: &str) -> Option<String> {
     if path.parent() != from.parent() {
         return Some(format!("- moved from {}", moved_from(path, from, module, name)));
     }
@@ -201,7 +201,7 @@ fn origin_text(path: &Path, from: &Path, module: &Path, name: &str) -> Option<St
 
 /// `ModuleVcsPathPresenter.getPresentableRelativePath`: the way from one place to the other, or the old place in its module when that
 /// is too long, the file's name left out while it is the same.
-fn moved_from(path: &Path, from: &Path, module: &Path, name: &str) -> String {
+fn moved_from(path: &MachinePath, from: &MachinePath, module: &MachinePath, name: &str) -> String {
     // `RelativePathCalculator`.
     const MAX_STEPS_UP: usize = 3;
     const MAX_STEPS_DOWN: usize = 4;
@@ -324,7 +324,7 @@ pub(crate) fn build(records: &[StatusRecord], place: &Place, grouping: Grouping)
             if !kind.matches(record) {
                 continue;
             }
-            let entry = FileEntry::new(kind, record.path.clone(), kind.status(record), kind.orig_path(record), place);
+            let entry = FileEntry::new(kind, record.path.clone().into(), kind.status(record), kind.orig_path(record), place);
             if kind == Kind::Untracked {
                 untracked.push(entry);
             } else {
@@ -385,16 +385,16 @@ pub(crate) fn local_changes(changes: &[jolt_git::Change], place: &Place, groupin
 }
 
 /// The files outside version control or the ignored ones (`TreeModelBuilder.setUnversioned`, `setIgnored`), if there are any.
-pub(crate) fn other_files(kind: Kind, files: &[PathBuf], place: &Place, grouping: Grouping) -> Option<Node> {
+pub(crate) fn other_files(kind: Kind, files: &[MachinePathBuf], place: &Place, grouping: Grouping) -> Option<Node> {
     (!files.is_empty()).then(|| Node::specific(kind, path_entries(kind, files, place), place, grouping))
 }
 
 /// Files with no node of their kind above them (`TreeModelBuilder.buildFromFilePaths`, `buildFromVirtualFiles`).
-pub(crate) fn plain_files(kind: Kind, files: &[PathBuf], place: &Place, grouping: Grouping) -> Vec<Node> {
+pub(crate) fn plain_files(kind: Kind, files: &[MachinePathBuf], place: &Place, grouping: Grouping) -> Vec<Node> {
     group(kind, path_entries(kind, files, place), place, grouping)
 }
 
-fn path_entries(kind: Kind, files: &[PathBuf], place: &Place) -> Vec<FileEntry> {
+fn path_entries(kind: Kind, files: &[MachinePathBuf], place: &Place) -> Vec<FileEntry> {
     files.iter().map(|path| FileEntry::new(kind, path.clone(), None, None, place)).collect()
 }
 
@@ -403,7 +403,9 @@ fn kind_node(kind: Kind, entries: Vec<FileEntry>, place: &Place, grouping: Group
 }
 
 fn change_entries(kind: Kind, changes: &[jolt_git::Change], place: &Place) -> Vec<FileEntry> {
-    let entry = |change: &jolt_git::Change| FileEntry::new(kind, change.path.clone(), Some(change.status), change.old_path.clone(), place);
+    let entry = |change: &jolt_git::Change| {
+        FileEntry::new(kind, change.path.clone().into(), Some(change.status), change.old_path.clone().map(Into::into), place)
+    };
     changes.iter().map(entry).collect()
 }
 
@@ -417,7 +419,12 @@ pub(crate) const EXPAND_NODES_THRESHOLD: usize = 30_000;
 
 /// How a tree with check boxes opens (`ChangesTree.resetTreeState`): everything expanded, but for what has nothing in `included` if
 /// that holds something, and its first file selected. A huge tree stays closed.
-pub(crate) fn reset_tree_state(tree: &mut Tree<NodeId>, nodes: &[Node], included: &HashSet<PathBuf>, cx: &mut Context<Tree<NodeId>>) {
+pub(crate) fn reset_tree_state(
+    tree: &mut Tree<NodeId>,
+    nodes: &[Node],
+    included: &HashSet<MachinePathBuf>,
+    cx: &mut Context<Tree<NodeId>>,
+) {
     let (expanded, first) = opening_state(nodes, included);
     tree.set_expanded_set(expanded, cx);
     if let Some(first) = first {
@@ -425,9 +432,9 @@ pub(crate) fn reset_tree_state(tree: &mut Tree<NodeId>, nodes: &[Node], included
     }
 }
 
-fn opening_state(nodes: &[Node], included: &HashSet<PathBuf>) -> (HashSet<NodeId>, Option<NodeId>) {
+fn opening_state(nodes: &[Node], included: &HashSet<MachinePathBuf>) -> (HashSet<NodeId>, Option<NodeId>) {
     /// Whether something below is included.
-    fn walk(nodes: &[Node], included: &HashSet<PathBuf>, expanded: &mut HashSet<NodeId>, first: &mut Option<NodeId>) -> bool {
+    fn walk(nodes: &[Node], included: &HashSet<MachinePathBuf>, expanded: &mut HashSet<NodeId>, first: &mut Option<NodeId>) -> bool {
         let mut any = false;
         for node in nodes.iter().filter(|node| node.kind().expands_by_default()) {
             let is_included = match &node.file {
@@ -458,7 +465,7 @@ fn opening_state(nodes: &[Node], included: &HashSet<PathBuf>) -> (HashSet<NodeId
 /// icon given.
 pub(crate) fn node_cell(
     node: &Node,
-    file_icon: impl FnOnce(&Path) -> &'static str,
+    file_icon: impl FnOnce(&MachinePath) -> &'static str,
     row_height: f32,
     theme: &jolt_ui::Theme,
 ) -> ColoredCell {
@@ -523,9 +530,15 @@ pub(crate) type SearchTexts = std::rc::Rc<std::cell::RefCell<std::collections::H
 /// no project); a file the same as a directory when it is a path node (the staging area's
 /// `ChangesBrowserGitFileStatusNode`, or an unversioned file), or its name when it is a change
 /// (`ChangesBrowserChangeNode`: a local or a commit's). `module` is the module's folder from the root.
-pub(crate) fn fill_search_texts(texts: &SearchTexts, nodes: &[Node], root: &Path, module: &Path) {
-    fn walk(nodes: &[Node], parent_dir: Option<&Path>, root: &Path, module: &Path, out: &mut std::collections::HashMap<NodeId, String>) {
-        let path_text = |path: &Path| match parent_dir.and_then(|parent| path.strip_prefix(parent).ok()) {
+pub(crate) fn fill_search_texts(texts: &SearchTexts, nodes: &[Node], root: &MachinePath, module: &MachinePath) {
+    fn walk(
+        nodes: &[Node],
+        parent_dir: Option<&MachinePath>,
+        root: &MachinePath,
+        module: &MachinePath,
+        out: &mut std::collections::HashMap<NodeId, String>,
+    ) {
+        let path_text = |path: &MachinePath| match parent_dir.and_then(|parent| path.strip_prefix(parent).ok()) {
             Some(relative) => relative.display().to_string(),
             None => crate::project_widget::path_to_display(&root.join(path)),
         };
@@ -567,7 +580,7 @@ pub(crate) fn files_count(count: usize) -> String {
 pub(crate) enum Step {
     Node(NodeId),
     /// A folder, from the repository's or, above it, from the disk's root (`AbstractChangesBrowserFilePathNode.getPathElementId`).
-    Folder(PathBuf),
+    Folder(MachinePathBuf),
     /// The first of merged folders, by its name (`addCollapsedParent`).
     Name(String),
 }
@@ -629,17 +642,17 @@ fn group(kind: Kind, entries: Vec<FileEntry>, place: &Place, grouping: Grouping)
     let mut in_module = Vec::new();
     let mut outside = Vec::new();
     for entry in entries {
-        let parent = entry.path.parent().unwrap_or(Path::new(""));
+        let parent = entry.path.parent().unwrap_or(MachinePath::new(""));
         if grouping.module && parent.starts_with(module) {
             in_module.push(entry);
         } else {
             outside.push(entry);
         }
     }
-    let folder = |entries: Vec<FileEntry>, base: &Path| {
+    let folder = |entries: Vec<FileEntry>, base: &MachinePath| {
         let mut folder = Folder::default();
         for entry in entries {
-            let parent = entry.path.parent().unwrap_or(Path::new(""));
+            let parent = entry.path.parent().unwrap_or(MachinePath::new(""));
             folder.insert(&components(parent.strip_prefix(base).unwrap_or(parent)), entry);
         }
         folder
@@ -653,9 +666,9 @@ fn group(kind: Kind, entries: Vec<FileEntry>, place: &Place, grouping: Grouping)
     if !grouping.directory {
         nodes.extend(flat_files(kind, outside, name));
     } else if !outside.is_empty() {
-        let root = Path::new("");
+        let root = MachinePath::new("");
         // From the disk's root, whose name is empty.
-        let mut above: Vec<&Path> = place.root.ancestors().skip(1).collect();
+        let mut above: Vec<&MachinePath> = place.root.ancestors().skip(1).collect();
         above.pop();
         let merged = std::iter::once(Step::Name(String::new())).chain(above.into_iter().rev().map(|path| Step::Folder(path.to_owned())));
         nodes.push(directory_node(kind, folder(outside, root), root, root.to_owned(), merged.collect()));
@@ -700,11 +713,11 @@ fn file_node(kind: Kind, entry: FileEntry) -> Node {
 /// `compareFilePaths`. The staging area's ignored folders are of another class than the ones that files are grouped by
 /// (`ChangesBrowserGitFileStatusNode`), whose name comes later.
 fn compare_nodes(a: &Node, b: &Node) -> std::cmp::Ordering {
-    compare_nodes_at((a, node_path(a)), (b, node_path(b)))
+    compare_nodes_at((a, MachinePath::new(node_path(a))), (b, MachinePath::new(node_path(b))))
 }
 
 /// The same for nodes as if they had these paths.
-fn compare_nodes_at((a, path_of_a): (&Node, &Path), (b, path_of_b): (&Node, &Path)) -> std::cmp::Ordering {
+fn compare_nodes_at((a, path_of_a): (&Node, &MachinePath), (b, path_of_b): (&Node, &MachinePath)) -> std::cmp::Ordering {
     let is_directory = |node: &Node| node.file.as_ref().is_none_or(|file| file.is_directory);
     let is_status = |node: &Node| node.file.is_some() && node.kind() == Kind::Ignored;
     let by_class = || is_status(a).cmp(&is_status(b));
@@ -714,12 +727,12 @@ fn compare_nodes_at((a, path_of_a): (&Node, &Path), (b, path_of_b): (&Node, &Pat
         .then_with(|| compare_paths(path_of_a, is_directory(a), path_of_b, is_directory(b), true))
 }
 
-fn components(path: &Path) -> Vec<String> {
+fn components(path: &MachinePath) -> Vec<String> {
     path.components().map(|component| component.as_os_str().to_string_lossy().into_owned()).collect()
 }
 
 /// The nodes in the folder at `path`, sorted as they are before folders are merged (`TreeModelBuilder.build`).
-fn folder_children(kind: Kind, folder: Folder, path: &Path) -> Vec<Node> {
+fn folder_children(kind: Kind, folder: Folder, path: &MachinePath) -> Vec<Node> {
     let folders = folder.folders.into_iter().map(|(name, sub)| {
         let at = path.join(name);
         (directory_node(kind, sub, path, at.clone(), Vec::new()), at)
@@ -728,14 +741,14 @@ fn folder_children(kind: Kind, folder: Folder, path: &Path) -> Vec<Node> {
         let at = entry.path.clone();
         (file_node(kind, entry), at)
     });
-    let mut nodes: Vec<(Node, PathBuf)> = folders.chain(files).collect();
+    let mut nodes: Vec<(Node, MachinePathBuf)> = folders.chain(files).collect();
     nodes.sort_by(|(a, path_of_a), (b, path_of_b)| compare_nodes_at((a, path_of_a), (b, path_of_b)));
     nodes.into_iter().map(|(node, _)| node).collect()
 }
 
 /// The node of the folder at `path` in the one at `above`, merged with its only sub-folder while it has nothing else
 /// (`collapseDirectories`). `merged` are the folders already merged with it.
-fn directory_node(kind: Kind, mut folder: Folder, above: &Path, mut path: PathBuf, mut merged: Vec<Step>) -> Node {
+fn directory_node(kind: Kind, mut folder: Folder, above: &MachinePath, mut path: MachinePathBuf, mut merged: Vec<Step>) -> Node {
     while folder.files.is_empty() && folder.folders.len() == 1 {
         let (name, only) = folder.folders.pop_first().expect("one folder");
         merged.push(if merged.is_empty() {
@@ -751,10 +764,10 @@ fn directory_node(kind: Kind, mut folder: Folder, above: &Path, mut path: PathBu
     Node { merged, ..Node::over(NodeId::Directory(kind, path), text, children) }
 }
 
-fn node_path(node: &Node) -> &Path {
+fn node_path(node: &Node) -> &MachinePath {
     match &node.id {
         NodeId::Directory(_, path) | NodeId::File(_, _, path) => path,
-        _ => Path::new(""),
+        _ => MachinePath::new(""),
     }
 }
 
@@ -831,7 +844,7 @@ mod tests {
     use super::*;
 
     fn record(index: char, work_tree: char, path: &str) -> StatusRecord {
-        StatusRecord { index, work_tree, path: PathBuf::from(path), orig_path: None }
+        StatusRecord { index, work_tree, path: path.into(), orig_path: None }
     }
 
     fn place(module: &str, name: &str) -> Place {
@@ -878,7 +891,7 @@ mod tests {
         let change = |path: &str| jolt_git::Change { path: path.into(), old_path: None, status: FileStatus::Modified };
         let nodes = local_changes(&["a/x.txt", "b/y.txt", "b/z.txt"].map(change), &place("", "app"), Grouping::default());
         let open = |included: &[&str]| {
-            let (expanded, first) = opening_state(&nodes, &included.iter().map(PathBuf::from).collect());
+            let (expanded, first) = opening_state(&nodes, &included.iter().map(MachinePathBuf::from).collect());
             let shown = rows(&nodes, &|id| expanded.contains(id)).into_iter().map(|(node, _)| node.text.to_string()).collect::<Vec<_>>();
             (shown.join(" "), first.and_then(|id| find(&nodes, &id).map(|node| node.text.to_string())))
         };
@@ -892,13 +905,13 @@ mod tests {
         let change = |path: &str| jolt_git::Change { path: path.into(), old_path: None, status: FileStatus::Modified };
         let nodes =
             local_changes(&["rv/sub/deep/new.txt", "rv/a.txt", "rv/in/ren.txt"].map(change), &place("", "app"), Grouping::default());
-        let deep = Path::new("sub").join("deep");
+        let deep = MachinePath::new("sub").join("deep");
         assert_eq!(texts(&nodes), format!("Changes app rv in ren.txt {} new.txt a.txt", deep.display()));
     }
 
     #[test]
     fn a_renamed_or_moved_file_says_where_it_was() {
-        let text = |path: &str, from: &str| origin_text(Path::new(path), Path::new(from), Path::new("app"), "demo");
+        let text = |path: &str, from: &str| origin_text(MachinePath::new(path), MachinePath::new(from), MachinePath::new("app"), "demo");
         assert_eq!(text("app/new.txt", "app/old.txt").as_deref(), Some("- renamed from old.txt"));
         assert_eq!(text("app/a.txt", "app/a.txt"), None);
         assert_eq!(text("app/b/a.txt", "app/a.txt").as_deref(), Some("- moved from ../"));
@@ -948,7 +961,7 @@ mod tests {
         assert_eq!(Operation::of(unstaged), Some(Operation::Add));
         let staged = find(&nodes, &NodeId::Kind(Kind::Staged)).unwrap();
         assert_eq!(Operation::of(staged), Some(Operation::Reset));
-        let todo = find(&nodes, &NodeId::File(Kind::Unstaged, Kind::Untracked, PathBuf::from("todo.txt"))).unwrap();
+        let todo = find(&nodes, &NodeId::File(Kind::Unstaged, Kind::Untracked, MachinePathBuf::from("todo.txt"))).unwrap();
         assert_eq!(todo.file.as_ref().unwrap().status, None);
     }
 
@@ -965,14 +978,14 @@ mod tests {
     fn folders_start_at_the_repository_without_a_module() {
         let directory = Grouping { directory: true, module: false };
         let shown = |files: &[&str]| {
-            let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+            let files: Vec<MachinePathBuf> = files.iter().map(MachinePathBuf::from).collect();
             texts(&plain_files(Kind::Paths, &files, &place("app", "app"), directory))
         };
         // The repository's own folder has no text.
         assert_eq!(shown(&["app/a.txt", "b.txt"]), "- app a.txt b.txt");
         assert_eq!(shown(&["app/x/a.txt", "app/x/b.txt"]), format!("app{}x a.txt b.txt", std::path::MAIN_SEPARATOR));
         // With the module the files outside it are in such a folder too.
-        let files = ["app/a.txt", "lib/b.txt", "c.txt"].map(PathBuf::from);
+        let files = ["app/a.txt", "lib/b.txt", "c.txt"].map(MachinePathBuf::from);
         assert_eq!(texts(&plain_files(Kind::Paths, &files, &place("app", "app"), Grouping::default())), "app a.txt - lib b.txt c.txt");
     }
 
@@ -980,7 +993,7 @@ mod tests {
     fn puts_the_staging_areas_ignored_folders_below_the_others() {
         let folders = Grouping { directory: true, module: false };
         let texts_of = |kind| {
-            let files = path_entries(kind, &["a/", "b/x.log", "c.log"].map(PathBuf::from), &place("", "app"));
+            let files = path_entries(kind, &["a/", "b/x.log", "c.log"].map(MachinePathBuf::from), &place("", "app"));
             texts(&group(kind, files, &place("", "app"), folders))
         };
         assert_eq!(texts_of(Kind::IgnoredFiles), "- a b x.log c.log");
@@ -990,8 +1003,8 @@ mod tests {
     #[test]
     fn lists_ignored_folders_and_counts_what_is_too_much() {
         let flat = Grouping { directory: false, module: false };
-        let node = |files: &[PathBuf]| other_files(Kind::IgnoredFiles, files, &place("", "app"), flat).unwrap();
-        let ignored = node(&["a.log", "a/target/", "out/"].map(PathBuf::from));
+        let node = |files: &[MachinePathBuf]| other_files(Kind::IgnoredFiles, files, &place("", "app"), flat).unwrap();
+        let ignored = node(&["a.log", "a/target/", "out/"].map(MachinePathBuf::from));
         assert_eq!(texts(&[ignored.clone()]), "Ignored Files out target a.log");
         assert_eq!(count_text(ignored.files, ignored.folders), "2 directories and 1 file");
         assert_eq!(ignored.children[1].location.as_deref(), Some("a"));
@@ -1005,7 +1018,7 @@ mod tests {
     #[test]
     fn a_folder_counts_as_every_folder_it_stands_for() {
         let directory = Grouping { directory: true, module: false };
-        let files = ["app/a.txt", "b.txt"].map(PathBuf::from);
+        let files = ["app/a.txt", "b.txt"].map(MachinePathBuf::from);
         let nodes = plain_files(Kind::Paths, &files, &place("", "app"), directory);
         let folder = |path: &str| Step::Folder(path.into());
         assert_eq!(nodes[0].elements(None), [Step::Name(String::new()), folder("/a"), folder("/a/b"), folder("")]);

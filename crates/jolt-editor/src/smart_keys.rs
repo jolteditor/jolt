@@ -1156,7 +1156,7 @@ impl<'a> Code<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use jolt_util::machine_path::MachinePath;
 
     /// Applies what a key does to a text with `|` for the caret and `<<`, `>>` around a selection before it.
     pub(super) fn after(name: &str, text: &str, key: impl Fn(&Code, Range<usize>) -> Option<Edit>) -> String {
@@ -1172,7 +1172,7 @@ mod tests {
             }
         };
         let mut document = Document::from_text(&text);
-        document.set_language(Path::new(name));
+        document.set_language(MachinePath::new(name));
         document.parse(None);
         let code = Code::new(&document, selected.clone(), SmartKeysSettings::default());
         let Some(edit) = key(&code, selected) else { return "-".into() };
@@ -1301,7 +1301,7 @@ mod tests {
         let copied = |text: &str| {
             let range = text.find("<<").unwrap()..text.find(">>").unwrap() - 2;
             let mut document = Document::from_text(&text.replace("<<", "").replace(">>", ""));
-            document.set_language(Path::new("a.yaml"));
+            document.set_language(MachinePath::new("a.yaml"));
             document.parse(None);
             Code::new(&document, range.clone(), SmartKeysSettings::default()).copied_from_yaml(&range)
         };

@@ -11,7 +11,6 @@
 //! commit's branches and tags, and the branches that contain it, one under another.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use chrono::{Local, TimeZone as _};
 use gpui::{
@@ -24,6 +23,7 @@ use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::selectable_text::{Selectable, SelectableKind};
 use jolt_ui::wrapped_text::{self, ICON, Run, WrappedText};
 use jolt_ui::{ActiveTheme as _, FontMetrics};
+use jolt_util::machine_path::MachinePath;
 
 use crate::commit_links::{Link, links};
 use crate::commit_signatures;
@@ -78,7 +78,7 @@ const MAX_MESSAGE_LINES: usize = 3000;
 impl MessageText {
     /// `CommitPresentationUtil.formatCommitText`, for the project at `root`, whose commit messages may have a limit for their
     /// subjects. The subject has links in `prefixes`, and `commits` are those that hashes in the message stand for.
-    pub(crate) fn new(message: &str, prefixes: &[Link], commits: &HashMap<String, String>, root: &Path, cx: &App) -> Self {
+    pub(crate) fn new(message: &str, prefixes: &[Link], commits: &HashMap<String, String>, root: &MachinePath, cx: &App) -> Self {
         let limit = InspectionProfile::read(root).of(MessageInspection::SubjectLimit);
         let truncated = trimmed_at(message).map(|end| {
             crate::main_menu::message("messages.VcsBundle", "text.commit.message.truncated.by.ide.name", &[&message[..end], "Jolt"], cx)

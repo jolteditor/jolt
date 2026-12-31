@@ -3,12 +3,12 @@
 
 //! The user's changes to toolbars, which are saved among the settings.
 
-use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{App, Global, SharedString};
 use jolt_actions::ActionSystem;
 use jolt_actions::customization::{ActionUrl, Change, Component, CustomActionsSchema};
+use jolt_util::machine_path::MachinePath;
 use serde_json::{Map, Value, json};
 
 use crate::AppProperties;
@@ -58,7 +58,7 @@ pub(crate) fn icon_by_reference(reference: &str, system: &ActionSystem) -> Optio
     if let Some(icon) = own_icon(reference, system) {
         return Some(icon.into());
     }
-    let is_file = Path::new(reference).is_absolute();
+    let is_file = MachinePath::new(reference).is_absolute();
     let is_icon = if is_file { jolt_ui::user_icon::check(reference).is_ok() } else { jolt_icons::load(reference, false).is_some() };
     is_icon.then(|| reference.to_owned().into())
 }

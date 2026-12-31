@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use globset::{GlobBuilder, GlobMatcher};
+use jolt_util::machine_path::Machine;
 use lsp_types::{DidChangeWatchedFilesRegistrationOptions, FileChangeType, GlobPattern, OneOf, WatchKind};
 
 use crate::uri_to_path;
@@ -39,7 +40,7 @@ impl FileWatch {
                         OneOf::Left(folder) => folder.uri,
                         OneOf::Right(uri) => uri,
                     };
-                    (Some(uri_to_path(&uri)?), relative.pattern)
+                    (Some(uri_to_path(&uri, &Machine::Local)?.as_local()?.to_owned()), relative.pattern)
                 }
             };
             let glob = GlobBuilder::new(&pattern).literal_separator(true).build();

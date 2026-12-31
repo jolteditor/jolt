@@ -13,34 +13,34 @@ use jolt_ui::advanced_settings::{MAX_RECENT_FILES, OPEN_README};
 use serde_json::{Value, json};
 
 use crate::files;
-type Location = (PathBuf, usize);
+type Location = (MachinePathBuf, usize);
 const KEY: &str = "editor.workspace";
 /// The places kept for the next start.
 const KEPT_PLACES: usize = 25;
 
 #[derive(Default)]
 pub(super) struct History {
-    pub recent: Vec<PathBuf>,
+    pub recent: Vec<MachinePathBuf>,
     /// The files last edited, the newest first (`RECENTLY_EDITED`).
-    pub changed: Vec<PathBuf>,
+    pub changed: Vec<MachinePathBuf>,
     /// How the closed files were looked at last (`HistoryEntry.getState`), the last one closed last.
-    pub views: Vec<(PathBuf, ViewState)>,
+    pub views: Vec<(MachinePathBuf, ViewState)>,
 }
 impl History {
     /// Those that are files, or were.
-    pub fn files(&self) -> impl Iterator<Item = &PathBuf> {
+    pub fn files(&self) -> impl Iterator<Item = &MachinePathBuf> {
         self.recent.iter().filter(|path| !super::is_key_of_other(path))
     }
 
-    pub fn visit(&mut self, path: &Path) {
+    pub fn visit(&mut self, path: &MachinePath) {
         Self::put_first(&mut self.recent, path);
     }
 
-    pub fn edited(&mut self, path: &Path) {
+    pub fn edited(&mut self, path: &MachinePath) {
         Self::put_first(&mut self.changed, path);
     }
 
-    fn put_first(files: &mut Vec<PathBuf>, path: &Path) {
+    fn put_first(files: &mut Vec<MachinePathBuf>, path: &MachinePath) {
         if files.first().is_some_and(|first| first == path) {
             return;
         }
@@ -83,7 +83,7 @@ pub(super) fn take_view(before: &TabContent, content: &TabContent, cx: &mut App)
 }
 
 /// The bookmarked lines that earlier versions kept with the open files.
-pub(super) fn older_bookmarks(root: &Path) -> Vec<Location> {
+pub(super) fn older_bookmarks(root: &MachinePath) -> Vec<Location> {
     let data = ProjectProperties::get_own(root, KEY).unwrap_or_default();
     serde_json::from_value(data["bookmarks"].clone()).unwrap_or_default()
 }
@@ -155,7 +155,7 @@ impl EditorArea {
         if let Some(tabs) = data["tabs"].as_array() {
             let mut places = Vec::new();
             for row in tabs {
-                let path = row["path"].as_str().map(PathBuf::from).filter(|p| p.is_absolute() && files::exists(p, cx));
+                let path = row["path"].as_str().map(MachinePathBuf::from).filter(|p| p.is_absolute() && files::exists(p, cx));
                 let i = match path {
                     Some(path) => self.open_tab(0, None, path, false, window, cx),
                     None => {
@@ -209,7 +209,7 @@ impl EditorArea {
         self.history.views = serde_json::from_value(data["views"].clone()).unwrap_or_default();
         self.places.restore(serde_json::from_value(data["back"].clone()).unwrap_or_default());
         if !self.tabs.is_empty() {
-            let active = self.tabs.iter().position(|t| t.path.to_str() == data["active"].as_str());
+            let active = self.tabs.iter().position(|t| t.path.as_os_str().to_str() == data["active"].as_str());
             let first = || self.members(self.tabs[0].side, cx).first().copied();
             let i = active.or_else(first).unwrap_or(0);
             self.activate(i, window, cx);
@@ -229,7 +229,7 @@ impl EditorArea {
         if cfg!(target_os = "linux") {
             names.extend(names.clone().iter().map(|name| name.to_lowercase()));
         }
-        let names: Vec<PathBuf> = names.iter().map(|name| self.root.join(name)).collect();
+        let names: Vec<MachinePathBuf> = names.iter().map(|name| self.root.join(name)).collect();
         let kinds = Kinds::read(&self.root, names.clone(), cx);
         workers::detach(workers::then_in(kinds, self, window, cx, move |this, kinds, window, cx| {
             // Something else may be open by now.
@@ -241,7 +241,7 @@ impl EditorArea {
     }
 
     /// `OpenFileDescriptor.navigate`: opens the file, the caret at a line's start.
-    pub(super) fn jump(&mut self, path: PathBuf, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn jump(&mut self, path: MachinePathBuf, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.has_file(&path, cx) {
             return;
         }
@@ -253,14 +253,14 @@ impl EditorArea {
     }
     /// Whether Recent Files lists what the tab of `path` shows, or showed: a file that still exists, or a comparison or log that
     /// is open (`isAllowedInRecentFilesModel`; `DefaultVcsLogFile` ends with its tab).
-    fn is_listed(&self, path: &Path, cx: &App) -> bool {
+    fn is_listed(&self, path: &MachinePath, cx: &App) -> bool {
         self.has_file(path, cx) || self.tabs.iter().any(|tab| tab.path == path)
     }
 
     /// The files of Recent Files, or of the Switcher: the open ones, the last looked at first (`RecentlySelectedEditorListener`).
     pub(crate) fn switcher_items(&self, recent: bool, cx: &App) -> crate::switcher::Items {
-        let open: Vec<&PathBuf> = self.tabs.iter().map(|tab| &tab.path).collect();
-        let item = |path: &PathBuf| self.recent_file(path, cx);
+        let open: Vec<&MachinePathBuf> = self.tabs.iter().map(|tab| &tab.path).collect();
+        let item = |path: &MachinePathBuf| self.recent_file(path, cx);
         let history = self.history.recent.iter().filter(|path| if recent { self.is_listed(path, cx) } else { open.contains(path) });
         let missing = open.iter().copied().filter(|path| !self.history.recent.contains(path));
         let mut files: Vec<_> = history.chain(missing).map(item).collect();
@@ -277,7 +277,7 @@ impl EditorArea {
         }
     }
 
-    fn recent_file(&self, path: &PathBuf, cx: &App) -> crate::switcher::FileItem {
+    fn recent_file(&self, path: &MachinePathBuf, cx: &App) -> crate::switcher::FileItem {
         if let Some(tab) = self.tabs.iter().find(|tab| tab.path == *path && !tab.has_file()) {
             return crate::switcher::FileItem {
                 path: path.clone(),
@@ -294,7 +294,7 @@ impl EditorArea {
         let name = || path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         crate::switcher::FileItem {
             name: revision.map_or_else(name, |revision| revision.name()).into(),
-            place: Some(revision.map_or(path.as_path(), |revision| revision.path()).to_owned()),
+            place: Some(revision.map_or(path.as_path(), |revision| MachinePath::new(revision.path())).to_owned()),
             folder: String::new(),
             icon: crate::project_view::file_icon_for(path),
             color: crate::file_statuses::FileStatuses::color(path, cx),
@@ -317,7 +317,7 @@ impl EditorArea {
     /// Opens what was chosen in Recent Files (`navigate`).
     pub(crate) fn open_from_switcher(
         &mut self,
-        paths: Vec<PathBuf>,
+        paths: Vec<MachinePathBuf>,
         open: crate::switcher::OpenIn,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -347,7 +347,7 @@ impl EditorArea {
     }
 
     /// `SwitcherPanel.closeTabOrToolWindow`: takes the file off the recent ones and closes its tabs.
-    pub(crate) fn close_recent(&mut self, path: &Path, edited: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_recent(&mut self, path: &MachinePath, edited: bool, window: &mut Window, cx: &mut Context<Self>) {
         while let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
             let count = (self.tabs.len(), self.tabs[index].mirrors.len());
             self.close_tab(index, window, cx);
@@ -390,12 +390,12 @@ mod tests {
         let mut history = History::default();
         let most = MAX_RECENT_FILES.most();
         for i in 0..=most {
-            history.visit(Path::new(&i.to_string()));
+            history.visit(MachinePath::new(&i.to_string()));
         }
-        history.visit(Path::new("1"));
+        history.visit(MachinePath::new("1"));
         assert_eq!(history.recent.len(), most);
-        assert_eq!(history.recent[0], Path::new("1"));
-        assert!(!history.recent.contains(&PathBuf::from("0")));
-        assert_eq!(history.recent.iter().filter(|p| p.as_path() == Path::new("1")).count(), 1);
+        assert_eq!(history.recent[0], MachinePath::new("1"));
+        assert!(!history.recent.contains(&MachinePathBuf::from("0")));
+        assert_eq!(history.recent.iter().filter(|p| p.as_path() == MachinePath::new("1")).count(), 1);
     }
 }

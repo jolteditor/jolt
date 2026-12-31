@@ -6,13 +6,13 @@
 //! What language servers know to lead somewhere in a file's text, and the colors that they find in it.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{App, Task, WeakEntity, Window};
 use jolt_editor::{ColorProvider, LinkProvider, TextLink};
 use jolt_lsp::{Client, DocumentLink, LinkTarget};
 use jolt_protocol::{PathType, ReadPathKinds};
+use jolt_util::machine_path::MachinePathBuf;
 
 use crate::editor_area::{EditorArea, EditorAreaEvent};
 use crate::language_servers::{LanguageServers, answers_of};
@@ -21,7 +21,7 @@ use crate::workers;
 pub(crate) struct Links {
     pub servers: WeakEntity<LanguageServers>,
     pub editors: WeakEntity<EditorArea>,
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     /// The last ones found, whose places here are their ids, with the servers that know them.
     pub found: Rc<RefCell<Vec<(Client, DocumentLink)>>>,
 }
@@ -74,7 +74,7 @@ impl LinkProvider for Links {
 }
 
 /// `LspDocumentColorCache`.
-pub(crate) fn colors(servers: WeakEntity<LanguageServers>, path: PathBuf) -> ColorProvider {
+pub(crate) fn colors(servers: WeakEntity<LanguageServers>, path: MachinePathBuf) -> ColorProvider {
     Rc::new(move |cx| {
         let answers = answers_of(&servers, &path, Client::document_colors, cx)?;
         Some(cx.spawn(async move |_| Some(answers.await?.into_iter().map(|(_, color)| (color.offset, color.rgba)).collect())))
@@ -83,6 +83,7 @@ pub(crate) fn colors(servers: WeakEntity<LanguageServers>, path: PathBuf) -> Col
 
 #[cfg(test)]
 mod tests {
+    use jolt_util::machine_path::MachinePath;
     use std::sync::{Arc, Mutex};
 
     use futures::executor::block_on;
@@ -109,8 +110,8 @@ mod tests {
         let client = Client::new(config, Box::new(|_| ()), Box::new(move |message| outgoing.lock().unwrap().push(message)));
         client.started(json!({"capabilities": {"documentLinkProvider": {}}}).to_string().as_bytes());
         let path = std::env::temp_dir().join("links");
-        client.open(&path, "json", &"link\n".repeat(targets.len()).as_str().into());
-        let asked = client.document_links(&path).unwrap();
+        client.open(MachinePath::new(&path), "json", &"link\n".repeat(targets.len()).as_str().into());
+        let asked = client.document_links(MachinePath::new(&path)).unwrap();
         let request: Value = serde_json::from_slice(sent.lock().unwrap().last().unwrap()).unwrap();
         let link = |(line, target)| {
             let place = |character: u32| json!({"line": line, "character": character});
@@ -127,9 +128,9 @@ mod tests {
         let root = dunce::canonicalize(folder.path()).unwrap();
         std::fs::create_dir(root.join("sub")).unwrap();
         std::fs::write(root.join("schema.json"), "{\n  \"a\": 1\n}\n").unwrap();
-        jolt_settings::ProjectProperties::keep_in_memory(&root);
+        jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(&root));
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).unwrap());
-        let area = cx.add_window(|_, cx| EditorArea::new(root.clone(), cx));
+        let area = cx.add_window(|_, cx| EditorArea::new(root.clone().into(), cx));
         let editors = area.root(cx).unwrap();
         let selected = Rc::new(RefCell::new(Vec::new()));
         let events = selected.clone();
@@ -142,12 +143,12 @@ mod tests {
             .detach();
         });
 
-        let uri = |name: &str| url_of(&root.join(name));
+        let uri = |name: &str| url_of(MachinePath::new(&root.join(name)));
         let targets = [uri("no.json"), uri("sub"), uri("schema.json") + "%23a", uri("schema.json") + "#2,3"];
         let links = Links {
             servers: WeakEntity::new_invalid(),
             editors: editors.downgrade(),
-            path: root.join("links"),
+            path: root.join("links").into(),
             found: Rc::new(RefCell::new(links_to(&targets))),
         };
         let mut follow = |id: usize| {
@@ -159,14 +160,14 @@ mod tests {
         assert_eq!(follow(0), (false, Vec::new()));
         assert_eq!(follow(1), (true, Vec::new()));
         assert_eq!(*selected.borrow(), [root.join("sub")]);
-        let schema = vec![root.join("schema.json")];
+        let schema = vec![MachinePathBuf::from(root.join("schema.json"))];
         assert_eq!(follow(2), (true, schema.clone()));
         assert_eq!(follow(3), (true, schema.clone()));
         let caret = editors.read_with(cx, |editors, cx| editors.cached_editor(&schema[0]).unwrap().read(cx).caret_offset());
         assert_eq!(caret, 4);
     }
 
-    fn url_of(path: &std::path::Path) -> String {
+    fn url_of(path: &jolt_util::machine_path::MachinePath) -> String {
         jolt_lsp::path_to_uri(path).unwrap().as_str().to_owned()
     }
 }

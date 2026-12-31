@@ -326,7 +326,7 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use jolt_util::machine_path::MachinePath;
     use std::rc::Rc;
     use std::time::Duration;
 
@@ -355,7 +355,7 @@ mod tests {
                     [item(HEADING), MenuEntry::Separator].into_iter().chain(actions).chain([MenuEntry::Separator, item(LISTS)]).collect()
                 })));
             });
-            let crate::document::Opened::Text(document) = crate::document::opened(TEXT.as_bytes(), Path::new("one.md")) else {
+            let crate::document::Opened::Text(document) = crate::document::opened(TEXT.as_bytes(), MachinePath::new("one.md")) else {
                 panic!("the text")
             };
             let window = cx.add_window(|window, cx| Editor::new(document, window, cx));

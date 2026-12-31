@@ -14,7 +14,6 @@
 //! Quick Documentation: a popup with the documentation of what is at the caret. It has the focus, and can be moved,
 //! resized and scrolled. Beside a popup with a search in it, it shows what is selected there, which keeps the focus.
 
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -31,6 +30,7 @@ use jolt_ui::documentation_pane::{
 use jolt_ui::popup_menu::{ActionKeystrokes, ActionTexts, ContextMenu};
 use jolt_ui::popup_window::{self, GivenSize, PopupCornerType, Side};
 use jolt_ui::window_mouse::{self, WindowMouse, resize_zones};
+use jolt_util::machine_path::MachinePathBuf;
 
 /// `NEW_JAVADOC_LOCATION_AND_SIZE`.
 const DIMENSION_KEY: &str = "javadoc.popup.new";
@@ -44,7 +44,7 @@ const LEAST_KEPT: f32 = 50.;
 const MINIMUM: Size<f32> = Size { width: 18., height: 19. };
 
 /// Shows the documentation of what is at the caret of `editor`, in the project at `root`. The task is what waits for it.
-pub(crate) fn show(editor: &Entity<Editor>, root: PathBuf, window: &mut Window, cx: &mut App) -> Option<Task<()>> {
+pub(crate) fn show(editor: &Entity<Editor>, root: MachinePathBuf, window: &mut Window, cx: &mut App) -> Option<Task<()>> {
     let (provider, offset) = (editor.read(cx).documentation_provider()?, editor.read(cx).caret_offset());
     let asked = provider(offset, cx)?;
     let asked = cx.background_spawn(async move { asked.await.map(|found| found.documentation) });
@@ -88,7 +88,7 @@ pub(crate) struct Request {
 
 /// The documentation beside a popup with a search in it, of what is selected there (`QuickSearchPopupContext`).
 pub(crate) struct SearchDocumentation {
-    root: PathBuf,
+    root: MachinePathBuf,
     /// The window of the search.
     search: AnyWindowHandle,
     /// Called once the popup has lost the focus, but not to the search.
@@ -98,7 +98,7 @@ pub(crate) struct SearchDocumentation {
 }
 
 impl SearchDocumentation {
-    pub fn new(root: PathBuf, search: AnyWindowHandle, left: Rc<dyn Fn(&mut App)>) -> Self {
+    pub fn new(root: MachinePathBuf, search: AnyWindowHandle, left: Rc<dyn Fn(&mut App)>) -> Self {
         Self { root, search, left, popup: None, asked: None }
     }
 
@@ -258,7 +258,7 @@ struct DocumentationPopup {
     bounds: Bounds<Pixels>,
     given: GivenSize,
     place: Place,
-    root: PathBuf,
+    root: MachinePathBuf,
     frame: AnyWindowHandle,
     window: Option<AnyWindowHandle>,
     focus: FocusHandle,
@@ -339,7 +339,7 @@ impl DocumentationPopup {
         documentation: Documentation,
         place: Place,
         source: Option<EditSource>,
-        root: PathBuf,
+        root: MachinePathBuf,
         frame: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {

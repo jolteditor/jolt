@@ -26,7 +26,6 @@ mod progress_panel;
 mod workflow;
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -35,7 +34,7 @@ use gpui::{
 };
 use jolt_editor::Editor;
 use jolt_git::{Commit, FileStatus, Status, StatusRecord};
-use jolt_protocol::{GitChanges, GitChangesByKind, ReadGitChanges, WorkerPath};
+use jolt_protocol::{GitChanges, GitChangesByKind, ReadGitChanges};
 use jolt_settings::{AppFlags, VcsAppOption};
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::button::{Button, OptionButton, OptionList};
@@ -48,6 +47,7 @@ use jolt_ui::popup_menu::ContextMenu;
 use jolt_ui::popup_window;
 use jolt_ui::unported::Unported as _;
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::amend_commit::AmendData;
 use crate::background_processes::BackgroundProcesses;
@@ -57,7 +57,7 @@ use crate::commit_message::{CommitMessage, message_text, set_message};
 use crate::context_menus::{ChangesSelection, Lead};
 use crate::editor_area::{EditorArea, SaveReason};
 use crate::file_statuses::{FileStatuses, PathStatus};
-use crate::git::Repository;
+use crate::git::{Repository, known_here};
 use crate::message_history::{self, FieldBounds};
 use crate::project_view::{OpenFile, file_icon_for};
 use crate::stage_tree::{self, FileEntry, Kind, NodeId, Operation, Place};
@@ -146,7 +146,7 @@ struct Stage {
 }
 
 pub struct CommitView {
-    root: PathBuf,
+    root: MachinePathBuf,
     repository: Option<Repository>,
     /// Whether the staging area is shown (`GitStagingAreaCommitMode`).
     staging: bool,
@@ -188,7 +188,7 @@ pub struct CommitView {
     width: f32,
     height: f32,
     /// The file of the last active editor (`LAST_ACTIVE_FILE_EDITOR`), for locating it.
-    last_active_file: Option<PathBuf>,
+    last_active_file: Option<MachinePathBuf>,
 }
 
 impl EventEmitter<OpenFile> for CommitView {}
@@ -260,7 +260,7 @@ impl EventEmitter<PreviewChange> for CommitView {}
 
 /// Emitted to roll back changes (`RollbackAction`): the files from the repository root that the
 /// Rollback Changes dialog includes.
-pub struct Rollback(pub Vec<PathBuf>);
+pub struct Rollback(pub Vec<MachinePathBuf>);
 
 impl EventEmitter<Rollback> for CommitView {}
 
@@ -284,7 +284,7 @@ impl gpui::Focusable for CommitView {
 
 impl CommitView {
     pub(crate) fn new(
-        root: PathBuf,
+        root: MachinePathBuf,
         editors: gpui::WeakEntity<EditorArea>,
         processes: Entity<BackgroundProcesses>,
         window: &mut Window,
@@ -447,7 +447,7 @@ impl CommitView {
             .map(|editors| (editors.read(cx).unsaved_paths(), editors.read(cx).unsaved_staged_paths()))
             .unwrap_or_default();
         self.editors.update(cx, |editors, cx| editors.refresh_staged_documents(cx)).ok();
-        let on_worker = |paths: Vec<PathBuf>| paths.iter().map(|path| WorkerPath::of_this_computer(path)).collect();
+        let on_worker = |paths: Vec<MachinePathBuf>| paths.iter().map(|path| path.on_machine()).collect();
         let request =
             |folder| ReadGitChanges { folder, by_stage: staging, unsaved: on_worker(unsaved), unsaved_staged: on_worker(unsaved_staged) };
         let answer = crate::workers::ask(&self.root, request, cx);
@@ -491,10 +491,10 @@ impl CommitView {
                 match result {
                     Ok(GitChangesByKind::Status(status)) => {
                         // Files that no longer change leave the commit.
-                        let present: HashSet<&PathBuf> =
+                        let present: HashSet<&std::path::PathBuf> =
                             status.changes.iter().map(|change| &change.path).chain(&status.unversioned).collect();
                         let before = this.included.borrow().len();
-                        this.included.borrow_mut().retain(|path| present.contains(&path.to_path_buf()));
+                        this.included.borrow_mut().retain(|path| present.contains(&crate::git::plain(path)));
                         // One whose rename was committed or undone is another change (`Change.equals`), which isn't included.
                         let other_changes = partial::renamed_otherwise(&this.status, &status);
                         for path in &other_changes {
@@ -547,7 +547,7 @@ impl CommitView {
 
     /// The diff preview shows `request` now, which the tree's selection follows (`selectChange`).
     pub(crate) fn select_shown(&mut self, request: &crate::change_diff::ChangeRequest, cx: &mut Context<Self>) {
-        let root = self.absolute(Path::new(""));
+        let root = self.absolute(MachinePath::new(""));
         let Some(path) = request.path().and_then(|path| path.strip_prefix(&root).ok()) else { return };
         let tree = self.shown_tree().clone();
         let files: Vec<FileEntry> = tree.read(cx).all_files().into_iter().filter(|file| file.path == path).cloned().collect();
@@ -569,7 +569,7 @@ impl CommitView {
     }
 
     /// Tells the view the last active editor's file.
-    pub fn set_last_active_file(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
+    pub fn set_last_active_file(&mut self, file: Option<MachinePathBuf>, cx: &mut Context<Self>) {
         if self.last_active_file != file {
             self.last_active_file = file;
             cx.notify();
@@ -577,14 +577,14 @@ impl CommitView {
     }
 
     /// `ChangesViewManager.selectFile`.
-    pub fn select_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub fn select_file(&mut self, path: &MachinePath, cx: &mut Context<Self>) {
         if let Some(node) = self.node_of(path) {
             self.changes_tree.update(cx, |changes, cx| changes.tree().update(cx, |tree, cx| tree.reveal_path(node, cx)));
         }
     }
 
-    fn node_of(&self, path: &Path) -> Option<NodeId> {
-        let root = self.absolute(Path::new(""));
+    fn node_of(&self, path: &MachinePath) -> Option<NodeId> {
+        let root = self.absolute(MachinePath::new(""));
         let relative = path.strip_prefix(&root).ok()?;
         let node = |kind| NodeId::File(kind, kind, relative.to_path_buf());
         if self.status.changes.iter().any(|change| change.path == relative) {
@@ -594,7 +594,7 @@ impl CommitView {
     }
 
     /// A path from the repository root as an absolute path.
-    fn absolute(&self, path: &Path) -> PathBuf {
+    fn absolute(&self, path: &MachinePath) -> MachinePathBuf {
         match &self.repository {
             Some(repository) => repository.root().join(path),
             None => self.root.join(path),
@@ -622,7 +622,7 @@ impl CommitView {
             None if self.staging => "Nothing to commit, working tree is clean".into(),
             None => "No changes".into(),
         };
-        let place = Place::new(&self.absolute(Path::new("")), &self.root);
+        let place = Place::new(&self.absolute(MachinePath::new("")), &self.root);
         let records = self.stage.records.clone();
         self.stage_tree.update(cx, |changes, cx| {
             changes.set_nodes(place.clone(), move |place, grouping| stage_tree::build(&records, place, grouping), cx);
@@ -632,8 +632,8 @@ impl CommitView {
         let build = move |place: &Place, grouping| {
             // `TreeModelBuilder.setChangeLists`: the default changelist's node shows even with no changes in it.
             let mut nodes = if is_versioned { stage_tree::local_changes(&status.changes, place, grouping) } else { Vec::new() };
-            nodes.extend(stage_tree::other_files(Kind::Unversioned, &status.unversioned, place, grouping));
-            nodes.extend(stage_tree::other_files(Kind::IgnoredFiles, &status.ignored, place, grouping));
+            nodes.extend(stage_tree::other_files(Kind::Unversioned, &known_here(status.unversioned.clone()), place, grouping));
+            nodes.extend(stage_tree::other_files(Kind::IgnoredFiles, &known_here(status.ignored.clone()), place, grouping));
             nodes
         };
         self.changes_tree.update(cx, |changes, cx| {
@@ -643,7 +643,7 @@ impl CommitView {
     }
 
     /// Stages or unstages files (`performStageOperation`), as they are in the editors, which are saved first.
-    fn perform(&mut self, operation: Operation, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn perform(&mut self, operation: Operation, paths: Vec<MachinePathBuf>, cx: &mut Context<Self>) {
         let Some(repository) = self.repository.clone() else { return };
         if paths.is_empty() {
             return;
@@ -661,7 +661,7 @@ impl CommitView {
     }
 
     /// Runs the operation off the main thread, then reads the state again.
-    fn run_on_index(&mut self, repository: Repository, operation: Operation, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn run_on_index(&mut self, repository: Repository, operation: Operation, paths: Vec<MachinePathBuf>, cx: &mut Context<Self>) {
         let task = cx.background_spawn(async move {
             match operation {
                 Operation::Add => repository.add(&paths, false).await,
@@ -685,8 +685,13 @@ impl CommitView {
 
     /// `GitStageTrackedAction`: stages every tracked file with unstaged changes.
     fn stage_tracked(&mut self, cx: &mut Context<Self>) {
-        let paths =
-            self.stage.records.iter().filter(|record| record.unstaged_status().is_some()).map(|record| record.path.clone()).collect();
+        let paths = self
+            .stage
+            .records
+            .iter()
+            .filter(|record| record.unstaged_status().is_some())
+            .map(|record| record.path.clone().into())
+            .collect();
         self.perform(Operation::Add, paths, cx);
     }
 
@@ -711,14 +716,15 @@ impl CommitView {
     /// deleted files, and the unversioned files it adds.
     fn legend_counts(&self) -> (usize, usize, usize, usize) {
         let included = self.included.borrow();
-        let included_changes = self.status.changes.iter().filter(|change| included.contains(&change.path));
+        let included_changes = self.status.changes.iter().filter(|change| included.contains(MachinePath::new(&change.path)));
         let statuses: Vec<FileStatus> = if self.staging {
             self.stage.records.iter().filter_map(StatusRecord::staged_status).collect()
         } else {
             included_changes.map(|change| change.status).collect()
         };
         let count = |status| statuses.iter().filter(|&&s| s == status).count();
-        let unversioned = if self.staging { 0 } else { self.status.unversioned.iter().filter(|path| included.contains(*path)).count() };
+        let unversioned =
+            if self.staging { 0 } else { self.status.unversioned.iter().filter(|path| included.contains(MachinePath::new(*path))).count() };
         (count(FileStatus::Added), count(FileStatus::Modified), count(FileStatus::Deleted), unversioned)
     }
 
@@ -758,30 +764,34 @@ impl CommitView {
     }
 
     /// The files that aren't under version control, or the ignored ones, by path from the repository root.
-    pub(crate) fn other_files(&self, kind: Kind) -> Vec<PathBuf> {
+    pub(crate) fn other_files(&self, kind: Kind) -> Vec<MachinePathBuf> {
         if self.staging {
             let is_shown = |record: &&StatusRecord| if kind.is_ignored() { record.is_ignored() } else { record.is_untracked() };
-            return self.stage.records.iter().filter(is_shown).map(|record| record.path.clone()).collect();
+            return self.stage.records.iter().filter(is_shown).map(|record| record.path.clone().into()).collect();
         }
-        if kind.is_ignored() { self.status.ignored.clone() } else { self.status.unversioned.clone() }
+        if kind.is_ignored() {
+            self.status.ignored.clone().into_iter().map(Into::into).collect()
+        } else {
+            self.status.unversioned.clone().into_iter().map(Into::into).collect()
+        }
     }
 
     /// The staging tree's selection for the actions on it: the files under the selected nodes, each
     /// with the kind it is listed as and its path from the repository root.
-    pub(crate) fn stage_selection(&self, cx: &App) -> Vec<(Kind, Option<FileStatus>, PathBuf)> {
+    pub(crate) fn stage_selection(&self, cx: &App) -> Vec<(Kind, Option<FileStatus>, MachinePathBuf)> {
         let files = self.stage_tree.read(cx).selected_files(cx);
         files.into_iter().map(|file| (file.kind, file.status, file.path.clone())).collect()
     }
 
     /// Runs a staging area operation on files from the repository root, as the staging tree's
     /// hover buttons do.
-    pub(crate) fn stage_operation(&mut self, operation: Operation, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub(crate) fn stage_operation(&mut self, operation: Operation, paths: Vec<MachinePathBuf>, cx: &mut Context<Self>) {
         self.perform(operation, paths, cx);
     }
 
     /// The comparison of a file in the changes tree, from the repository root
     /// (`ChangeDiffRequestProducer`): its change against `HEAD`, or its unversioned content.
-    pub(crate) fn change_request(&self, path: &Path) -> Option<crate::change_diff::ChangeRequest> {
+    pub(crate) fn change_request(&self, path: &MachinePath) -> Option<crate::change_diff::ChangeRequest> {
         let repository = self.repository.as_ref()?;
         if let Some(change) = self.status.changes.iter().find(|change| change.path == path) {
             let mut request = crate::change_diff::ChangeRequest::local(repository.root(), change, self.head.as_deref());
@@ -793,7 +803,7 @@ impl CommitView {
 
     /// The comparison of a file in the staging tree (`createTwoSidesDiffRequestProducer`):
     /// staged against `HEAD`, unstaged against the index, or an untracked file's content.
-    pub(crate) fn stage_request(&self, kind: Kind, path: &Path) -> Option<crate::change_diff::ChangeRequest> {
+    pub(crate) fn stage_request(&self, kind: Kind, path: &MachinePath) -> Option<crate::change_diff::ChangeRequest> {
         let repository = self.repository.as_ref()?;
         let root = repository.root();
         let record = || self.stage.records.iter().find(|record| record.path == path);
@@ -808,9 +818,9 @@ impl CommitView {
 
     /// The changes that patches of the staging tree's files are made of (`GitStageCreatePatchActionProvider`): those of a file that
     /// is selected both as staged and as unstaged in one.
-    pub(crate) fn stage_changes(&self, files: &[(Kind, PathBuf)]) -> Vec<crate::change_diff::ChangeRequest> {
+    pub(crate) fn stage_changes(&self, files: &[(Kind, MachinePathBuf)]) -> Vec<crate::change_diff::ChangeRequest> {
         let (staged, unstaged): (Vec<_>, Vec<_>) = files.iter().partition(|(kind, _)| *kind == Kind::Staged);
-        let request = |(kind, path): &&(Kind, PathBuf)| Some((path.clone(), self.stage_request(*kind, path)?));
+        let request = |(kind, path): &&(Kind, MachinePathBuf)| Some((path.clone(), self.stage_request(*kind, path)?));
         let mut changes: Vec<_> = staged.iter().filter_map(request).collect();
         for (path, change) in unstaged.iter().filter_map(request) {
             match changes.iter_mut().find(|(staged, _)| *staged == path) {
@@ -825,8 +835,9 @@ impl CommitView {
     /// nothing is selected (`RollbackChangesDialog.rollbackChanges`).
     pub(crate) fn rollback(&mut self, cx: &mut Context<Self>) {
         let selected = self.changes_tree.read(cx).selected_files(cx);
-        let files: Vec<PathBuf> = selected.into_iter().filter(|file| file.kind == Kind::Changes).map(|file| file.path.clone()).collect();
-        let files = if files.is_empty() { self.status.changes.iter().map(|change| change.path.clone()).collect() } else { files };
+        let files: Vec<MachinePathBuf> =
+            selected.into_iter().filter(|file| file.kind == Kind::Changes).map(|file| file.path.clone()).collect();
+        let files = if files.is_empty() { self.status.changes.iter().map(|change| change.path.clone().into()).collect() } else { files };
         cx.emit(Rollback(files));
     }
 
@@ -889,7 +900,7 @@ impl CommitView {
 
     /// The changes of the one change list.
     pub(crate) fn all_changes(&self) -> Vec<crate::change_diff::ChangeRequest> {
-        self.status.changes.iter().filter_map(|change| self.change_request(&change.path)).collect()
+        self.status.changes.iter().filter_map(|change| self.change_request(MachinePath::new(&change.path))).collect()
     }
 
     pub(crate) fn repository(&self) -> Option<&Repository> {
@@ -897,7 +908,7 @@ impl CommitView {
     }
 
     /// A path from the repository root as an absolute path.
-    pub(crate) fn absolute_path(&self, path: &Path) -> PathBuf {
+    pub(crate) fn absolute_path(&self, path: &MachinePath) -> MachinePathBuf {
         self.absolute(path)
     }
 
@@ -947,7 +958,7 @@ impl CommitView {
         window.focus(&self.message.focus_handle(cx), cx);
         if !self.staging && self.included.borrow().is_empty() {
             let mut included = self.included.borrow_mut();
-            self.status.changes.iter().for_each(|change| included.set(&change.path, true));
+            self.status.changes.iter().for_each(|change| included.set(MachinePath::new(&change.path), true));
             drop(included);
             self.changes_tree.update(cx, |_, cx| {
                 cx.emit(ChangesTreeEvent::InclusionChanged);
@@ -981,8 +992,8 @@ impl CommitView {
     }
 
     /// The files under the selected node that are on disk (`VIRTUAL_FILE_ARRAY`).
-    pub(crate) fn selected_files(&self, cx: &App) -> Vec<PathBuf> {
-        let mut files: Vec<PathBuf> = if self.staging {
+    pub(crate) fn selected_files(&self, cx: &App) -> Vec<MachinePathBuf> {
+        let mut files: Vec<MachinePathBuf> = if self.staging {
             self.stage_selection(cx).into_iter().map(|(.., path)| self.absolute(&path)).collect()
         } else {
             self.changes_selection(cx).on_disk
@@ -995,7 +1006,7 @@ impl CommitView {
     }
 
     /// The project's folder.
-    pub(crate) fn root(&self) -> &Path {
+    pub(crate) fn root(&self) -> &MachinePath {
         &self.root
     }
 

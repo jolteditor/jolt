@@ -5,13 +5,12 @@
 //! opens; in Jolt a project opens in safe mode at once, and the answer can wait. The check box for the projects beside it is IntelliJ's.
 
 use std::ops::Range;
-use std::path::{Path, PathBuf};
 
 use gpui::{
     App, Bounds, Context, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Pixels, Point, Render, SharedString, Styled as _, Window, div, px, size,
 };
-use jolt_protocol::{GitOrigin, GitWorktreeOf, WorkerPath};
+use jolt_protocol::{GitOrigin, GitWorktreeOf};
 use jolt_settings::trusted_projects;
 use jolt_ui::button::{self, Button};
 use jolt_ui::checkbox::{self, CheckBox};
@@ -22,6 +21,7 @@ use jolt_ui::strings::shorten_text_with_symbol;
 use jolt_ui::text_metrics::{TextSource, java_advances_width, java_text_width};
 use jolt_ui::wrapped_text::{self, Run, WrappedText};
 use jolt_ui::{ActiveTheme as _, popup_window};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::project_widget::path_to_display;
 
@@ -51,9 +51,9 @@ const STAY: &str = "Stay in Safe Mode";
 #[derive(Clone, Debug, PartialEq)]
 enum Others {
     /// All projects in the folder it is in.
-    Projects(PathBuf),
+    Projects(MachinePathBuf),
     /// All worktrees of the repository that it is one of, whose `folder` is here for its name, by the folder that those `share`.
-    Worktrees { folder: PathBuf, shared: PathBuf },
+    Worktrees { folder: MachinePathBuf, shared: MachinePathBuf },
 }
 
 /// The popup's width in Jolt's design, without a border.
@@ -73,7 +73,7 @@ const BUTTON_NAME: usize = 18;
 pub(crate) struct Closed;
 
 pub(crate) struct TrustPopup {
-    root: PathBuf,
+    root: MachinePathBuf,
     /// What there is to know about the project: what it is and the value.
     facts: Vec<(&'static str, SharedString)>,
     texts: &'static Texts,
@@ -99,20 +99,20 @@ struct Layout {
 }
 
 /// `NioFiles.getFileName`: the folder's name, or the path of one without a name.
-fn file_name(path: &Path) -> String {
+fn file_name(path: &MachinePath) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
 }
 
-fn short_name(path: &Path, length: usize) -> String {
+fn short_name(path: &MachinePath, length: usize) -> String {
     shorten_text_with_symbol(&file_name(path), length, 0, "\u{2026}")
 }
 
 impl Others {
-    fn new(root: &Path, worktree_of: Option<&GitWorktreeOf>) -> Option<Self> {
+    fn new(root: &MachinePath, worktree_of: Option<&GitWorktreeOf>) -> Option<Self> {
         match worktree_of {
             Some(GitWorktreeOf { shared, main }) => {
-                let folder = main.as_ref().and_then(WorkerPath::to_path_buf);
-                let shared = shared.as_ref()?.to_path_buf()?;
+                let folder = main.as_ref().map(crate::workers::path);
+                let shared = crate::workers::path(shared.as_ref()?);
                 // Those of a bare repository are often in the same folder as a hidden one with it.
                 let is_hidden = shared.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.'));
                 let bare = if is_hidden { shared.parent().unwrap_or(&shared) } else { &shared };
@@ -122,7 +122,7 @@ impl Others {
         }
     }
 
-    fn folder(&self) -> &Path {
+    fn folder(&self) -> &MachinePath {
         let (Self::Projects(folder) | Self::Worktrees { folder, .. }) = self;
         folder
     }
@@ -194,7 +194,7 @@ impl Focusable for TrustPopup {
 }
 
 impl TrustPopup {
-    pub fn new(root: PathBuf, origin: GitOrigin, by_itself: bool, cx: &mut Context<Self>) -> Self {
+    pub fn new(root: MachinePathBuf, origin: GitOrigin, by_itself: bool, cx: &mut Context<Self>) -> Self {
         let is_worktree = origin.worktree_of.is_some();
         let branch = origin.branch.filter(|_| is_worktree);
         let remote = origin.remote.and_then(|remote| shown_remote(&remote));
@@ -380,17 +380,20 @@ mod tests {
     #[test]
     fn a_worktree_offers_the_others_of_its_repository() {
         let folder = std::env::temp_dir().join("work");
-        let here = |path: &Path| WorkerPath::of_this_computer(path);
+        let here = |path: &MachinePath| path.on_machine();
         for (shared, main, name) in [("app/.git", Some("app"), "app"), ("store/.bare", None, "store"), ("lib.git", None, "lib.git")] {
             let shared = folder.join(shared);
-            let worktree_of = GitWorktreeOf { shared: Some(here(&shared)), main: main.map(|main| here(&folder.join(main))) };
-            let others = Others::new(&folder.join("side"), Some(&worktree_of)).expect("its repository");
+            let worktree_of = GitWorktreeOf {
+                shared: Some(here(MachinePath::new(&shared))),
+                main: main.map(|main| here(MachinePath::new(&folder.join(main)))),
+            };
+            let others = Others::new(MachinePath::new(&folder.join("side")), Some(&worktree_of)).expect("its repository");
             assert_eq!(others.check_box_text().0, format!("Trust all worktrees of '{name}', including new ones"));
             assert!(matches!(others, Others::Worktrees { shared: known, .. } if known == shared));
         }
         // It only claims to be one.
-        assert_eq!(Others::new(&folder.join("side"), Some(&GitWorktreeOf { shared: None, main: None })), None);
-        assert_eq!(Others::new(&folder.join("app"), None), Some(Others::Projects(folder)));
+        assert_eq!(Others::new(MachinePath::new(&folder.join("side")), Some(&GitWorktreeOf { shared: None, main: None })), None);
+        assert_eq!(Others::new(MachinePath::new(&folder.join("app")), None), Some(Others::Projects(folder.into())));
     }
 
     #[test]

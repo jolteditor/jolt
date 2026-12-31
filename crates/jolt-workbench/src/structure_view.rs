@@ -9,7 +9,6 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -24,6 +23,7 @@ use jolt_ui::PerformAction;
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts, MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::speed_search::SpeedSearchHost as _;
 use jolt_ui::tree::{Tree, TreeEvent, TreeLayout, TreeNode};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::editor_area::EditorArea;
 use crate::language_servers::LanguageServers;
@@ -42,12 +42,12 @@ const FROM_SOURCE_DELAY: Duration = Duration::from_millis(1000);
 pub(crate) enum StructureViewEvent {
     /// Go to a place in a file, with the focus or without.
     Open {
-        path: PathBuf,
+        path: MachinePathBuf,
         offset: usize,
         focus: bool,
     },
     ContextMenu {
-        path: PathBuf,
+        path: MachinePathBuf,
         position: Point<Pixels>,
     },
 }
@@ -93,29 +93,29 @@ struct State {
 
 /// The file the tool window is about.
 struct Target {
-    path: PathBuf,
+    path: MachinePathBuf,
     editor: Option<Entity<Editor>>,
     caret: usize,
     _changes: Option<Subscription>,
 }
 
 pub(crate) struct StructureView {
-    root: PathBuf,
+    root: MachinePathBuf,
     area: WeakEntity<EditorArea>,
     servers: Entity<LanguageServers>,
     visible: bool,
     target: Option<Target>,
     /// The file that is listed, if its structure is known.
-    path: Option<PathBuf>,
+    path: Option<MachinePathBuf>,
     listed: Rc<RefCell<Listed>>,
-    states: HashMap<PathBuf, State>,
+    states: HashMap<MachinePathBuf, State>,
     tree: Entity<Tree<Key>>,
     update: Option<Task<()>>,
     from_source: Option<Task<()>>,
     /// The caret is moving because of a click here (`myAutoscrollFeedback`).
     feedback: bool,
     /// The file whose symbol at the caret is to be selected (`pendingSelectionFunc`).
-    shows_current: Option<PathBuf>,
+    shows_current: Option<MachinePathBuf>,
     focus_handle: FocusHandle,
 }
 
@@ -127,7 +127,7 @@ fn message(bundle: &str, key: &str, cx: &App) -> SharedString {
 
 impl StructureView {
     pub fn new(
-        root: PathBuf,
+        root: MachinePathBuf,
         area: &Entity<EditorArea>,
         servers: Entity<LanguageServers>,
         window: &mut Window,
@@ -191,7 +191,7 @@ impl StructureView {
     }
 
     /// Shows the structure of the file at `path`; nothing while the tool window is hidden (`checkUpdate`, `setFile`).
-    pub fn set_target(&mut self, visible: bool, path: Option<&Path>, cx: &mut Context<Self>) {
+    pub fn set_target(&mut self, visible: bool, path: Option<&MachinePath>, cx: &mut Context<Self>) {
         let path = path.filter(|_| visible);
         let editor = path.and_then(|path| self.area.upgrade()?.read(cx).cached_editor(path));
         let shown = self.target.as_ref().map(|target| (target.path.as_path(), target.editor.as_ref()));
@@ -216,7 +216,7 @@ impl StructureView {
     }
 
     /// The text of the file at `path` has changed.
-    pub fn document_changed(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub fn document_changed(&mut self, path: &MachinePath, cx: &mut Context<Self>) {
         if self.target.as_ref().is_some_and(|target| target.path == path) {
             self.queue_update(UPDATE_DELAY, cx);
         }
@@ -256,7 +256,7 @@ impl StructureView {
     }
 
     /// Lists what a file declares, keeping what is expanded and selected (`rebuildImpl`, `restoreState`).
-    fn list(&mut self, path: Option<PathBuf>, symbols: Vec<FileSymbol>, cx: &mut Context<Self>) {
+    fn list(&mut self, path: Option<MachinePathBuf>, symbols: Vec<FileSymbol>, cx: &mut Context<Self>) {
         let same = self.path == path;
         if !same && let Some(before) = self.path.take() {
             let tree = self.tree.read(cx);
@@ -337,7 +337,7 @@ impl StructureView {
     }
 
     /// `selectCurrentElement`: selects what the caret is in, once the structure of the file at `path` is known.
-    pub fn show_current(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub fn show_current(&mut self, path: &MachinePath, cx: &mut Context<Self>) {
         self.shows_current = Some(path.to_path_buf());
         if self.path.as_deref() == Some(path) {
             self.select_awaited(cx);
@@ -354,7 +354,7 @@ impl StructureView {
     }
 
     /// The file whose structure shows.
-    pub fn path(&self) -> Option<&Path> {
+    pub fn path(&self) -> Option<&MachinePath> {
         self.path.as_deref()
     }
 
@@ -397,7 +397,7 @@ impl StructureView {
     }
 
     /// The file the selected symbol is in, and where that is declared.
-    pub fn selected_place(&self, cx: &App) -> Option<(PathBuf, usize)> {
+    pub fn selected_place(&self, cx: &App) -> Option<(MachinePathBuf, usize)> {
         let key = self.tree.read(cx).selected()?;
         Some((self.path.clone()?, self.listed.borrow().symbol(key)?.start))
     }

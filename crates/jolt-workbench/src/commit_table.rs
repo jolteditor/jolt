@@ -23,7 +23,6 @@ mod speed_search;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -43,6 +42,7 @@ use jolt_ui::speed_search::{Comparator, SpeedSearch, SpeedSearchHost as _, Speed
 use jolt_ui::spinning_icon::PicturesIcon;
 use jolt_ui::status_text::StatusLine;
 use jolt_ui::uniform_list::{UniformListScrollHandle, uniform_list};
+use jolt_util::machine_path::MachinePathBuf;
 use jolt_vcs_log::graph::{self, EdgeKind, GraphElement};
 use jolt_vcs_log::{KeptRows, LogRow, ShortCommit};
 
@@ -170,7 +170,7 @@ impl Tip {
 
 pub(crate) struct CommitTable {
     /// The folder of the project or repository whose commits they are, whose worker it asks.
-    project_root: PathBuf,
+    project_root: MachinePathBuf,
     rows: CommitRows,
     /// The rows that were asked for last, until they come.
     loading_rows: Option<gpui::Task<()>>,
@@ -257,7 +257,7 @@ impl Focusable for CommitTable {
 
 impl CommitTable {
     pub(crate) fn new(
-        project_root: PathBuf,
+        project_root: MachinePathBuf,
         columns: Vec<LogColumn>,
         empty_text: impl Fn(&App) -> Vec<StatusLine> + 'static,
         cx: &mut Context<Self>,

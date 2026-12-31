@@ -336,7 +336,7 @@ mod tests {
     #[test]
     fn duplicate_goes_to_the_name_of_a_declaration() {
         let mut doc = Document::from_text("class A {\n  int abc = 1;\n  { g(); }\n}");
-        doc.set_language(std::path::Path::new("A.java"));
+        doc.set_language(jolt_util::machine_path::MachinePath::new("A.java"));
         let from = |line, column| at_declared_name(&doc, pos(line, column), (line, line));
         assert_eq!([0, 5, 14].map(|column| from(1, column)), [pos(1, 6); 3]);
         // In the name, and at its end.
@@ -379,7 +379,7 @@ mod tests {
     fn escapes_keep_their_case() {
         let mut doc = Document::from_text("let a = \"b\\nc\";");
         assert_eq!(in_case(&doc, &(8..14), false), "\"B\\NC\"");
-        doc.set_language(std::path::Path::new("a.rs"));
+        doc.set_language(jolt_util::machine_path::MachinePath::new("a.rs"));
         doc.parse(None);
         assert_eq!(in_case(&doc, &(8..14), false), "\"B\\nC\"");
     }

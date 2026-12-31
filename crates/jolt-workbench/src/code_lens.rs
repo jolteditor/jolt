@@ -6,12 +6,12 @@
 //! What language servers tell about the code of a file, in rows above its lines.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Entity, Task, WeakEntity, Window};
 use jolt_editor::{CodeLens, CodeLensProvider, Editor};
 use jolt_lsp::{Client, LensAction};
+use jolt_util::machine_path::MachinePathBuf;
 
 use crate::editor_area::EditorArea;
 use crate::language_servers::{LanguageServers, answers_of};
@@ -19,7 +19,7 @@ use crate::language_servers::{LanguageServers, answers_of};
 pub(crate) struct Lenses {
     pub servers: WeakEntity<LanguageServers>,
     pub editors: WeakEntity<EditorArea>,
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     /// The last ones found, whose places here are their ids, with the servers that know them.
     pub found: Rc<RefCell<Vec<(Client, jolt_lsp::CodeLens)>>>,
 }

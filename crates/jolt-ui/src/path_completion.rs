@@ -11,12 +11,11 @@
 //! field takes any, that go on with what is before the caret, and from then on typing does. Enter takes the whole path of the
 //! one chosen, Tab puts its name in the place of the one at the caret.
 
-use std::path::{Component, Path, PathBuf};
-
 use gpui::{
     App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement, Pixels, Point, Render, SharedString, Styled,
     Subscription, Window, div, point, px, size,
 };
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::browse_field::Browse;
 use crate::files::{self, Child, Surroundings};
@@ -44,7 +43,7 @@ const IGNORES_CASE: bool = cfg!(any(target_os = "macos", target_os = "windows"))
 #[derive(Clone, Copy)]
 pub struct FileTypes {
     /// The icon of a file, not of a folder. It may read the file.
-    pub icon: fn(&Path) -> &'static str,
+    pub icon: fn(&MachinePath) -> &'static str,
     /// Whether files and folders of this name show nowhere (`isFileIgnored`).
     pub is_ignored: fn(&str) -> bool,
 }
@@ -72,57 +71,44 @@ pub fn expand_user_home(path: &str) -> String {
 /// The folders and files that go on with a path (`CompletionResult`).
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Suggestions {
-    variants: Vec<PathBuf>,
+    variants: Vec<MachinePathBuf>,
     /// Which of the variants are folders.
     are_folders: Vec<bool>,
     /// The variants' icons.
     icons: Vec<&'static str>,
     preselected: Option<usize>,
     /// The variants are in the folder typed, which has no separator after it (`kidsAfterSeparator`).
-    after_separator: Vec<PathBuf>,
+    after_separator: Vec<MachinePathBuf>,
 }
 
 impl Suggestions {
     /// `getLookupString`.
-    fn text(&self, path: &Path) -> String {
+    fn text(&self, path: &MachinePath) -> String {
         let prefix = if self.after_separator.iter().any(|kid| kid == path) { std::path::MAIN_SEPARATOR_STR } else { "" };
         format!("{prefix}{}", name(path))
     }
 }
 
-fn name(path: &Path) -> String {
+fn name(path: &MachinePath) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
 }
 
 /// `LocalFsFinder.normalize`: an absolute path, one that isn't from the user's home.
-fn normalize(path: &str) -> PathBuf {
-    let home = std::env::home_dir().unwrap_or_default();
+fn normalize(path: &str) -> MachinePathBuf {
+    let home = MachinePathBuf::from(std::env::home_dir().unwrap_or_default());
     match path.strip_prefix('~') {
         Some("") => home,
         Some(rest) if rest.starts_with(SEPARATOR) => home.join(rest.trim_start_matches(SEPARATOR)),
         // Without the separators at its end and doubled ones.
-        _ => home.join(path).components().collect(),
+        _ => home.join(path).tidy(),
     }
-}
-
-/// `LocalFsFinder.find`: `..` and `.` go.
-fn find(path: &Path) -> PathBuf {
-    let mut found = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::ParentDir => _ = found.pop(),
-            Component::CurDir => {}
-            part => found.push(part),
-        }
-    }
-    found
 }
 
 /// `getClosestParent`.
-fn closest_parent(typed: &str, around: &Surroundings) -> Option<PathBuf> {
-    let is_there = around.closest == find(&normalize(typed));
+fn closest_parent(typed: &str, around: &Surroundings) -> Option<MachinePathBuf> {
+    let is_there = around.closest == normalize(typed).normalized();
     if !typed.is_empty() && is_there && !typed.ends_with(SEPARATOR) {
-        return around.closest.parent().map(Path::to_owned);
+        return around.closest.parent().map(MachinePath::to_owned);
     }
     Some(around.closest.clone())
 }
@@ -130,11 +116,11 @@ fn closest_parent(typed: &str, around: &Surroundings) -> Option<PathBuf> {
 /// `getMatchingChildren`, and whether each is a folder.
 fn matching_children(
     prefix: &str,
-    parent: &Path,
-    current: &Path,
+    parent: &MachinePath,
+    current: &MachinePath,
     around: &Surroundings,
     accepts: &dyn Fn(&Child) -> bool,
-) -> Vec<(PathBuf, bool)> {
+) -> Vec<(MachinePathBuf, bool)> {
     let matcher = build_matcher(&format!("*{prefix}"), MatchingMode::IgnoreCase);
     let children = around.children(parent).iter().filter(|child| accepts(child)).map(|child| (parent.join(&child.name), child.is_folder));
     let mut children: Vec<_> = children.filter(|(child, _)| child != current && matcher.matches(&name(child))).collect();
@@ -143,7 +129,7 @@ fn matching_children(
 }
 
 /// `processCompletion`, without path variables.
-fn suggest(typed: &str, previous: Option<&Path>, around: &Surroundings, accepts: &dyn Fn(&Child) -> bool) -> Suggestions {
+fn suggest(typed: &str, previous: Option<&MachinePath>, around: &Surroundings, accepts: &dyn Fn(&Child) -> bool) -> Suggestions {
     let text = normalize(typed).display().to_string();
     let Some(current) = closest_parent(typed, around) else { return Suggestions::default() };
     let parent_text = current.display().to_string();
@@ -169,7 +155,7 @@ fn suggest(typed: &str, previous: Option<&Path>, around: &Surroundings, accepts:
             variants.splice(0..0, siblings.iter().cloned());
         }
     }
-    let paths = |found: Vec<(PathBuf, bool)>| found.into_iter().map(|(path, _)| path).collect::<Vec<_>>();
+    let paths = |found: Vec<(MachinePathBuf, bool)>| found.into_iter().map(|(path, _)| path).collect::<Vec<_>>();
     let after_separator = paths(after_separator);
     let (variants, are_folders): (Vec<_>, Vec<_>) = variants.into_iter().unzip();
     let previous = previous.and_then(|previous| variants.iter().position(|variant| variant == previous));
@@ -185,7 +171,7 @@ fn suggest(typed: &str, previous: Option<&Path>, around: &Surroundings, accepts:
 
 /// `processChosenFromCompletion`: the text and its caret once `chosen` is taken for what is at `caret`, all of the text or, when
 /// `name_only`, the name there.
-fn take(text: &str, caret: usize, chosen: &Path, is_folder: bool, name_only: bool) -> (String, usize) {
+fn take(text: &str, caret: usize, chosen: &MachinePath, is_folder: bool, name_only: bool) -> (String, usize) {
     let mut path = chosen.display().to_string();
     if is_folder && !path.ends_with(SEPARATOR) {
         path.push(SEPARATOR);
@@ -382,7 +368,7 @@ impl PathCompletion {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(DELAY).await;
             let Ok(Some(base)) = this.read_with(cx, |this, cx| (this.request == request).then(|| this.base(cx))) else { return };
-            let path = find(&normalize(&base));
+            let path = normalize(&base).normalized();
             let around = files.around(path.clone()).await;
             // A complete path already (IDEA-78996).
             if around.closest == path && !around.is_folder {
@@ -394,7 +380,8 @@ impl PathCompletion {
             });
             let (mut suggestions, base) = found.await;
             // `LookupFile.getIcon`.
-            let icon = |(path, is_folder): (&PathBuf, &bool)| if *is_folder { crate::icons::nodes::FOLDER } else { (types.icon)(path) };
+            let icon =
+                |(path, is_folder): (&MachinePathBuf, &bool)| if *is_folder { crate::icons::nodes::FOLDER } else { (types.icon)(path) };
             suggestions.icons = suggestions.variants.iter().zip(&suggestions.are_folders).map(icon).collect();
             this.update_in(cx, |this, window, cx| {
                 if this.request == request && this.field.read(cx).is_focused(window) {
@@ -537,7 +524,7 @@ mod tests {
     }
 
     fn listed(typed: &str) -> (Vec<String>, Option<usize>) {
-        let around = Surroundings::of(&find(&normalize(typed)));
+        let around = Surroundings::of(normalize(typed).normalized().as_local().unwrap());
         let found = suggest(typed, None, &around, &|child| child.is_folder);
         (found.variants.iter().map(|path| found.text(path)).collect(), found.preselected)
     }
@@ -571,7 +558,9 @@ mod tests {
             let names = ["build", ".cache", "skipped", "build.sh", ".profile", "missing"];
             let around = Surroundings::of(root.path());
             let is_shown = |child: &Child| is_visible(child, what, hidden, types);
-            let shown = |name: &&str| around.children(root.path()).iter().any(|child| child.name == Path::new(name) && is_shown(child));
+            let shown = |name: &&str| {
+                around.children(MachinePath::new(root.path())).iter().any(|child| child.name == MachinePath::new(name) && is_shown(child))
+            };
             names.into_iter().filter(shown).collect::<Vec<_>>()
         };
         assert_eq!(shown(Browse::Folder, true), ["build", ".cache"]);
@@ -597,12 +586,15 @@ mod tests {
         let start = base.chars().count() + 1;
         let second = root.join("second");
         let text = native(format!("{base}/sec/main"));
-        assert_eq!(take(&text, start + 2, &second, true, true), (native(format!("{base}/second/main")), start + 7));
+        assert_eq!(take(&text, start + 2, MachinePath::new(&second), true, true), (native(format!("{base}/second/main")), start + 7));
         // Right before a separator, the name after it is the one looked at.
-        assert_eq!(take(&text, start + 3, &second, true, true), (native(format!("{base}/sec/second/main")), start + 11));
-        assert_eq!(take(&text, start + 2, &second, true, false), (native(format!("{base}/second/")), start + 7));
+        assert_eq!(take(&text, start + 3, MachinePath::new(&second), true, true), (native(format!("{base}/sec/second/main")), start + 11));
+        assert_eq!(take(&text, start + 2, MachinePath::new(&second), true, false), (native(format!("{base}/second/")), start + 7));
         // A name that doesn't go on with what is before the caret joins it.
-        assert_eq!(take(&native(format!("{base}/x")), start + 1, &second, true, true), (native(format!("{base}/xsecond/")), start + 8));
-        assert_eq!(take("x", 1, &second, false, true).0, second.display().to_string());
+        assert_eq!(
+            take(&native(format!("{base}/x")), start + 1, MachinePath::new(&second), true, true),
+            (native(format!("{base}/xsecond/")), start + 8)
+        );
+        assert_eq!(take("x", 1, MachinePath::new(&second), false, true).0, second.display().to_string());
     }
 }

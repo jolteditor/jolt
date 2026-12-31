@@ -5,8 +5,9 @@
 
 //! How a file's text is to be written, as far as something else than its language and the text itself says so.
 
-use std::path::Path;
 use std::sync::{Arc, OnceLock};
+
+use jolt_util::machine_path::MachinePath;
 
 use crate::charset::Charset;
 use crate::document::Endings;
@@ -53,7 +54,7 @@ impl Default for CodeStyle {
     }
 }
 
-type Source = fn(&Path) -> Arc<CodeStyle>;
+type Source = fn(&MachinePath) -> Arc<CodeStyle>;
 
 static SOURCE: OnceLock<Source> = OnceLock::new();
 
@@ -63,6 +64,6 @@ pub fn set_source(source: Source) {
 }
 
 /// What is asked for the file at `path`, if it is the path of a file at all.
-pub fn of(path: &Path) -> Arc<CodeStyle> {
+pub fn of(path: &MachinePath) -> Arc<CodeStyle> {
     SOURCE.get().filter(|_| path.is_absolute()).map(|source| source(path)).unwrap_or_default()
 }

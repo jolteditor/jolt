@@ -59,7 +59,7 @@ impl SkipOverwrite {
 
     /// `askUser`; `answered` gets the answer. Several files have ones for all of them.
     pub fn ask(
-        directory: &Path,
+        directory: &MachinePath,
         name: &str,
         title: &str,
         several: bool,
@@ -103,26 +103,26 @@ fn refuse_copy(error: &str, window: &mut Window, cx: &mut App) {
 }
 
 /// `PsiTreeUtil.filterAncestors`: without what is inside another one.
-fn without_nested(paths: &[PathBuf]) -> Vec<PathBuf> {
-    let is_nested = |path: &&PathBuf| paths.iter().any(|other| other != *path && path.starts_with(other));
+fn without_nested(paths: &[MachinePathBuf]) -> Vec<MachinePathBuf> {
+    let is_nested = |path: &&MachinePathBuf| paths.iter().any(|other| other != *path && path.starts_with(other));
     paths.iter().filter(|path| !is_nested(path)).cloned().collect()
 }
 
 /// Whether the files and folders can be copied together (`CopyFilesOrDirectoriesHandler.canCopy`): no two of a name, none in
 /// another.
-pub(crate) fn can_copy(paths: &[PathBuf]) -> bool {
+pub(crate) fn can_copy(paths: &[MachinePathBuf]) -> bool {
     let mut names = HashSet::new();
     !paths.is_empty() && paths.iter().all(|path| names.insert(path.file_name())) && without_nested(paths).len() == paths.len()
 }
 
 /// The folder that a drop on a row goes to: itself, or the one the file is in.
-fn drop_folder(target: &Path, cx: &App) -> Option<PathBuf> {
+fn drop_folder(target: &MachinePath, cx: &App) -> Option<MachinePathBuf> {
     let folder = if files::is_folder(target, cx) { Some(target) } else { target.parent() };
-    folder.filter(|folder| !folder.as_os_str().is_empty()).map(Path::to_owned)
+    folder.filter(|folder| !folder.as_os_str().is_empty()).map(MachinePath::to_owned)
 }
 
 /// Whether they can be moved together (`MoveFilesOrDirectoriesHandler.canMove`): no two files of a name.
-pub(crate) fn can_move(paths: &[PathBuf], is_folder: impl Fn(&Path) -> bool) -> bool {
+pub(crate) fn can_move(paths: &[MachinePathBuf], is_folder: impl Fn(&MachinePath) -> bool) -> bool {
     let mut names = HashSet::new();
     !paths.is_empty() && paths.iter().all(|path| is_folder(path) || names.insert(path.file_name()))
 }
@@ -141,21 +141,21 @@ pub(crate) fn action_text(id: &str, files: usize, folders: usize) -> String {
 }
 
 /// `CopyFilesOrDirectoriesHandler.getCommonParentDirectory`: the outermost of the folders they are in.
-fn common_parent(paths: &[PathBuf]) -> Option<PathBuf> {
+fn common_parent(paths: &[MachinePathBuf]) -> Option<MachinePathBuf> {
     let parents = paths.iter().filter_map(|path| path.parent());
-    parents.reduce(|common, parent| if common.starts_with(parent) { parent } else { common }).map(Path::to_owned)
+    parents.reduce(|common, parent| if common.starts_with(parent) { parent } else { common }).map(MachinePath::to_owned)
 }
 
 /// `MoveFilesOrDirectoriesUtil.getInitialTargetDirectory` without a target: the folder all of them are in, else the first
 /// one, or the folder of that file.
-fn initial_target(paths: &[PathBuf], is_folder: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+fn initial_target(paths: &[MachinePathBuf], is_folder: impl Fn(&MachinePath) -> bool) -> Option<MachinePathBuf> {
     let first = paths.first()?;
-    let parent = first.parent().map(Path::to_owned);
+    let parent = first.parent().map(MachinePath::to_owned);
     if is_folder(first) && paths.iter().any(|path| path.parent() != parent.as_deref()) { Some(first.clone()) } else { parent }
 }
 
 /// `MoveFilesOrDirectoriesUtil.checkIfMoveIntoSelf`.
-fn check_not_into_itself(paths: &[PathBuf], target: &Path, kinds: &Kinds) -> Result<(), String> {
+fn check_not_into_itself(paths: &[MachinePathBuf], target: &MachinePath, kinds: &Kinds) -> Result<(), String> {
     match paths.iter().find(|path| kinds.is_folder(path) && target.starts_with(path)) {
         Some(path) if path == target => Err("Cannot place directory into itself.".into()),
         Some(_) => Err("Cannot place directory into its subdirectory.".into()),
@@ -164,33 +164,33 @@ fn check_not_into_itself(paths: &[PathBuf], target: &Path, kinds: &Kinds) -> Res
 }
 
 /// The path that a text names, without what makes no difference.
-fn path_named(text: &str) -> PathBuf {
-    Path::new(text).components().collect()
+fn path_named(text: &str) -> MachinePathBuf {
+    MachinePath::new(text).tidy()
 }
 
 /// Whether a path is a folder or one can be made there (`DirectoryUtil.mkdirs`): something above it is a folder. `kinds` has all
 /// those.
-fn can_be_folder(path: &Path, kinds: &Kinds) -> bool {
+fn can_be_folder(path: &MachinePath, kinds: &Kinds) -> bool {
     path.is_absolute() && path.ancestors().find(|folder| kinds.exists(folder)).is_some_and(|folder| kinds.is_folder(folder))
 }
 
 /// Files copied or cut in the Project view (`PsiCopyPasteManager.MyData`), as long as the clipboard has them.
 pub(super) struct FileClipboard {
-    pub paths: Vec<PathBuf>,
+    pub paths: Vec<MachinePathBuf>,
     pub cut: bool,
 }
 
 /// A file or folder to rename or move, over a file in the way if so.
 pub(super) struct Relocation {
-    pub old: PathBuf,
-    pub new: PathBuf,
+    pub old: MachinePathBuf,
+    pub new: MachinePathBuf,
     pub overwrite: bool,
 }
 
 /// A move that the dialog asks for.
 struct Move {
-    paths: Vec<PathBuf>,
-    target: PathBuf,
+    paths: Vec<MachinePathBuf>,
+    target: MachinePathBuf,
     references: bool,
     open: Rc<Cell<bool>>,
     cut: bool,
@@ -200,7 +200,13 @@ struct Move {
 
 impl Workbench {
     /// Copies files and folders (`CopyHandler.doCopy`): asks where to, and for the new name of a single one.
-    pub(super) fn copy_files(&mut self, paths: Vec<PathBuf>, target: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn copy_files(
+        &mut self,
+        paths: Vec<MachinePathBuf>,
+        target: Option<MachinePathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !can_copy(&paths) {
             return;
         }
@@ -250,7 +256,7 @@ impl Workbench {
     #[allow(clippy::too_many_arguments)]
     fn start_copy(
         &mut self,
-        paths: Vec<PathBuf>,
+        paths: Vec<MachinePathBuf>,
         name: Option<String>,
         directory: &str,
         open: bool,
@@ -259,7 +265,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let target = path_named(directory);
-        let asked = target.ancestors().map(Path::to_owned).chain(paths.iter().cloned()).collect();
+        let asked = target.ancestors().map(MachinePath::to_owned).chain(paths.iter().cloned()).collect();
         let kinds = Kinds::read(&self.root, asked, cx);
         let waiting = workers::then_in(kinds, self, window, cx, move |this, kinds, window, cx| {
             let checked = match can_be_folder(&target, &kinds) {
@@ -285,9 +291,9 @@ impl Workbench {
     /// `ModPlanCopyFlow`: finds what there is to copy, asks which files in the way to overwrite, then copies.
     fn copy_into(
         &mut self,
-        paths: Vec<PathBuf>,
+        paths: Vec<MachinePathBuf>,
         name: Option<String>,
-        target: PathBuf,
+        target: MachinePathBuf,
         open: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -312,9 +318,9 @@ impl Workbench {
 
     fn copy_saved_into(
         &mut self,
-        paths: Vec<PathBuf>,
+        paths: Vec<MachinePathBuf>,
         name: Option<String>,
-        target: PathBuf,
+        target: MachinePathBuf,
         open: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -373,8 +379,8 @@ impl Workbench {
     /// Moves files and folders (`MoveHandler.doMove`): asks where to. `cut` ones leave the clipboard with it.
     pub(super) fn move_files(
         &mut self,
-        paths: Vec<PathBuf>,
-        target: Option<PathBuf>,
+        paths: Vec<MachinePathBuf>,
+        target: Option<MachinePathBuf>,
         cut: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -434,8 +440,8 @@ impl Workbench {
     /// moves the rest.
     fn move_into(&mut self, request: Move, dialog: gpui::AnyWindowHandle, window: &mut Window, cx: &mut Context<Self>) {
         let Move { paths, target, references, open, cut, error } = request;
-        let place = |path: &PathBuf| target.join(path.file_name().unwrap_or_default());
-        let asked = target.ancestors().map(Path::to_owned).chain(paths.iter().cloned()).chain(paths.iter().map(place)).collect();
+        let place = |path: &MachinePathBuf| target.join(path.file_name().unwrap_or_default());
+        let asked = target.ancestors().map(MachinePath::to_owned).chain(paths.iter().cloned()).chain(paths.iter().map(place)).collect();
         let kinds = Kinds::read(&self.root, asked, cx);
         cx.spawn_in(window, async move |this, cx| {
             let kinds = kinds.await;
@@ -499,7 +505,8 @@ impl Workbench {
             if moves.is_empty() {
                 return;
             }
-            let files: Vec<PathBuf> = moves.iter().filter(|moved| kinds.is_file(&moved.old)).map(|moved| moved.new.clone()).collect();
+            let files: Vec<MachinePathBuf> =
+                moves.iter().filter(|moved| kinds.is_file(&moved.old)).map(|moved| moved.new.clone()).collect();
             this.update_in(cx, |this, window, cx| {
                 this.once_all_saved(window, cx, move |this, window, cx| {
                     this.relocate_all(moves, references, MOVE.into(), window, cx, move |this, _, window, cx| {
@@ -521,7 +528,7 @@ impl Workbench {
     }
 
     /// The files that are cut, while the clipboard still has them (`PsiCopyPasteManager.isCutElement`).
-    fn cut_files(&self, cx: &App) -> Option<&[PathBuf]> {
+    fn cut_files(&self, cx: &App) -> Option<&[MachinePathBuf]> {
         let cut = self.file_clipboard.as_ref().filter(|files| files.cut)?;
         (jolt_ui::clipboard::files(cx) == cut.paths).then_some(&cut.paths)
     }
@@ -564,7 +571,7 @@ impl Workbench {
     }
 
     /// Runs an action on files and folders; false for another.
-    pub(super) fn file_operation(&mut self, id: &str, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn file_operation(&mut self, id: &str, paths: &[MachinePathBuf], window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(path) = paths.first() else { return false };
         match id {
             "$Copy" | "$Cut" => {
@@ -605,7 +612,14 @@ impl Workbench {
     }
 
     /// Files and folders of the Project view dropped on a row there (`ProjectViewDropTarget.doValidDrop`).
-    pub(super) fn drop_rows(&mut self, sources: &[PathBuf], target: &Path, copy: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn drop_rows(
+        &mut self,
+        sources: &[MachinePathBuf],
+        target: &MachinePath,
+        copy: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let sources: Vec<_> = sources.iter().filter(|path| !path.as_os_str().is_empty()).cloned().collect();
         let Some(folder) = drop_folder(target, cx) else { return };
         if copy {
@@ -617,7 +631,14 @@ impl Workbench {
     }
 
     /// Files from another program dropped there (`doDropFiles`).
-    pub(super) fn drop_files(&mut self, paths: &[PathBuf], target: &Path, copy: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn drop_files(
+        &mut self,
+        paths: &[MachinePathBuf],
+        target: &MachinePath,
+        copy: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let paths = files::existing(paths.to_vec(), cx);
         let Some(folder) = drop_folder(target, cx) else { return };
         if copy {
@@ -629,24 +650,24 @@ impl Workbench {
     }
 
     /// `CompareFilesAction` with one file or folder: the system's chooser has the other one.
-    fn compare_with(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn compare_with(&mut self, path: MachinePathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let is_folder = files::is_folder(&path, cx);
         let options = gpui::PathPromptOptions { files: !is_folder, directories: is_folder, multiple: false, prompt: None, directory: None };
         let chosen = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(chosen))) = chosen.await else { return };
             let Some(other) = chosen.into_iter().next() else { return };
-            this.update_in(cx, |this, window, cx| this.compare_paths(path, other, window, cx)).ok();
+            this.update_in(cx, |this, window, cx| this.compare_paths(path, other.into(), window, cx)).ok();
         })
         .detach();
     }
 
-    fn compare_files(&mut self, left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn compare_files(&mut self, left: MachinePathBuf, right: MachinePathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.editors.update(cx, |editors, cx| editors.compare(left, right, window, cx));
     }
 
     /// Two files, or two folders.
-    fn compare_paths(&mut self, left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn compare_paths(&mut self, left: MachinePathBuf, right: MachinePathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let kinds = Kinds::read(&self.root, vec![left.clone()], cx);
         let request = CompareFolders { left: workers::folder(&left), right: workers::folder(&right) };
         let worker = workers::of_project(&self.root, cx);
@@ -709,34 +730,34 @@ mod tests {
     #[gpui::test]
     fn what_goes_together(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
-        let path = |name: &str| dir.path().join(name);
-        fs::create_dir_all(path("a/b")).unwrap();
-        fs::create_dir_all(path("c/b")).unwrap();
+        let path = |name: &str| MachinePathBuf::from(dir.path().join(name));
+        fs::create_dir_all(path("a/b").as_local().unwrap()).unwrap();
+        fs::create_dir_all(path("c/b").as_local().unwrap()).unwrap();
         for name in ["x", "a/x", "a/y"] {
-            fs::write(path(name), "").unwrap();
+            fs::write(path(name).as_local().unwrap(), "").unwrap();
         }
         assert!(can_copy(&[path("x"), path("a")]));
         assert!(!can_copy(&[path("x"), path("a/x")]) && !can_copy(&[path("a"), path("a/y")]) && !can_copy(&[path("a/b"), path("c/b")]));
         assert!(
-            !can_move(&[path("x"), path("a/x")], Path::is_dir)
-                && can_move(&[path("a/b"), path("c/b")], Path::is_dir)
-                && can_move(&[path("a"), path("a/y")], Path::is_dir)
+            !can_move(&[path("x"), path("a/x")], crate::test_support::is_folder)
+                && can_move(&[path("a/b"), path("c/b")], crate::test_support::is_folder)
+                && can_move(&[path("a"), path("a/y")], crate::test_support::is_folder)
         );
         assert_eq!(without_nested(&[path("a/y"), path("a"), path("x")]), [path("a"), path("x")]);
-        assert_eq!(common_parent(&[path("a/y"), path("x")]), Some(path("")).map(|path| path.components().collect()));
-        assert_eq!(initial_target(&[path("a/x"), path("a/y")], Path::is_dir), Some(path("a")));
-        assert_eq!(initial_target(&[path("a"), path("c/b")], Path::is_dir), Some(path("a")));
-        assert_eq!(initial_target(&[path("a/x"), path("c/b")], Path::is_dir), Some(path("a")));
+        assert_eq!(common_parent(&[path("a/y"), path("x")]), Some(path("")).map(|path| path.tidy()));
+        assert_eq!(initial_target(&[path("a/x"), path("a/y")], crate::test_support::is_folder), Some(path("a")));
+        assert_eq!(initial_target(&[path("a"), path("c/b")], crate::test_support::is_folder), Some(path("a")));
+        assert_eq!(initial_target(&[path("a/x"), path("c/b")], crate::test_support::is_folder), Some(path("a")));
         let named = |name: &str| path_named(&path(name).display().to_string());
         let (new, in_file) = (named("new/one/"), named("x/new"));
-        let asked = [&new, &in_file, &path("a")].into_iter().flat_map(|path| path.ancestors()).map(Path::to_owned).collect();
-        let kinds = cx.update(|cx| Kinds::read(dir.path(), asked, cx));
+        let asked = [&new, &in_file, &path("a")].into_iter().flat_map(|path| path.ancestors()).map(MachinePath::to_owned).collect();
+        let kinds = cx.update(|cx| Kinds::read(MachinePath::new(dir.path()), asked, cx));
         let kinds = crate::test_support::wait(kinds, cx);
         assert!(check_not_into_itself(&[path("a")], &path("a"), &kinds).unwrap_err().contains("itself"));
         assert!(check_not_into_itself(&[path("a")], &path("a/b/new"), &kinds).unwrap_err().contains("subdirectory"));
         assert!(check_not_into_itself(&[path("a")], &path("ab"), &kinds).is_ok());
         assert_eq!(new, path("new/one"));
-        assert!(can_be_folder(&new, &kinds) && !can_be_folder(&in_file, &kinds) && !can_be_folder(Path::new("relative"), &kinds));
+        assert!(can_be_folder(&new, &kinds) && !can_be_folder(&in_file, &kinds) && !can_be_folder(MachinePath::new("relative"), &kinds));
         assert_eq!(action_text("Move", 1, 0), "Move File\u{2026}");
         assert_eq!(action_text("CopyElement", 2, 1), "Copy Files and Directories\u{2026}");
     }

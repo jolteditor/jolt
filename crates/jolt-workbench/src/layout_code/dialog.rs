@@ -6,8 +6,6 @@
 //! The Reformat File dialog (`LayoutCodeDialog`), a GUI Designer form: what of the file to reformat, and what else to do to
 //! it. IntelliJ's Rearrange code and Do not keep line breaks aren't there, which language servers don't have.
 
-use std::path::Path;
-
 use gpui::{AnyElement, App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement, Render, Styled, WeakEntity, Window, div};
 use jolt_editor::Editor;
 use jolt_settings::AppProperties;
@@ -18,6 +16,7 @@ use jolt_ui::grid_layout_manager::{GridConstraints as C, GridLayoutManager, Grid
 use jolt_ui::gui_form::{GridForm, bounds, check_box_item, nested_bounds, place};
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::titled_separator::TitledSeparator;
+use jolt_util::machine_path::MachinePath;
 
 use super::{CODE_CLEANUP_KEY, CODE_INSIGHT, LastRun, OPTIMIZE_IMPORTS_KEY, Options, PROCESS_CHANGED_TEXT_KEY, Part, Step, run, selection};
 use crate::editor_area::{Base, FileChanges};
@@ -201,7 +200,7 @@ impl Render for LayoutCodeDialog {
 }
 
 /// `ShowReformatFileDialog`: asks, and then reformats.
-pub(crate) fn show(servers: &WeakEntity<LanguageServers>, path: &Path, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
+pub(crate) fn show(servers: &WeakEntity<LanguageServers>, path: &MachinePath, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
     let text = editor.read(cx).document().clone();
     let base = super::base_of(path, cx);
     let (servers, path) = (servers.clone(), path.to_path_buf());
@@ -216,7 +215,7 @@ pub(crate) fn show(servers: &WeakEntity<LanguageServers>, path: &Path, editor: E
 
 fn open(
     servers: WeakEntity<LanguageServers>,
-    path: &Path,
+    path: &MachinePath,
     editor: Entity<Editor>,
     base: Base,
     changes: FileChanges,

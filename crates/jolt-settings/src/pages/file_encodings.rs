@@ -10,7 +10,6 @@
 use std::cell::{Cell as Shared, RefCell};
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
@@ -35,6 +34,7 @@ use jolt_ui::table_sorting::{Sorting, collate};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::toolbar_decorator::{DecoratorButton, ToolbarDecorator};
 use jolt_ui::tree::CellPainter;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::encoding_choice::{self, Refusal, Subject, Target, chosen, message};
 use crate::encodings::{self, ApplyEncodings, BomForNewFiles, Encodings, EncodingsApplied};
@@ -54,7 +54,7 @@ const MOST_CHARACTERS: usize = 40;
 const PRODUCT: &str = "Jolt";
 
 /// The icon of a file by its path, which the workbench knows.
-pub struct FileIcons(pub fn(&Path) -> &'static str);
+pub struct FileIcons(pub fn(&MachinePath) -> &'static str);
 
 impl Global for FileIcons {}
 
@@ -75,12 +75,12 @@ struct Values {
 }
 
 impl Values {
-    fn read(root: Option<&Path>) -> Self {
+    fn read(root: Option<&MachinePath>) -> Self {
         let encodings = root.map(encodings::of_project).unwrap_or_default();
         Self { global: encodings::global(), encodings }
     }
 
-    fn with_those_there(mut self, looked: &HashMap<PathBuf, Looked>) -> Self {
+    fn with_those_there(mut self, looked: &HashMap<MachinePathBuf, Looked>) -> Self {
         self.encodings.files.retain(|path, _| looked.get(path).is_some_and(|looked| looked.kind != FileKind::Missing));
         self
     }
@@ -110,7 +110,7 @@ struct Looked {
     refusal: Option<Refusal>,
 }
 
-fn look(paths: Vec<PathBuf>, cx: &App) -> impl Future<Output = HashMap<PathBuf, Looked>> + 'static {
+fn look(paths: Vec<MachinePathBuf>, cx: &App) -> impl Future<Output = HashMap<MachinePathBuf, Looked>> + 'static {
     let files = jolt_ui::files::get(cx);
     async move {
         let kinds = files.kinds(paths.clone()).await;
@@ -132,7 +132,7 @@ fn look(paths: Vec<PathBuf>, cx: &App) -> impl Future<Output = HashMap<PathBuf, 
 
 /// A row of the table.
 struct Mapping {
-    path: PathBuf,
+    path: MachinePathBuf,
     charset: Charset,
     is_folder: bool,
     /// Why the file's encoding can't be another.
@@ -140,7 +140,7 @@ struct Mapping {
 }
 
 impl Mapping {
-    fn new(path: PathBuf, charset: Charset, looked: &Looked, cx: &App) -> Self {
+    fn new(path: MachinePathBuf, charset: Charset, looked: &Looked, cx: &App) -> Self {
         let refusal = looked.refusal.as_ref().map(|refusal| refusal.text(cx));
         Self { path, charset, is_folder: looked.kind == FileKind::Folder, refusal }
     }
@@ -158,9 +158,9 @@ impl Mapping {
 struct Mappings {
     /// In the natural order of their paths.
     rows: Vec<Mapping>,
-    root: Option<PathBuf>,
+    root: Option<MachinePathBuf>,
     /// Paths that were typed in the place of others, whose files are to be looked at (`setValueAt` has nothing to do so with).
-    typed: Vec<(PathBuf, PathBuf)>,
+    typed: Vec<(MachinePathBuf, MachinePathBuf)>,
 }
 
 impl Mappings {
@@ -189,8 +189,8 @@ impl Mappings {
         collate(&text(row), &text(other))
     }
 
-    fn set(&mut self, encodings: &Encodings, looked: &HashMap<PathBuf, Looked>, cx: &App) {
-        let row = |(path, charset): (&PathBuf, &Charset)| Some(Mapping::new(path.clone(), *charset, looked.get(path)?, cx));
+    fn set(&mut self, encodings: &Encodings, looked: &HashMap<MachinePathBuf, Looked>, cx: &App) {
+        let row = |(path, charset): (&MachinePathBuf, &Charset)| Some(Mapping::new(path.clone(), *charset, looked.get(path)?, cx));
         self.rows = encodings.files.iter().filter_map(row).collect();
         self.changed();
     }
@@ -241,7 +241,7 @@ impl EditableModel for Mappings {
         let mapping = &mut self.rows[row];
         if column == ENCODING {
             mapping.charset = Charset::named(&text).unwrap_or(mapping.charset);
-        } else if Path::new(&text) != mapping.path {
+        } else if MachinePath::new(&text) != mapping.path {
             self.typed.push((mapping.path.clone(), text.into()));
         }
     }
@@ -266,7 +266,7 @@ impl EditableModel for Mappings {
 }
 
 pub struct FileEncodingsPage {
-    root: Option<PathBuf>,
+    root: Option<MachinePathBuf>,
     /// All but the files' encodings, which the table has.
     shown: Values,
     saved: Values,
@@ -327,7 +327,7 @@ impl FileEncodingsPage {
     fn read(
         &mut self,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Values, HashMap<PathBuf, Looked>, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, Values, HashMap<MachinePathBuf, Looked>, &mut Context<Self>) + 'static,
     ) {
         let values = Values::read(self.root.as_deref());
         let looked = look(values.encodings.files.keys().cloned().collect(), cx);
@@ -448,7 +448,7 @@ impl FileEncodingsPage {
         self.read(cx, Self::show);
     }
 
-    fn show(&mut self, saved: Values, looked: HashMap<PathBuf, Looked>, cx: &mut Context<Self>) {
+    fn show(&mut self, saved: Values, looked: HashMap<MachinePathBuf, Looked>, cx: &mut Context<Self>) {
         self.saved = saved;
         self.shown = self.saved.clone();
         self.mappings.borrow_mut().set(&self.saved.encodings, &looked, cx);
@@ -522,7 +522,7 @@ impl FileEncodingsPage {
     }
 
     /// `getNewMapping`: that of the closest folder, else the project's, all projects' for a file in it, or the one the file has.
-    fn new_mapping(&self, path: &Path) -> Charset {
+    fn new_mapping(&self, path: &MachinePath) -> Charset {
         let mappings = self.mappings.borrow();
         let of_folder = mappings.rows.iter().rev().find(|mapping| path.starts_with(&mapping.path)).map(|mapping| mapping.charset);
         let is_in_project = self.root.as_ref().is_some_and(|root| path.starts_with(root));
@@ -534,7 +534,7 @@ impl FileEncodingsPage {
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.table.update(cx, |table, cx| table.stop(false, cx));
         let page = cx.weak_entity();
-        let chosen = move |paths: Vec<PathBuf>, _: &mut Window, cx: &mut App| {
+        let chosen = move |paths: Vec<MachinePathBuf>, _: &mut Window, cx: &mut App| {
             page.update(cx, |page, cx| page.add_files(paths, cx)).ok();
         };
         let selected = self.table.read(cx).table().read(cx).selected_rows().first().copied();
@@ -543,12 +543,12 @@ impl FileEncodingsPage {
     }
 
     /// `doAddFiles`.
-    fn add_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn add_files(&mut self, paths: Vec<MachinePathBuf>, cx: &mut Context<Self>) {
         let looked = look(paths.clone(), cx);
         answers::detach(answers::then(looked, self, cx, move |this, looked, cx| this.add_looked(&paths, &looked, cx)));
     }
 
-    fn add_looked(&mut self, paths: &[PathBuf], looked: &HashMap<PathBuf, Looked>, cx: &mut Context<Self>) {
+    fn add_looked(&mut self, paths: &[MachinePathBuf], looked: &HashMap<MachinePathBuf, Looked>, cx: &mut Context<Self>) {
         for path in paths {
             if self.mappings.borrow().rows.iter().any(|mapping| mapping.path == *path) {
                 continue;
@@ -655,8 +655,8 @@ mod tests {
         let mut mappings = Mappings { rows, root: Some("/p".into()), typed: Vec::new() };
         mappings.changed();
         // The rows keep the natural order, but the table sorts in its own.
-        assert_eq!(mappings.rows[0].path, Path::new("/p/b9.txt"));
-        assert_eq!(mappings.rows[1].path, Path::new("/p/b10.txt"));
+        assert_eq!(mappings.rows[0].path, MachinePath::new("/p/b9.txt"));
+        assert_eq!(mappings.rows[1].path, MachinePath::new("/p/b10.txt"));
         assert_eq!(mappings.compare(PATH, 0, 1), Ordering::Greater);
         assert_eq!(mappings.compare(ENCODING, 0, 1), Ordering::Less);
         let folder = format!("...{}", std::path::MAIN_SEPARATOR);

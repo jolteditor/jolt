@@ -9,7 +9,6 @@
 //! Commits what the Commit window includes, or what is staged.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Window};
@@ -18,6 +17,7 @@ use jolt_git::{Commit, CommitContent, FileStatus, PartialFile, StatusRecord};
 use jolt_protocol::GitCommitted;
 use jolt_settings::VcsAppOption;
 use jolt_ui::notification_balloon::{Notification, NotificationType, escape_html};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::progress_panel::Missing;
 use super::{AfterCommit, CommitStarted, CommitView};
@@ -26,7 +26,7 @@ use crate::background_processes::Status;
 use crate::commit_message::{self, CommitMessage, message_text, set_message};
 use crate::editor_area::PartialTexts;
 use crate::editor_area::SaveReason;
-use crate::git::Repository;
+use crate::git::{Repository, all_plain, plain};
 use crate::git_operations::VCS_NOTIFICATIONS;
 use crate::main_menu::{control_text, message};
 use crate::message_history;
@@ -38,9 +38,9 @@ const GIT: &str = "messages.GitBundle";
 /// What to hand to git.
 enum What {
     /// What is included, and which of the files aren't in version control yet.
-    Files { content: CommitContent, unversioned: Vec<PathBuf> },
+    Files { content: CommitContent, unversioned: Vec<MachinePathBuf> },
     /// What is staged, with these files added first.
-    Staged { add: Vec<PathBuf> },
+    Staged { add: Vec<MachinePathBuf> },
 }
 
 fn is_any_staged(records: &[StatusRecord]) -> bool {
@@ -53,17 +53,17 @@ fn takes_all(records: &[StatusRecord]) -> bool {
 }
 
 /// `GitStageCommitWorkflow.getPathsToStage`: all that changed, or what is staged as a whole, as it is on disk now.
-fn paths_to_stage(records: &[StatusRecord], all: bool) -> Vec<PathBuf> {
+fn paths_to_stage(records: &[StatusRecord], all: bool) -> Vec<MachinePathBuf> {
     let is_whole = |record: &StatusRecord| {
         record.staged_status().is_some_and(|status| status != FileStatus::Deleted) && record.unstaged_status().is_none()
     };
     let takes = |record: &&StatusRecord| if all { record.is_tracked() } else { is_whole(record) };
-    records.iter().filter(takes).map(|record| record.path.clone()).collect()
+    records.iter().filter(takes).map(|record| record.path.clone().into()).collect()
 }
 
 impl CommitView {
     /// The message's editor (`CommitMessage`'s `EditorTextField`).
-    pub(super) fn message_field(root: &Path, window: &mut Window, cx: &mut Context<Self>) -> Entity<CommitMessage> {
+    pub(super) fn message_field(root: &MachinePath, window: &mut Window, cx: &mut Context<Self>) -> Entity<CommitMessage> {
         let field = commit_message::field(root, "", "Commit Message", window, cx);
         // `CommitProgressPanel`'s document listener.
         cx.subscribe(&field.read(cx).editor().clone(), |this, _, event: &EditorEvent, cx| {
@@ -123,28 +123,29 @@ impl CommitView {
     }
 
     /// What the commit takes, and the texts that open files have in it, by their full paths.
-    fn what(&self, partial: &PartialTexts, cx: &mut Context<Self>) -> (What, Vec<(PathBuf, Arc<String>)>) {
+    fn what(&self, partial: &PartialTexts, cx: &mut Context<Self>) -> (What, Vec<(MachinePathBuf, Arc<String>)>) {
         if self.staging {
             return (What::Staged { add: paths_to_stage(&self.stage.records, self.commits_all(cx)) }, Vec::new());
         }
         let included = self.included.borrow().clone();
-        let unversioned: Vec<_> = self.status.unversioned.iter().filter(|path| included.contains(path)).cloned().collect();
+        let unversioned: Vec<_> =
+            self.status.unversioned.iter().filter(|path| included.contains(MachinePath::new(path))).cloned().collect();
         let mut content = CommitContent { files: unversioned.clone(), ..Default::default() };
         let mut texts = Vec::new();
-        for change in self.status.changes.iter().filter(|change| included.contains(&change.path)) {
-            let path = self.absolute(&change.path);
+        for change in self.status.changes.iter().filter(|change| included.contains(MachinePath::new(&change.path))) {
+            let path = self.absolute(MachinePath::new(&change.path));
             let part = self.editors.update(cx, |editors, cx| editors.partial_content(&path, partial, cx)).ok().flatten();
             if let Some((text, part)) = part {
                 texts.push((path.clone(), text));
-                let old_path = change.old_path.as_ref().map(|old| self.absolute(old));
-                content.parts.push(PartialFile { path, old_path, content: part });
+                let old_path = change.old_path.as_ref().map(|old| plain(&self.absolute(MachinePath::new(old))));
+                content.parts.push(PartialFile { path: plain(&path), old_path, content: part });
                 continue;
             }
             let whole = self.editors.read_with(cx, |editors, cx| editors.whole_content(&path, cx)).ok().flatten();
             texts.extend(whole.map(|text| (path, text)));
             content.add(change);
         }
-        (What::Files { content, unversioned }, texts)
+        (What::Files { content, unversioned: unversioned.into_iter().map(Into::into).collect() }, texts)
     }
 
     /// The commit that the next one is to go into, for as long as its message says so.
@@ -209,8 +210,8 @@ impl CommitView {
             let text = text.clone();
             async move {
                 let content = match what {
-                    What::Staged { add } => GitCommitted::Index { add },
-                    What::Files { content, unversioned } => GitCommitted::Files { unversioned, content },
+                    What::Staged { add } => GitCommitted::Index { add: all_plain(&add) },
+                    What::Files { content, unversioned } => GitCommitted::Files { unversioned: all_plain(&unversioned), content },
                 };
                 repository.commit(&text, content, amend).await
             }
@@ -240,7 +241,7 @@ impl CommitView {
     }
 
     /// `CommitStateCleaner.onSuccess`, with the message policy's `onAfterCommit`. What was included in the meantime stays.
-    fn committed(&mut self, included: &HashSet<PathBuf>, texts: Vec<(PathBuf, Arc<String>)>, cx: &mut Context<Self>) {
+    fn committed(&mut self, included: &HashSet<MachinePathBuf>, texts: Vec<(MachinePathBuf, Arc<String>)>, cx: &mut Context<Self>) {
         self.included.borrow_mut().retain(|path| !included.contains(path));
         self.editors.update(cx, |editors, cx| editors.committed(texts, cx)).ok();
         self.amend = false;
@@ -314,10 +315,11 @@ mod tests {
         });
         let (folder, repository) = repository(&[("a", "one\n")]);
         let root = repository.root().to_owned();
-        jolt_settings::ProjectProperties::keep_in_memory(&root);
+        jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(&root));
         std::fs::write(folder.path().join("a"), "two\n").expect("the file");
         let processes = cx.new(|_| BackgroundProcesses::default());
-        let (view, mut cx) = cx.add_window_view(|window, cx| CommitView::new(root, gpui::WeakEntity::new_invalid(), processes, window, cx));
+        let (view, mut cx) =
+            cx.add_window_view(|window, cx| CommitView::new(root.into(), gpui::WeakEntity::new_invalid(), processes, window, cx));
         let cx = &mut cx;
         cx.run_until_parked();
         let first = repository.head_commit().expect("git").expect("the commit");
@@ -339,7 +341,7 @@ mod tests {
 
         view.update_in(cx, |view, window, cx| view.commit(Some(AfterCommit::Rebase(first.clone())), window, cx));
         cx.run_until_parked();
-        assert_eq!(git(folder.path(), &["log", "--format=%s"]).trim(), "fixup! first\nfirst");
+        assert_eq!(git(MachinePath::new(folder.path()), &["log", "--format=%s"]).trim(), "fixup! first\nfirst");
         assert_eq!(*followed.borrow(), [AfterCommit::Rebase(first)]);
         write("fixup! first", cx);
         assert_eq!(fixed(cx), None);
@@ -354,10 +356,11 @@ mod tests {
         });
         let (folder, repository) = repository(&[("a", "one\n")]);
         let root = repository.root().to_owned();
-        jolt_settings::ProjectProperties::keep_in_memory(&root);
+        jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(&root));
         std::fs::write(folder.path().join("a"), "two\n").expect("the file");
         let processes = cx.new(|_| BackgroundProcesses::default());
-        let (view, mut cx) = cx.add_window_view(|window, cx| CommitView::new(root, gpui::WeakEntity::new_invalid(), processes, window, cx));
+        let (view, mut cx) =
+            cx.add_window_view(|window, cx| CommitView::new(root.into(), gpui::WeakEntity::new_invalid(), processes, window, cx));
         let cx = &mut cx;
         cx.run_until_parked();
         let shown: Rc<RefCell<Vec<&str>>> = Default::default();
@@ -373,7 +376,7 @@ mod tests {
             cx.run_until_parked();
             view.update(cx, |view, cx| {
                 let tree = if staging { &view.stage_tree } else { &view.changes_tree };
-                tree.update(cx, |tree, cx| tree.select_shown(|file| file.path == Path::new("a"), cx));
+                tree.update(cx, |tree, cx| tree.select_shown(|file| file.path == MachinePath::new("a"), cx));
                 view.open_selected(opening, cx);
             });
             cx.run_until_parked();
@@ -393,7 +396,7 @@ mod tests {
         assert_eq!(missing(cx), (true, false));
         cx.update(|_, cx| VcsAppOption::CommitAll.set(false, cx));
         assert_eq!(missing(cx), (false, true));
-        git(folder.path(), &["add", "a"]);
+        git(MachinePath::new(folder.path()), &["add", "a"]);
         view.update(cx, |view, cx| view.refresh(cx));
         cx.run_until_parked();
         assert_eq!(missing(cx), (false, false));

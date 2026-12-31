@@ -108,7 +108,7 @@ fn icon_svg(path: &str, style: Style, sharp: bool, cx: &App) -> Option<Vec<u8>> 
         Some(rgba) => jolt_icons::stroke_icon(path, color_from_u32(rgba)),
         None if let Some(main) = scratch => scratch_svg(main, style, sharp, cx).map(Into::into),
         None if path.starts_with("<svg") => Some(path.as_bytes().to_vec().into()),
-        None if std::path::Path::new(path).is_absolute() => {
+        None if jolt_util::machine_path::MachinePath::new(path).is_absolute() => {
             crate::user_icon::svg(path, theme.is_dark() || style.dark, sharp).map(Into::into)
         }
         None if spinning.is_some() => spinning.map(|svg| svg.into_bytes().into()),

@@ -3444,6 +3444,7 @@ dependencies = [
  "jolt-theme",
  "jolt-ui",
  "jolt-update",
+ "jolt-util",
  "jolt-workbench",
  "libc",
  "log",
@@ -3498,6 +3499,7 @@ dependencies = [
  "jolt-text",
  "jolt-theme",
  "jolt-ui",
+ "jolt-util",
  "log",
  "percent-encoding",
  "pulldown-cmark",
@@ -3567,6 +3569,7 @@ dependencies = [
  "futures",
  "globset",
  "jolt-env",
+ "jolt-util",
  "log",
  "lsp-types",
  "percent-encoding",
@@ -3618,6 +3621,7 @@ dependencies = [
  "jolt-lsp",
  "jolt-syntax",
  "jolt-text",
+ "jolt-util",
  "jolt-vcs-log",
  "log",
  "prost",
@@ -3784,6 +3788,7 @@ name = "jolt-util"
 version = "0.1.0"
 dependencies = [
  "regex",
+ "serde",
 ]
 
 [[package]]

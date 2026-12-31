@@ -21,7 +21,6 @@
 //! them are made anew, which can be taken back for as long as the branch stays where it is then.
 
 use std::collections::HashSet;
-use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -33,6 +32,7 @@ use jolt_settings::vcs_configuration::{VcsOption, is_on, replace_commit_message,
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::dialog::ErrorCheck;
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationHandle, NotificationType, escape_html};
+use jolt_util::machine_path::MachinePath;
 use jolt_vcs_log::{LogRefs, NotLinear};
 
 use super::applying::ask;
@@ -68,7 +68,7 @@ pub(super) struct InLog {
 
 /// Has the worker tell what the log of the project at `root` knows of `commits`.
 fn in_log(
-    root: &Path,
+    root: &MachinePath,
     refs: &Arc<LogRefs>,
     commits: impl Future<Output = Vec<Commit>> + Send + 'static,
     cx: &mut App,
@@ -233,7 +233,7 @@ struct BranchesWith {
 }
 
 impl BranchesWith {
-    fn new(root: PathBuf, commit: CommitHash, log: Entity<GitLogView>, cx: &mut Context<Self>) -> Self {
+    fn new(root: MachinePathBuf, commit: CommitHash, log: Entity<GitLogView>, cx: &mut Context<Self>) -> Self {
         let data = log.read(cx).data().clone();
         let read_again = cx.subscribe(&data, {
             let root = root.clone();
@@ -248,7 +248,7 @@ impl BranchesWith {
         this
     }
 
-    fn read(&mut self, root: &Path, cx: &mut Context<Self>) {
+    fn read(&mut self, root: &MachinePath, cx: &mut Context<Self>) {
         let hashes = vec![self.commit];
         let branches = workers::ask(root, |folder| ReadGitContainingBranches { folder, hashes }, cx);
         self.reading = workers::then(branches, self, cx, |this, branches, cx| {
@@ -914,20 +914,20 @@ mod tests {
         });
         let (folder, repository) = repository(&[("a", "one\n")]);
         let path = folder.path();
-        jolt_settings::ProjectProperties::keep_in_memory(repository.root());
-        commit(path, &[("a", "two\n")], "second");
-        git(path, &["checkout", "-q", "-b", "side"]);
-        commit(path, &[("b", "b\n")], "aside");
-        git(path, &["checkout", "-q", "main"]);
-        commit(path, &[("c", "c\n")], "third");
-        git(path, &["merge", "-q", "--no-edit", "side"]);
-        commit(path, &[("a", "three\n")], "fourth");
-        commit(path, &[("a", "four\n")], "fifth");
-        git(path, &["checkout", "-q", "-b", "other", "HEAD~1"]);
-        commit(path, &[("d", "d\n")], "elsewhere");
-        git(path, &["checkout", "-q", "main"]);
-        git(path, &["update-ref", "refs/remotes/origin/main", "HEAD~3"]);
-        let view = cx.new(|cx| crate::log_view::GitLogView::new(repository.root().to_path_buf(), cx));
+        jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(repository.root()));
+        commit(MachinePath::new(path), &[("a", "two\n")], "second");
+        git(MachinePath::new(path), &["checkout", "-q", "-b", "side"]);
+        commit(MachinePath::new(path), &[("b", "b\n")], "aside");
+        git(MachinePath::new(path), &["checkout", "-q", "main"]);
+        commit(MachinePath::new(path), &[("c", "c\n")], "third");
+        git(MachinePath::new(path), &["merge", "-q", "--no-edit", "side"]);
+        commit(MachinePath::new(path), &[("a", "three\n")], "fourth");
+        commit(MachinePath::new(path), &[("a", "four\n")], "fifth");
+        git(MachinePath::new(path), &["checkout", "-q", "-b", "other", "HEAD~1"]);
+        commit(MachinePath::new(path), &[("d", "d\n")], "elsewhere");
+        git(MachinePath::new(path), &["checkout", "-q", "main"]);
+        git(MachinePath::new(path), &["update-ref", "refs/remotes/origin/main", "HEAD~3"]);
+        let view = cx.new(|cx| crate::log_view::GitLogView::new(repository.root().to_path_buf().into(), cx));
         view.update(cx, |view, cx| view.refresh(cx));
         cx.run_until_parked();
         let refs = cx.read(|cx| view.read(cx).refs().clone());
@@ -948,7 +948,8 @@ mod tests {
             (Editing::Reword, &["fifth"], RepositoryState::Rebasing, None),
             (Editing::Fixup, &["fifth"], RepositoryState::Merging, None),
         ] {
-            let mut of = cx.update(|cx| in_log(repository.root(), &refs, std::future::ready(commits(subjects)), cx)).await;
+            let mut of =
+                cx.update(|cx| in_log(MachinePath::new(repository.root()), &refs, std::future::ready(commits(subjects)), cx)).await;
             assert_eq!(of.state, normal);
             of.state = state;
             assert_eq!(cx.read(|cx| editing.why_not(&of, cx)).as_deref(), problem, "{subjects:?}");
@@ -961,7 +962,9 @@ mod tests {
             (["fifth", "elsewhere"], Some(format!("Commit {} has 2 parents", commits(&["Merge"])[0].hash))),
         ] {
             let hashes = commits(&subjects).iter().filter_map(|commit| CommitHash::parse(&commit.hash)).collect();
-            let checked = cx.update(|cx| workers::ask(repository.root(), |folder| CheckGitLinearHistory { folder, hashes }, cx)).await;
+            let checked = cx
+                .update(|cx| workers::ask(MachinePath::new(repository.root()), |folder| CheckGitLinearHistory { folder, hashes }, cx))
+                .await;
             assert_eq!(cx.read(|cx| checked.unwrap().map(|checked| not_linear_text(&checked, cx))), problem);
         }
     }
@@ -970,16 +973,16 @@ mod tests {
     fn an_offer_ends_once_the_branch_moves(cx: &mut gpui::TestAppContext) {
         let (folder, repository) = repository(&[("a", "one\n")]);
         let path = folder.path();
-        commit(path, &[("a", "two\n")], "second");
+        commit(MachinePath::new(path), &[("a", "two\n")], "second");
         let head = repository.head().unwrap();
         let at = crate::test_support::on_worker(&repository, cx);
         let obstacle = || crate::test_support::wait(undo_obstacle(&at, &head, Some(&head), "main;release/*"), cx);
         assert!(obstacle().is_none());
-        git(path, &["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+        git(MachinePath::new(path), &["update-ref", "refs/remotes/origin/topic", "HEAD"]);
         assert!(obstacle().is_none());
-        git(path, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(MachinePath::new(path), &["update-ref", "refs/remotes/origin/main", "HEAD"]);
         assert!(matches!(obstacle(), Some(UndoObstacle::Protected(branch)) if branch == "origin/main"));
-        commit(path, &[("a", "three\n")], "third");
+        commit(MachinePath::new(path), &[("a", "three\n")], "third");
         assert!(matches!(obstacle(), Some(UndoObstacle::HeadMoved)));
     }
 }

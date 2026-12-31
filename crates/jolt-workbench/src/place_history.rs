@@ -5,9 +5,8 @@
 
 //! The places that Back, Forward, Last Edit Location and Next Edit Location go to.
 
-use std::path::{Path, PathBuf};
-
 use jolt_editor::ViewState;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 /// `editor.navigation.history.stack.size`.
 const QUEUE_LIMIT: usize = 150;
@@ -17,7 +16,7 @@ const MIN_CHANGE_DISTANCE: usize = 4;
 /// A caret's place in a file (`HistoryPlaceInfo`). Its lines and columns aren't moved by later edits.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Place {
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     pub line: usize,
     pub column: usize,
     /// When it was noted, in seconds (`getTimeStamp`).
@@ -37,12 +36,12 @@ impl PartialEq for Place {
 
 impl Place {
     /// The place, noted now.
-    pub fn new(path: PathBuf, line: usize, column: usize) -> Self {
+    pub fn new(path: MachinePathBuf, line: usize, column: usize) -> Self {
         Self { path, line, column, time: Some(chrono::Local::now().timestamp()), view: None }
     }
 
     /// Where `view` shows the file, noted now.
-    pub fn of(path: PathBuf, view: ViewState) -> Self {
+    pub fn of(path: MachinePathBuf, view: ViewState) -> Self {
         let (line, column) = view.caret();
         Self { view: Some(view), ..Self::new(path, line, column) }
     }
@@ -176,7 +175,7 @@ impl PlaceHistory {
     }
 
     /// Drops the places in files that are gone (`removeInvalidFilesFromStacks`).
-    pub fn retain(&mut self, exists: impl Fn(&Path) -> bool) {
+    pub fn retain(&mut self, exists: impl Fn(&MachinePath) -> bool) {
         self.back.retain(|place| exists(&place.path));
         self.forward.retain(|place| exists(&place.path));
         let changes = self.changes.len();
@@ -187,7 +186,7 @@ impl PlaceHistory {
     }
 
     /// The paths of all the places.
-    pub fn paths(&mut self) -> impl Iterator<Item = &mut PathBuf> {
+    pub fn paths(&mut self) -> impl Iterator<Item = &mut MachinePathBuf> {
         self.back.iter_mut().chain(&mut self.forward).chain(&mut self.changes).chain(&mut self.arrived).map(|place| &mut place.path)
     }
 }

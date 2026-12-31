@@ -17,7 +17,13 @@ const SCRATCH: &str = "Create new scratch file from selection";
 
 impl EditorArea {
     /// `ShowIntentionActionsHandler.invoke`: the list of what the servers offer at the caret.
-    pub(super) fn show_context_actions(&mut self, editor: Entity<Editor>, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_context_actions(
+        &mut self,
+        editor: Entity<Editor>,
+        path: MachinePathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let is_from_menu = std::mem::take(&mut self.shows_actions_from_menu);
         let of = editor.clone();
         let list = move |this: &mut Self, mut actions: Vec<ContextAction>, window: &mut Window, cx: &mut Context<Self>| {
@@ -57,7 +63,12 @@ pub(super) struct PreviewedCommand {
 
 impl PreviewedCommand {
     /// `LookupPreviewHandler`: another one is selected, or none is any more.
-    pub fn show(&mut self, path: PathBuf, selected: Option<(SharedString, Option<CommandPreview>, gpui::Bounds<Pixels>)>, cx: &mut App) {
+    pub fn show(
+        &mut self,
+        path: MachinePathBuf,
+        selected: Option<(SharedString, Option<CommandPreview>, gpui::Bounds<Pixels>)>,
+        cx: &mut App,
+    ) {
         let is_gone = selected.is_none();
         *self.selected.borrow_mut() = selected;
         match &self.preview {

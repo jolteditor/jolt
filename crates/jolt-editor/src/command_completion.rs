@@ -435,6 +435,8 @@ pub fn after(doc: &Document, act: &Act) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use jolt_util::machine_path::MachinePath;
+
     use super::*;
 
     fn before(text: &str) -> Option<(usize, usize)> {
@@ -467,7 +469,7 @@ mod tests {
     fn document(name: &str, text: &str) -> (Document, usize) {
         let at = text.find('|').unwrap();
         let mut doc = Document::from_text(&text.replacen('|', "", 1));
-        doc.set_language(std::path::Path::new(name));
+        doc.set_language(MachinePath::new(std::path::Path::new(name)));
         doc.parse(None);
         (doc, at)
     }

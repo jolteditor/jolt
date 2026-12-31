@@ -6,8 +6,8 @@
 //! What the names in a file are (`textDocument/semanticTokens/full`).
 
 use std::ops::Range;
-use std::path::Path;
 
+use jolt_util::machine_path::MachinePath;
 use lsp_types::*;
 use ropey::Rope;
 
@@ -80,7 +80,7 @@ impl Client {
     #[allow(clippy::type_complexity)]
     pub fn semantic_tokens<K: Send + 'static, F: Fn(&str, &[&str]) -> Option<K> + Send + 'static>(
         &self,
-        path: &Path,
+        path: &MachinePath,
         kind: F,
     ) -> Option<impl Future<Output = Option<Vec<(Range<usize>, K)>>> + Send + use<K, F>> {
         let (legend, text) = (self.token_legend()?, self.text(path)?);

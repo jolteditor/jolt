@@ -127,7 +127,7 @@ fn shape(width: f32, task: f32, text: f32, counter: f32) -> Shape {
 }
 
 impl ProgressPanel {
-    pub fn new(processes: Entity<BackgroundProcesses>, root: std::path::PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn new(processes: Entity<BackgroundProcesses>, root: jolt_util::machine_path::MachinePathBuf, cx: &mut Context<Self>) -> Self {
         let popup = cx.new(|cx| ProcessPopup::new(processes.clone(), root, cx));
         cx.observe(&processes, |this, _, cx| {
             this.update_bar(cx);

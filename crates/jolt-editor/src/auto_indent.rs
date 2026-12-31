@@ -102,7 +102,7 @@ mod tests {
     fn check(name: &str, text: &str) {
         let bare: String = text.split_inclusive('\n').map(|line| line.trim_start_matches(is_blank)).collect();
         let mut doc = Document::from_text(&bare);
-        doc.set_language(std::path::Path::new(name));
+        doc.set_language(jolt_util::machine_path::MachinePath::new(name));
         doc.parse(None);
         let continuation = 4 * doc.syntax().unwrap().language().typing().continuation;
         let style = IndentStyle { level: 4, tabs: text.contains("\n\t"), tab: 4, continuation };
@@ -202,7 +202,7 @@ const a = (
     #[test]
     fn the_indentation_of_python_stays() {
         let mut doc = Document::from_text("def f():\n    a()\n  b(\nc\n)\n");
-        doc.set_language(std::path::Path::new("a.py"));
+        doc.set_language(jolt_util::machine_path::MachinePath::new("a.py"));
         doc.parse(None);
         let edits =
             indented_as(&doc, (0..5, false), SmartKeysSettings::default(), IndentStyle { level: 4, tabs: false, tab: 4, continuation: 4 });

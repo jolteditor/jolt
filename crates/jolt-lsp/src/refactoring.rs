@@ -9,8 +9,8 @@
 //! (`textDocument/prepareRename` and `textDocument/rename`).
 
 use std::ops::Range;
-use std::path::Path;
 
+use jolt_util::machine_path::MachinePath;
 use lsp_types::*;
 use serde_json::Value;
 
@@ -60,7 +60,7 @@ impl Client {
     /// of tabs or spaces.
     pub fn format(
         &self,
-        path: &Path,
+        path: &MachinePath,
         range: Option<Range<usize>>,
         (indent, tabs): (usize, bool),
     ) -> Option<impl Future<Output = Result<Vec<FileEdit>, Failure>> + Send + use<>> {
@@ -98,7 +98,7 @@ impl Client {
     /// The text of an open file once that is done; none if it stays as it is.
     pub fn formatted_text(
         &self,
-        path: &Path,
+        path: &MachinePath,
         range: Option<Range<usize>>,
         indents: (usize, bool),
     ) -> Option<impl Future<Output = Option<String>> + Send + use<>> {
@@ -121,7 +121,7 @@ impl Client {
     /// Asks what to change after `character` was typed before `offset` of an open file, with indents as in [`Self::format`].
     pub fn format_after(
         &self,
-        path: &Path,
+        path: &MachinePath,
         offset: usize,
         character: char,
         (indent, tabs): (usize, bool),
@@ -145,7 +145,7 @@ impl Client {
     #[allow(clippy::type_complexity)]
     pub fn prepare_rename(
         &self,
-        path: &Path,
+        path: &MachinePath,
         offset: usize,
     ) -> Option<impl Future<Output = Result<Option<(Range<usize>, Option<String>)>, Failure>> + Send + use<>> {
         let provider = self.capabilities().rename_provider.filter(|provider| *provider != OneOf::Left(false))?;
@@ -168,7 +168,7 @@ impl Client {
     /// Asks for the changes that give the thing at `offset` of an open file another name.
     pub fn rename(
         &self,
-        path: &Path,
+        path: &MachinePath,
         offset: usize,
         new_name: String,
     ) -> Option<impl Future<Output = Result<Vec<FileChange>, Failure>> + Send + use<>> {
@@ -180,6 +180,7 @@ impl Client {
             new_name,
             work_done_progress_params: WorkDoneProgressParams::default(),
         });
-        Some(async move { asked.await?.map_or(Ok(Vec::new()), |edit| file_changes(edit).map_err(Failure::Invalid)) })
+        let machine = self.machine();
+        Some(async move { asked.await?.map_or(Ok(Vec::new()), |edit| file_changes(edit, &machine).map_err(Failure::Invalid)) })
     }
 }

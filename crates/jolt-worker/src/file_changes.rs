@@ -205,7 +205,7 @@ mod tests {
     use super::*;
 
     fn find_in(project: &Path, created: Vec<PathBuf>, deleted: Vec<PathBuf>, moved: Vec<(PathBuf, PathBuf)>) -> GitFileChanges {
-        let at = |path: &Path| MachinePath::local(path).on_machine().clone();
+        let at = |path: &Path| MachinePath::new(path).on_machine();
         let all = |paths: Vec<PathBuf>| paths.iter().map(|path| at(path)).collect();
         let moved = moved.iter().map(|(from, to)| MovedPath { from: at(from), to: at(to) }).collect();
         find(&FindGitFileChanges { folder: at(project), created: all(created), deleted: all(deleted), moved })
@@ -276,7 +276,7 @@ mod tests {
         let ignores_case = at("case.txt").exists();
         assert_eq!(pairs(if ignores_case { &pending.changed_case } else { &pending.moved }), [pair("case.txt", "CASE.txt")]);
         if ignores_case {
-            let folder = MachinePath::local(&project).on_machine().clone();
+            let folder = MachinePath::new(&project).on_machine();
             let (added, deleted) = Default::default();
             tell(&TellGitOfFiles { folder, added, as_empty: false, deleted, changed_case: pending.changed_case });
             assert!(git(&["ls-files"]).lines().any(|path| path == "CASE.txt"));

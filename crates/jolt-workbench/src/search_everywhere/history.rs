@@ -6,9 +6,9 @@
 //! The texts searched for on each tab, newest first, kept while the app runs.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 
 use gpui::App;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 const HISTORY_LIMIT: usize = 50;
 const ALL_TAB: &str = "AllTab";
@@ -39,11 +39,11 @@ impl SearchHistoryList {
 }
 
 #[derive(Default)]
-struct Histories(HashMap<PathBuf, SearchHistoryList>);
+struct Histories(HashMap<MachinePathBuf, SearchHistoryList>);
 
 impl gpui::Global for Histories {}
 
-pub(super) fn save(root: &Path, text: &str, tab: &'static str, cx: &mut App) {
+pub(super) fn save(root: &MachinePath, text: &str, tab: &'static str, cx: &mut App) {
     if !text.is_empty() {
         cx.default_global::<Histories>().0.entry(root.to_owned()).or_default().save(text, tab);
     }
@@ -56,7 +56,7 @@ pub(super) struct HistoryIterator {
 }
 
 impl HistoryIterator {
-    pub fn new(root: &Path, tab: &str, cx: &App) -> Self {
+    pub fn new(root: &MachinePath, tab: &str, cx: &App) -> Self {
         let list = cx.try_global::<Histories>().and_then(|histories| histories.0.get(root)).map(|list| list.of(tab));
         Self { list: list.unwrap_or_default(), index: None }
     }

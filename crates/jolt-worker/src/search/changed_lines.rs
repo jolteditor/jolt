@@ -7,6 +7,7 @@ use jolt_git::Repository;
 use jolt_text::Document;
 use jolt_text::document::{convert_line_separators, read_revision};
 use jolt_text::encodings::ProjectEncodings;
+use jolt_util::machine_path::MachinePath;
 
 pub enum ChangedLines {
     /// The file is new (`Change.Type.NEW`, `isUnversioned`).
@@ -19,7 +20,7 @@ impl ChangedLines {
         let Some(repository) = Repository::discover(path) else { return Self::These(Vec::new()) };
         let base = || {
             let bytes = repository.is_tracked(path).then(|| repository.file_content("HEAD", &repository.last_commit_path(path)))?;
-            Some(read_revision(&bytes.ok()?, path, encodings.expected(path)).contents())
+            Some(read_revision(&bytes.ok()?, MachinePath::new(path), encodings.expected(MachinePath::new(path))).contents())
         };
         let Some(base) = base() else {
             return if repository.is_ignored(path) { Self::These(Vec::new()) } else { Self::All };

@@ -256,7 +256,7 @@ pub(super) fn restyled(
 
 impl Editor {
     /// Takes the language of the file at `path`, for a text that isn't read from it.
-    pub fn set_language(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+    pub fn set_language(&mut self, path: &jolt_util::machine_path::MachinePath, cx: &mut Context<Self>) {
         Arc::make_mut(&mut self.document).set_language(path);
         self.parsing = None;
         self.wrap_by_name(cx);

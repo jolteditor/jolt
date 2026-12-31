@@ -7,8 +7,8 @@
 //! What a project declares, by name (`workspace/symbol`).
 
 use std::collections::HashSet;
-use std::path::PathBuf;
 
+use jolt_util::machine_path::{Machine, MachinePathBuf};
 use lsp_types::*;
 use serde::Serialize;
 
@@ -23,7 +23,7 @@ pub struct Symbol {
     /// What it is in.
     pub container: Option<String>,
     pub deprecated: bool,
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     /// None if the server gives only the file.
     pub range: Option<Range>,
 }
@@ -88,15 +88,16 @@ impl Client {
             search_scope: if libraries { "workspaceAndDependencies" } else { "workspace" }.into(),
             search_kind: if only_types { "onlyTypes" } else { "allSymbols" }.into(),
         });
+        let machine = self.machine();
         Some(async move {
             let found = response.await.inspect_err(|error| log::debug!("symbols: {error}")).ok().flatten();
-            found.map(symbols).unwrap_or_default()
+            found.map(|found| symbols(found, &machine)).unwrap_or_default()
         })
     }
 }
 
 /// `toWorkspaceSymbol`, each once.
-fn symbols(response: WorkspaceSymbolResponse) -> Vec<Symbol> {
+fn symbols(response: WorkspaceSymbolResponse, machine: &Machine) -> Vec<Symbol> {
     let is_deprecated = |tags: Option<Vec<SymbolTag>>| tags.is_some_and(|tags| tags.contains(&SymbolTag::DEPRECATED));
     #[allow(deprecated)]
     let found: Vec<_> = match response {
@@ -104,7 +105,7 @@ fn symbols(response: WorkspaceSymbolResponse) -> Vec<Symbol> {
             .into_iter()
             .filter_map(|found| {
                 Some(Symbol {
-                    path: uri_to_path(&found.location.uri)?,
+                    path: uri_to_path(&found.location.uri, machine)?,
                     range: Some(found.location.range),
                     deprecated: found.deprecated == Some(true) || is_deprecated(found.tags),
                     container: found.container_name,
@@ -121,7 +122,7 @@ fn symbols(response: WorkspaceSymbolResponse) -> Vec<Symbol> {
                     OneOf::Right(file) => (file.uri, None),
                 };
                 Some(Symbol {
-                    path: uri_to_path(&uri)?,
+                    path: uri_to_path(&uri, machine)?,
                     range,
                     deprecated: is_deprecated(found.tags),
                     container: found.container_name,
@@ -164,18 +165,18 @@ mod tests {
             {"name": "one", "kind": 12, "location": place},
             {"name": "remote", "kind": 5, "location": {"uri": "jar:///a", "range": range}},
         ]);
-        let found = symbols(serde_json::from_value(old).unwrap());
+        let found = symbols(serde_json::from_value(old).unwrap(), &Machine::Local);
         let [one] = &found[..] else { panic!("one symbol: {found:?}") };
         assert_eq!((one.name.as_str(), one.kind, one.container.as_deref(), one.deprecated), ("one", SymbolKind::FUNCTION, Some("a"), true));
         assert_eq!(
             (one.path.as_path(), one.range.map(|range| range.start)),
-            (std::path::Path::new("/p/a b.rs"), Some(Position::new(1, 2)))
+            (jolt_util::machine_path::MachinePath::new("/p/a b.rs"), Some(Position::new(1, 2)))
         );
         let new = json!([{"name": "Two", "kind": 5, "location": {"uri": "file:///p/b.rs"}, "tags": [1]}]);
-        let found = symbols(serde_json::from_value(new).unwrap());
+        let found = symbols(serde_json::from_value(new).unwrap(), &Machine::Local);
         assert_eq!(found.iter().map(|two| (two.range, two.deprecated)).collect::<Vec<_>>(), [(None, true)]);
         let member = json!([{"name": "Circle.Area", "kind": 6, "location": place, "containerName": "b.com/shapes"}]);
-        let found = symbols(serde_json::from_value(member).unwrap());
+        let found = symbols(serde_json::from_value(member).unwrap(), &Machine::Local);
         assert_eq!((found[0].name.as_str(), found[0].container.as_deref()), ("Area", Some("b.com/shapes.Circle")));
     }
 }

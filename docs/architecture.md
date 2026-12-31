@@ -59,12 +59,12 @@ IntelliJ's unscaled pixels map one to one to gpui's logical pixels: gpui applies
 | `jolt-env` | The login shell's environment, for the programs Jolt runs. No gpui dependency | `EnvironmentUtil.java`, `ShellEnvironmentReader.java` |
 | `jolt-update` | Looks for new versions of Jolt and installs them, or puts the old one back. No gpui dependency. `docs/distribution.md` has the reasons | New, but for `ExternalUpdateManager.java` |
 | `jolt-plugins` | Runs the WebAssembly plugins in `plugins/` (see Plugins below), in the project's worker. No gpui dependency | None |
-| `jolt-protocol` | What Jolt and the worker of a project say to each other, defined in Protobuf, and the paths of files on a worker's computer. No gpui dependency. `docs/remote.md` has the plan | None |
+| `jolt-protocol` | What Jolt and the worker of a project say to each other, defined in Protobuf. No gpui dependency. `docs/remote.md` has the plan | None |
 | `jolt-remote` | Connects to servers through `ssh`, and brings them the worker. `docs/remote.md` has the plan. No gpui dependency | None |
 | `jolt-worker` | Has a project's files and runs its programs, for local projects within Jolt. It is also a program for servers. `docs/remote.md` lists what it does so far. No gpui dependency | `git4idea`: `GitChangeProvider.java`, `GitStageTracker.kt` |
 | `jolt-text` | Texts of files, their encodings, search and replacement in them, and which files a text leads to, for the worker and the editor. No gpui dependency | `CharsetToolkit.java`, `FindManagerImpl.java`, `LoadTextUtil.java`, `FileReferenceCompletionImpl.java` |
 | `jolt-vcs-log` | The commits of the Git log: their graph, sorting, filters, collapsed branches, labels and users. No gpui dependency | `platform/vcs-log/graph`, `platform/vcs-log/impl` |
-| `jolt-util` | What both Jolt and the worker need: comparing and shortening texts. No dependencies | `StringUtil.java`, `NaturalComparator.java` |
+| `jolt-util` | What both Jolt and the worker need: comparing and shortening texts, and the paths of files on this computer and on servers (`machine_path`). No gpui dependency | `StringUtil.java`, `NaturalComparator.java` |
 | `jolt-command` | The `jolt` command for terminals on Windows, where Jolt itself has no console | None |
 | `jolt` | The application: startup, main menu, windows | `platform-impl` startup and the main menu action groups |
 

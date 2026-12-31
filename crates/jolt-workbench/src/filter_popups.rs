@@ -11,7 +11,6 @@
 //! The filters of the log and of a file's history (`VcsLogPopupComponent`s): each a component in the toolbar with its value, and
 //! the popups that choose one.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use chrono::Local;
@@ -21,6 +20,7 @@ use jolt_protocol::ReadGitLogUsers;
 use jolt_settings::LogProperties;
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::filter_component::FilterComponent;
+use jolt_util::machine_path::MachinePath;
 use jolt_vcs_log::LogRefs;
 
 use crate::log_data::LogData;
@@ -509,12 +509,12 @@ pub(crate) trait FilterOwner: Sized + 'static {
 
 /// `StructureFilterPopupComponent.text2Path` then `path2Text`: a typed path relative to `root`
 /// (an absolute one under it made relative), ending with a slash when it names a folder.
-fn structure_path(text: &str, root: Option<&Path>, cx: &App) -> String {
+fn structure_path(text: &str, root: Option<&MachinePath>, cx: &App) -> String {
     let folder = text.ends_with('/');
     let plain = text.trim_end_matches('/');
     let relative = match root {
-        Some(root) if Path::new(plain).is_absolute() => {
-            Path::new(plain).strip_prefix(root).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|_| plain.to_owned())
+        Some(root) if MachinePath::new(plain).is_absolute() => {
+            MachinePath::new(plain).strip_prefix(root).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|_| plain.to_owned())
         }
         _ => plain.to_owned(),
     };

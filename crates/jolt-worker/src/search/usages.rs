@@ -8,6 +8,7 @@ use jolt_protocol::{
     FileMatches, FindUsagesAt, LinePosition, MatchRows, PlaceInFile, SearchScope, SearchedFiles, Updates, UsagesFound, WorkerPath,
 };
 use jolt_text::unique_names;
+use jolt_util::machine_path::MachinePath;
 
 use super::changed_lines::ChangedLines;
 use super::scopes::{Listings, Scope};
@@ -54,7 +55,7 @@ pub fn find(request: FindUsagesAt, listings: &Listings, updates: &Updates<Usages
             continue;
         }
         updates.tell(UsagesFound::File(FileMatches {
-            name: unique_names::unique_name(&scope.project, path, same.iter().map(PathBuf::as_path)),
+            name: unique_names::unique_name(MachinePath::new(&scope.project), MachinePath::new(path), same.iter().map(MachinePath::new)),
             path: WorkerPath::of_this_computer(path),
             hash: hash(&doc),
             count: ranges.len(),

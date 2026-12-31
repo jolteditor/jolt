@@ -118,7 +118,7 @@ pub(crate) struct MergeRequest {
 }
 
 pub(crate) struct MergeDialog {
-    root: std::path::PathBuf,
+    root: jolt_util::machine_path::MachinePathBuf,
     branch: Entity<ComboBox>,
     pub options: Options<MergeOption>,
     message: Entity<Editor>,
@@ -129,7 +129,13 @@ pub(crate) struct MergeDialog {
 }
 
 impl MergeDialog {
-    pub fn new(repository: &Repository, info: &GitInfo, root: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        repository: &Repository,
+        info: &GitInfo,
+        root: jolt_util::machine_path::MachinePathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (refs, current) = (&info.refs, &info.head.branch);
         // `splitAndSortBranches`: meant to list the local branches first, but it knows the remote ones by a "remotes/" their
         // names don't have, so that all are sorted together.

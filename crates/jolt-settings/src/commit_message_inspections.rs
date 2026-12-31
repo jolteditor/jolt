@@ -5,10 +5,9 @@
 
 //! Which rules a project's commit messages are checked by.
 
-use std::path::Path;
-
 use gpui::{App, Global};
 use jolt_editor::{FieldMargin, Severity};
+use jolt_util::machine_path::MachinePath;
 use serde_json::{Value, json};
 
 use crate::ProjectProperties;
@@ -82,7 +81,7 @@ impl InspectionProfile {
         &mut self.0[inspection as usize]
     }
 
-    pub fn read(root: &Path) -> Self {
+    pub fn read(root: &MachinePath) -> Self {
         ProjectProperties::get(root, PROPERTY).map(|saved| Self::from_value(&saved)).unwrap_or_default()
     }
 
@@ -109,14 +108,14 @@ impl InspectionProfile {
         Value::Object(entries.into_iter().collect())
     }
 
-    pub fn write(self, root: &Path) {
+    pub fn write(self, root: &MachinePath) {
         if self != Self::read(root) {
             ProjectProperties::set(root, PROPERTY, self.to_value());
         }
     }
 
     /// `getBodyLimitSettings`: the margin of the message's field.
-    pub fn field_margin(&self, root: &Path) -> FieldMargin {
+    pub fn field_margin(&self, root: &MachinePath) -> FieldMargin {
         let body = self.of(MessageInspection::BodyLimit);
         FieldMargin {
             column: body.right_margin,

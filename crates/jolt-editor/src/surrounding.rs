@@ -558,7 +558,7 @@ mod tests {
         let parts: Vec<&str> = text.split('|').collect();
         let count = |text: &str| text.chars().count();
         let mut doc = Document::from_text(&parts.concat());
-        doc.set_language(std::path::Path::new(file));
+        doc.set_language(jolt_util::machine_path::MachinePath::new(file));
         doc.parse(None);
         let is_selected = parts.len() == 3;
         let mut range = count(parts[0])..count(parts[0]) + if is_selected { count(parts[1]) } else { 0 };

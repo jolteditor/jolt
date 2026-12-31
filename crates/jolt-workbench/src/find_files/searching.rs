@@ -2,7 +2,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -16,6 +15,7 @@ use jolt_protocol::{
     SearchedTexts, TextFound, UnsavedText, UsagesFound, Watching,
 };
 use jolt_settings::encodings;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::{FileChange, Hit};
 use crate::editor_area::disk;
@@ -25,18 +25,18 @@ use crate::workers;
 /// The texts of the files that are open in a project. The default is for where no file shows.
 #[derive(Clone, Default)]
 pub(crate) struct Buffers {
-    root: PathBuf,
-    texts: HashMap<PathBuf, Arc<Document>>,
+    root: MachinePathBuf,
+    texts: HashMap<MachinePathBuf, Arc<Document>>,
     /// Those that differ from what is saved.
-    unsaved: HashSet<PathBuf>,
+    unsaved: HashSet<MachinePathBuf>,
 }
 
 impl Buffers {
-    pub fn new(root: PathBuf) -> Self {
+    pub fn new(root: MachinePathBuf) -> Self {
         Self { root, texts: HashMap::new(), unsaved: HashSet::new() }
     }
 
-    pub fn add(&mut self, path: PathBuf, text: Arc<Document>, is_unsaved: bool) {
+    pub fn add(&mut self, path: MachinePathBuf, text: Arc<Document>, is_unsaved: bool) {
         if is_unsaved {
             self.unsaved.insert(path.clone());
         } else {
@@ -45,13 +45,13 @@ impl Buffers {
         self.texts.insert(path, text);
     }
 
-    pub fn remove(&mut self, path: &Path) {
+    pub fn remove(&mut self, path: &MachinePath) {
         self.texts.remove(path);
         self.unsaved.remove(path);
     }
 
     /// The text of a file: that of its editor, or as it is saved.
-    pub fn load(&self, path: &Path, cx: &mut App) -> BoxFuture<'static, Option<Arc<Document>>> {
+    pub fn load(&self, path: &MachinePath, cx: &mut App) -> BoxFuture<'static, Option<Arc<Document>>> {
         if let Some(text) = self.texts.get(path) {
             return futures::future::ready(Some(text.clone())).boxed();
         }
@@ -76,7 +76,7 @@ pub(super) fn next_listing() -> u64 {
 }
 
 /// Some of the files in a folder, as `project` has them.
-pub(crate) fn scope_of(folder: &Path, project: &Path, files: SearchedFiles) -> SearchScope {
+pub(crate) fn scope_of(folder: &MachinePath, project: &MachinePath, files: SearchedFiles) -> SearchScope {
     SearchScope {
         folder: workers::folder(folder),
         project: workers::folder(project),
@@ -94,7 +94,7 @@ pub(crate) struct TextSearch {
     pub pattern: Option<SearchPattern>,
     pub mask: String,
     /// The files that are searched first.
-    pub open: Vec<PathBuf>,
+    pub open: Vec<MachinePathBuf>,
     pub configuration: ConfigurationFiles,
     pub rows: MatchRows,
     /// Where the next page starts, after the first one.
@@ -107,7 +107,7 @@ impl TextSearch {
         &self,
         buffers: &Buffers,
         limit: usize,
-        shown: impl FnOnce(&Path) -> Vec<Range<usize>>,
+        shown: impl FnOnce(&MachinePath) -> Vec<Range<usize>>,
         cx: &mut App,
     ) -> Watching<FindText> {
         let goes_on_in = self.after.as_ref().filter(|after| after.taken > 0).map(|after| workers::path(&after.file));
@@ -127,7 +127,7 @@ impl TextSearch {
     }
 
     /// Whether the next page starts within the file.
-    pub fn goes_on_in(&self, path: &Path) -> bool {
+    pub fn goes_on_in(&self, path: &MachinePath) -> bool {
         self.after.as_ref().is_some_and(|after| after.taken > 0 && workers::path(&after.file) == path)
     }
 
@@ -154,9 +154,9 @@ impl TextSearch {
         cx: &mut AsyncApp,
     ) -> bool {
         let mut limit = first;
-        let mut last: Option<(PathBuf, Vec<Range<usize>>)> = None;
+        let mut last: Option<(MachinePathBuf, Vec<Range<usize>>)> = None;
         loop {
-            let shown = |path: &Path| last.take().filter(|(last, _)| last == path).map(|(_, places)| places).unwrap_or_default();
+            let shown = |path: &MachinePath| last.take().filter(|(last, _)| last == path).map(|(_, places)| places).unwrap_or_default();
             let mut page = cx.update(|cx| self.page(buffers, limit, shown, cx));
             loop {
                 let (files, end) = found_meanwhile(&mut page).await;
@@ -234,14 +234,14 @@ fn usages_of(file: FileMatches, file_icon: bool) -> impl Iterator<Item = Usage> 
 /// Asks for the usages at the places that a language server found.
 pub(super) fn ask_usages_at(
     places: Vec<jolt_lsp::Target>,
-    project: &Path,
+    project: &MachinePath,
     files: SearchedFiles,
     buffers: &Buffers,
     cx: &mut App,
 ) -> Watching<FindUsagesAt> {
     let position = |position: jolt_lsp::types::Position| LinePosition { line: position.line, character: position.character };
     let mut of_files: Vec<PlacesInFile> = Vec::new();
-    let mut indices: HashMap<PathBuf, usize> = HashMap::new();
+    let mut indices: HashMap<MachinePathBuf, usize> = HashMap::new();
     for place in places {
         let path = workers::folder(&place.path);
         let index = *indices.entry(place.path).or_insert_with(|| {
@@ -278,7 +278,7 @@ pub(crate) async fn take_usages(mut found: Watching<FindUsagesAt>, take: &mut im
 
 /// Where a usage to replace is, and the hash of the text it was found in. Without one it is found again.
 pub(crate) struct Place {
-    pub path: Arc<PathBuf>,
+    pub path: Arc<MachinePathBuf>,
     pub range: Range<usize>,
     pub stamp: Option<jolt_protocol::ContentHash>,
 }

@@ -3,16 +3,15 @@
 
 //! What language servers say can be folded in a file.
 
-use std::path::PathBuf;
-
 use gpui::{App, AppContext as _, Task, WeakEntity};
 use jolt_editor::{FoldingKind, FoldingProvider, FoldingRange};
+use jolt_util::machine_path::MachinePathBuf;
 
 use crate::language_servers::LanguageServers;
 
 pub(crate) struct Ranges {
     pub servers: WeakEntity<LanguageServers>,
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
 }
 
 impl FoldingProvider for Ranges {

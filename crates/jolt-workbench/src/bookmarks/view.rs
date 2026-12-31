@@ -9,7 +9,6 @@
 //! bookmarked lines has the same.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,6 +22,7 @@ use jolt_ui::splitter::Splitter;
 use jolt_ui::status_text::{StatusLine, status_lines};
 use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow, paint_element};
 use jolt_ui::{ActiveTheme as _, PerformAction};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::manager::{BUNDLE, BookmarksManager};
 use super::model::{Bookmark, GroupId};
@@ -46,12 +46,12 @@ pub(crate) enum BookmarksViewEvent {
     Go(Bookmark),
     /// Shows a file, at a line of it if there is one, without the focus, in the preview tab or not.
     Show {
-        path: PathBuf,
+        path: MachinePathBuf,
         line: Option<usize>,
         preview: bool,
     },
     ContextMenu(Point<Pixels>),
-    SelectInProject(PathBuf),
+    SelectInProject(MachinePathBuf),
     /// Enter or a double click was for the selected row (`EditSourceListener`).
     EditSource,
 }
@@ -84,7 +84,7 @@ impl EventEmitter<BookmarksViewEvent> for BookmarksView {}
 impl BookmarksView {
     pub fn new(
         is_popup: bool,
-        root: PathBuf,
+        root: MachinePathBuf,
         area: &Entity<EditorArea>,
         project_view: &Entity<ProjectView>,
         window: &mut Window,
@@ -258,7 +258,7 @@ impl BookmarksView {
 
     pub fn document_changed(
         &mut self,
-        path: &Path,
+        path: &MachinePath,
         source: &Entity<jolt_editor::Editor>,
         change: &jolt_editor::DocumentChange,
         cx: &mut App,
@@ -282,8 +282,8 @@ impl BookmarksView {
     }
 
     /// The files and folders that are selected (`VIRTUAL_FILE_ARRAY`).
-    pub(crate) fn selected_files(&self, cx: &App) -> Vec<PathBuf> {
-        let mut files: Vec<PathBuf> = Vec::new();
+    pub(crate) fn selected_files(&self, cx: &App) -> Vec<MachinePathBuf> {
+        let mut files: Vec<MachinePathBuf> = Vec::new();
         for file in self.selection(cx).iter().filter_map(NodeId::file) {
             if !files.iter().any(|other| other == file) {
                 files.push(file.to_path_buf());
@@ -325,7 +325,7 @@ impl BookmarksView {
     }
 
     /// Whether a bookmark is the file or a line of it, or a folder it is in (`BookmarksSelectInTarget.canSelect`).
-    pub(crate) fn has_file(&self, file: &Path) -> bool {
+    pub(crate) fn has_file(&self, file: &MachinePath) -> bool {
         self.listed.iter().flat_map(|(_, bookmarks)| bookmarks).any(|bookmark| match bookmark {
             Bookmark::File(path) => file.starts_with(path),
             Bookmark::Line(line) => line.path == file,
@@ -334,7 +334,7 @@ impl BookmarksView {
     }
 
     /// Selects a file's row, expanding the folders it is in.
-    pub(crate) fn select_file(&mut self, file: &Path, cx: &mut Context<Self>) {
+    pub(crate) fn select_file(&mut self, file: &MachinePath, cx: &mut Context<Self>) {
         self.started = true;
         loop {
             let tree = self.tree.read(cx);
@@ -468,7 +468,7 @@ impl BookmarksView {
 }
 
 /// The file that a row can open, and its line (`toOpenFileDescriptor`).
-fn place_of(id: &NodeId, rows: &Rows, cx: &App) -> Option<(PathBuf, Option<usize>)> {
+fn place_of(id: &NodeId, rows: &Rows, cx: &App) -> Option<(MachinePathBuf, Option<usize>)> {
     match id {
         NodeId::Bookmark(_, Bookmark::Line(line)) => Some((line.path.clone(), Some(line.line))),
         NodeId::Bookmark(_, Bookmark::File(path)) if !rows.is_folder(path, cx) => Some((path.clone(), None)),
@@ -478,7 +478,7 @@ fn place_of(id: &NodeId, rows: &Rows, cx: &App) -> Option<(PathBuf, Option<usize
 }
 
 /// The row of `file`, or the folder to look for it in.
-fn find_file(nodes: &[TreeNode<NodeId>], file: &Path) -> Option<NodeId> {
+fn find_file(nodes: &[TreeNode<NodeId>], file: &MachinePath) -> Option<NodeId> {
     nodes.iter().find_map(|node| match node.id.file() {
         None => find_file(&node.children, file),
         Some(path) if path == file => Some(node.id.clone()),

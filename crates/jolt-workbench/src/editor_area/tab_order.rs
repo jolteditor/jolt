@@ -63,10 +63,10 @@ impl EditorArea {
         &mut self,
         side: usize,
         active: Option<usize>,
-        path: PathBuf,
+        path: MachinePathBuf,
         preview: bool,
         place: Option<usize>,
-        load: impl FnOnce(&Path) -> TabContent,
+        load: impl FnOnce(&MachinePath) -> TabContent,
     ) -> usize {
         let is_open = self.tabs.iter().any(|tab| tab.path == path);
         // A preview takes the place of the one before it.
@@ -126,20 +126,20 @@ mod tests {
     use super::*;
     use gpui::{TestAppContext, WindowHandle};
 
-    fn area(root: &Path, cx: &mut TestAppContext) -> WindowHandle<EditorArea> {
+    fn area(root: &MachinePath, cx: &mut TestAppContext) -> WindowHandle<EditorArea> {
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
         let root = root.to_owned();
         cx.add_window(|_, cx| EditorArea::new(root, cx))
     }
 
-    fn project() -> (tempfile::TempDir, PathBuf) {
+    fn project() -> (tempfile::TempDir, MachinePathBuf) {
         let folder = tempfile::tempdir().expect("a folder");
         let root = folder.path().canonicalize().expect("its path");
         for name in ["a", "b", "c", "d", "e"] {
             std::fs::write(root.join(name), format!("{name}\n")).expect("a file");
         }
-        jolt_settings::ProjectProperties::keep_in_memory(&root);
-        (folder, root)
+        jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(&root));
+        (folder, root.into())
     }
 
     fn open(area: &mut EditorArea, names: &[&str], window: &mut Window, cx: &mut Context<EditorArea>) {

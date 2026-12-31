@@ -5,7 +5,6 @@
 
 //! What is done to files once they were saved, by their language servers; they are saved again after it.
 
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -13,6 +12,7 @@ use gpui::{App, AsyncWindowContext, Context, Entity, WeakEntity, Window};
 use jolt_editor::{Document, Editor};
 use jolt_settings::actions_on_save::{ActionsOnSave, ApplicableTypes, FileTypeChoice, TypedAction};
 use jolt_ui::popup_menu::ActionTexts;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::editor_area::Base;
 use crate::file_type;
@@ -23,7 +23,7 @@ use crate::layout_code::{Part, Step, lay_out_editor};
 
 /// A file with what to do to it.
 struct Work {
-    path: PathBuf,
+    path: MachinePathBuf,
     editor: Entity<Editor>,
     /// Its text when it was saved.
     text: Arc<Document>,
@@ -40,7 +40,7 @@ fn is_on(step: Step, actions: &ActionsOnSave, file_type: &str) -> bool {
 
 impl LanguageServers {
     /// Does what the project's settings say to files that were just saved, one after another (`runActionsOnSave`).
-    pub(crate) fn act_on_save(&self, saved: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn act_on_save(&self, saved: &[MachinePathBuf], window: &mut Window, cx: &mut Context<Self>) {
         let actions = ActionsOnSave::of(self.root());
         // `FormatOnSaveAction`: only in a project with version control (`VcsFacade.hasActiveVcss`).
         let only_changed_lines = actions.only_changed_lines && Repository::discover(self.root(), cx).is_some();
@@ -117,7 +117,7 @@ async fn act_on(
 }
 
 /// The types of files for which some server has the action, as far as is known: one that doesn't run may have it.
-fn applicable_types(root: &Path, action: TypedAction, cx: &App) -> Vec<FileTypeChoice> {
+fn applicable_types(root: &MachinePath, action: TypedAction, cx: &App) -> Vec<FileTypeChoice> {
     let step = match action {
         TypedAction::Format => Step::Reformat,
         TypedAction::OptimizeImports => Step::OptimizeImports,

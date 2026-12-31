@@ -234,7 +234,7 @@ mod tests {
     fn at(name: &str, text: &str) -> Vec<&'static str> {
         let at = text.chars().position(|c| c == '|').unwrap();
         let mut doc = Document::from_text(&text.replace('|', "ab"));
-        doc.set_language(std::path::Path::new(name));
+        doc.set_language(jolt_util::machine_path::MachinePath::new(name));
         doc.parse(None);
         applicable(&doc, at..at + 2)
     }

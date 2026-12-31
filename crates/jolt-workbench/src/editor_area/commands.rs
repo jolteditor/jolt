@@ -71,7 +71,7 @@ struct TextStep {
 pub(super) type TextChange = Box<dyn FnOnce(&mut Editor, &mut Context<Editor>)>;
 
 /// What to replace in a document, each at its place in the text before all of them.
-type Edits<Edit> = Vec<(PathBuf, Entity<Editor>, Vec<(std::ops::Range<usize>, Edit)>)>;
+type Edits<Edit> = Vec<(MachinePathBuf, Entity<Editor>, Vec<(std::ops::Range<usize>, Edit)>)>;
 
 /// What stands in the way of undoing or redoing a command.
 #[derive(Default)]
@@ -79,7 +79,7 @@ struct Obstacles {
     /// Files changed since (`collectClashingActions`).
     changed: Vec<Stored>,
     /// Files of which too little is known (`isUndoable`).
-    not_undoable: Vec<PathBuf>,
+    not_undoable: Vec<MachinePathBuf>,
 }
 
 /// Goes on once it is known how something went.
@@ -87,7 +87,7 @@ type Then<A> = Box<dyn FnOnce(&mut EditorArea, A, &mut Window, &mut Context<Edit
 
 /// The changes of a language server to texts, as they are at the end of what it does to files, by the file.
 #[derive(Default)]
-struct TextEdits(Vec<(PathBuf, Vec<FileEdit>)>);
+struct TextEdits(Vec<(MachinePathBuf, Vec<FileEdit>)>);
 
 impl TextEdits {
     /// `done` has what was done for each change of files.
@@ -270,10 +270,10 @@ impl EditorArea {
     pub(crate) fn edit_files(
         &mut self,
         name: &str,
-        files: Vec<(PathBuf, Arc<Document>, Vec<(std::ops::Range<usize>, String)>)>,
+        files: Vec<(MachinePathBuf, Arc<Document>, Vec<(std::ops::Range<usize>, String)>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<PathBuf> {
+    ) -> Vec<MachinePathBuf> {
         let (mut edits, mut missed) = (Vec::new(), Vec::new());
         for (path, text, replaced) in files {
             match self.document_editor(&path, super::disk::Read::text(text.clone()), window, cx) {
@@ -317,8 +317,8 @@ impl EditorArea {
         name: &str,
         asks: bool,
         files: Done,
-        edits: Vec<(PathBuf, Entity<Editor>, Vec<(std::ops::Range<usize>, String)>)>,
-        live: Option<(PathBuf, usize, String)>,
+        edits: Vec<(MachinePathBuf, Entity<Editor>, Vec<(std::ops::Range<usize>, String)>)>,
+        live: Option<(MachinePathBuf, usize, String)>,
         cx: &mut Context<Self>,
     ) {
         let used = self.used_document(cx);
@@ -494,7 +494,7 @@ impl EditorArea {
     pub(crate) fn create(
         &mut self,
         name: &str,
-        path: &Path,
+        path: &MachinePath,
         is_folder: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -511,7 +511,7 @@ impl EditorArea {
     pub(super) fn create_file(
         &mut self,
         name: &str,
-        path: &Path,
+        path: &MachinePath,
         text: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -553,12 +553,12 @@ impl EditorArea {
     pub(super) fn rename_files(
         &mut self,
         name: &str,
-        files: Vec<(PathBuf, PathBuf)>,
+        files: Vec<(MachinePathBuf, MachinePathBuf)>,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Result<(), String>, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let rename = |(old, new): (PathBuf, PathBuf)| rename(&old, &new, false);
+        let rename = |(old, new): (MachinePathBuf, MachinePathBuf)| rename(&old, &new, false);
         let actions = files.into_iter().map(rename).collect();
         self.run_actions(name, false, actions, window, cx, |this, failed, window, cx| then(this, first_of(failed), window, cx));
     }
@@ -566,7 +566,7 @@ impl EditorArea {
     /// Renames or moves files up to one that can't be, with nothing to undo. Those that are to be overwritten have `true`.
     pub(crate) fn relocate_files(
         &mut self,
-        files: Vec<(PathBuf, PathBuf, bool)>,
+        files: Vec<(MachinePathBuf, MachinePathBuf, bool)>,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Result<(), String>, &mut Window, &mut Context<Self>) + 'static,
@@ -589,10 +589,10 @@ impl EditorArea {
     pub(crate) fn delete_files(
         &mut self,
         name: &str,
-        paths: &[PathBuf],
+        paths: &[MachinePathBuf],
         window: &mut Window,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Result<(), (PathBuf, String)>, &mut Window, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, Result<(), (MachinePathBuf, String)>, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let (name, paths) = (name.to_owned(), paths.to_vec());
         self.save_under(&paths.clone(), window, cx, move |this, unsaved, window, cx| {
@@ -990,7 +990,7 @@ fn first_of(failed: Option<(usize, String)>) -> Result<(), String> {
     failed.map_or(Ok(()), |(_, error)| Err(error))
 }
 
-fn rename(old: &Path, new: &Path, overwrite: bool) -> FileAction {
+fn rename(old: &MachinePath, new: &MachinePath, overwrite: bool) -> FileAction {
     let if_exists = if overwrite { IfFileExists::Overwrite } else { IfFileExists::Fail };
     FileAction::Rename { old: workers::folder(old), new: workers::folder(new), if_exists }
 }

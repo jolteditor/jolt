@@ -10,13 +10,13 @@
 //! its own support, which name what is looked for; those of a language server's in IntelliJ give
 //! its place only.
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use gpui::{App, Entity, WeakEntity};
 use jolt_editor::Editor;
 use jolt_ui::popup_menu::ActionTexts;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::model::Target;
 use crate::find_files::UsageScope;
@@ -26,7 +26,7 @@ use crate::language_servers::LanguageServers;
 pub(crate) struct LanguageUsages {
     pub servers: WeakEntity<LanguageServers>,
     /// The place asked about, which follows the changes of its file.
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     pub offset: usize,
     /// The word there.
     pub name: String,
@@ -40,7 +40,7 @@ pub(crate) struct LanguageUsages {
 
 impl LanguageUsages {
     /// The usages of the word at the caret.
-    pub fn at_caret(servers: WeakEntity<LanguageServers>, path: &Path, editor: &Entity<Editor>, cx: &App) -> Option<Self> {
+    pub fn at_caret(servers: WeakEntity<LanguageServers>, path: &MachinePath, editor: &Entity<Editor>, cx: &App) -> Option<Self> {
         let editor = editor.read(cx);
         let (document, offset) = (editor.document(), editor.caret_offset());
         let name = jolt_lsp::word_at(document.rope(), offset)?;

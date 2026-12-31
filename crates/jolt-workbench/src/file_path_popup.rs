@@ -3,11 +3,10 @@
 
 //! Navigate | File Path: a file and the folders it is in, any of which the system's file manager can show.
 
-use std::path::{Path, PathBuf};
-
 use gpui::{Context, Pixels, Point, SharedString, Window};
 use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
 use jolt_ui::popup_menu::ContextMenu;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 pub(crate) const ACTION: &str = "ShowFilePath";
 
@@ -31,7 +30,7 @@ impl PopupPlace {
 }
 
 /// `VirtualFile.getPresentableName`: a root's is its path.
-fn presentable_name(path: &Path) -> String {
+fn presentable_name(path: &MachinePath) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
 }
 
@@ -39,14 +38,14 @@ fn presentable_name(path: &Path) -> String {
 pub(crate) fn show<V: 'static>(
     view: &mut V,
     menu: fn(&mut V) -> &mut ContextMenu,
-    path: &Path,
+    path: &MachinePath,
     name: Option<&SharedString>,
     place: PopupPlace,
     window: &mut Window,
     cx: &mut Context<V>,
 ) {
-    let paths: Vec<PathBuf> = path.ancestors().filter(|_| name.is_none()).map(Path::to_path_buf).collect();
-    let entry = |(index, path): (usize, &PathBuf)| {
+    let paths: Vec<MachinePathBuf> = path.ancestors().filter(|_| name.is_none()).map(MachinePath::to_path_buf).collect();
+    let entry = |(index, path): (usize, &MachinePathBuf)| {
         let icon = if crate::files::is_folder(path, cx) { jolt_icons::expui::nodes::FOLDER } else { crate::file_type::file_icon_for(path) };
         ListEntry::Item(ListItem::new(index.to_string(), presentable_name(path)).icon(icon))
     };

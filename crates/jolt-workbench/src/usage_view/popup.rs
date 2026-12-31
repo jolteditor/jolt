@@ -10,7 +10,6 @@
 //! The Show Usages popup: the usages of the name at the caret, listed over the editor.
 
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -36,6 +35,7 @@ use jolt_ui::table::{CellState, Table, TableColumn, TableEvent, TableLook};
 use jolt_ui::text_metrics::{java_string_width, java_text_width};
 use jolt_ui::window_mouse::{WindowMouse, resize_zones};
 use jolt_ui::{ActionButton, ActionButtonWithText, ActiveTheme as _, FontMetrics};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::filters::{self, FILTERS, Filters};
@@ -156,7 +156,7 @@ impl Row {
 }
 
 /// The rows of `usages`, those of one line together if `merge`.
-fn usage_rows(usages: &[Usage], merge: bool, caret: Option<(&Path, usize)>) -> Vec<Row> {
+fn usage_rows(usages: &[Usage], merge: bool, caret: Option<(&MachinePath, usize)>) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     for usage in usages {
         let current =
@@ -177,7 +177,7 @@ pub(crate) struct ShowUsages {
     source: SearchSource,
     scope: usize,
     /// Where the caret was.
-    caret: (PathBuf, usize),
+    caret: (MachinePathBuf, usize),
     area: WeakEntity<EditorArea>,
     editor: Entity<Editor>,
     /// The project's window, which the popup is over.
@@ -1387,7 +1387,7 @@ mod tests {
     fn usages_of_a_line_share_a_row() {
         let usages = [usage("/a", 1, 10), usage("/a", 1, 20), usage("/a", 2, 30), usage("/b", 2, 30)];
         let shown = |merge| {
-            let rows = usage_rows(&usages, merge, Some((Path::new("/a"), 23)));
+            let rows = usage_rows(&usages, merge, Some((MachinePath::new("/a"), 23)));
             let shown = rows.iter().map(|row| match row {
                 Row::Usage(usages, current) => (usages.len(), *current),
                 Row::Text(..) => unreachable!(),

@@ -26,7 +26,7 @@ const VCS: &str = "messages.VcsBundle";
 const UI: &str = "messages.UIBundle";
 
 /// The staging tree's selection: its files, with the kind each is listed as, its status and its path from the repository root.
-type StageFiles = Vec<(Kind, Option<jolt_git::FileStatus>, PathBuf)>;
+type StageFiles = Vec<(Kind, Option<jolt_git::FileStatus>, MachinePathBuf)>;
 
 const COMPARE_ON_DOUBLE_CLICK: &str = "CommitView.ShowOnDoubleClick.EditorPreview";
 const OPEN_ON_DOUBLE_CLICK: &str = "CommitView.ShowOnDoubleClick.Source";
@@ -130,9 +130,9 @@ impl Workbench {
     }
 
     /// Whose state in git the selected changes' actions go by: one file's own, that of the project's folder for more.
-    fn changes_subject(&self, cx: &App) -> PathBuf {
+    fn changes_subject(&self, cx: &App) -> MachinePathBuf {
         let view = self.commit_view.read(cx);
-        <[PathBuf; 1]>::try_from(view.changes_selection(cx).files()).map_or_else(|_| view.root().to_path_buf(), |[file]| file)
+        <[MachinePathBuf; 1]>::try_from(view.changes_selection(cx).files()).map_or_else(|_| view.root().to_path_buf(), |[file]| file)
     }
 
     /// `info` is about [`Self::changes_subject`].
@@ -275,10 +275,10 @@ impl Workbench {
     }
 
     /// `ScheduleForAdditionAction.Manager.performUnversionedFilesAddition`: `git add` of the selected files, once all is saved.
-    pub(super) fn add_to_vcs(&mut self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn add_to_vcs(&mut self, files: &[MachinePathBuf], window: &mut Window, cx: &mut Context<Self>) {
         let Some(repository) = self.commit_view.read(cx).repository().cloned() else { return };
         let root = repository.root().to_path_buf();
-        let paths: Vec<PathBuf> = files.iter().filter_map(|file| Some(file.strip_prefix(&root).ok()?.to_path_buf())).collect();
+        let paths: Vec<MachinePathBuf> = files.iter().filter_map(|file| Some(file.strip_prefix(&root).ok()?.to_path_buf())).collect();
         if paths.is_empty() {
             return;
         }
@@ -301,7 +301,7 @@ impl Workbench {
     }
 
     /// `AnnotateToggleAction` on a file: its editor opens and toggles the annotation.
-    pub(super) fn annotate(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn annotate(&mut self, path: MachinePathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if crate::files::is_folder(&path, cx) {
             return;
         }
@@ -312,14 +312,14 @@ impl Workbench {
     }
 
     /// `OpenInEditorAction.openEditor`: the files in the editor, the first one last to be selected.
-    pub(super) fn edit_files(&mut self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn edit_files(&mut self, files: &[MachinePathBuf], window: &mut Window, cx: &mut Context<Self>) {
         for file in files.iter().filter(|file| crate::files::is_file(file, cx)).collect::<Vec<_>>() {
             self.editors.update(cx, |editors, cx| editors.open(file.clone(), window, cx));
         }
     }
 
     /// `VirtualFileDeleteProvider.deleteElement`: asks only for files the trash can't take.
-    pub(crate) fn delete_to_trash(&mut self, mut files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn delete_to_trash(&mut self, mut files: Vec<MachinePathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         files.sort();
         if files.is_empty() {
             return;
@@ -334,7 +334,7 @@ impl Workbench {
     }
 
     /// For files that the trash can't take.
-    fn confirm_deletion(&mut self, files: Vec<PathBuf>, command: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_deletion(&mut self, files: Vec<MachinePathBuf>, command: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(first) = files.first() else { return };
         // `createConfirmationMessage`: the changes are files.
         let text = match files.len() {
@@ -372,7 +372,7 @@ impl Workbench {
         use crate::specific_files_dialog::{SpecificFilesDialog, SpecificFilesEvent};
         use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
         let (view, project) = (self.commit_view.read(cx), self.root.clone());
-        let (root, files) = (view.absolute_path(Path::new("")), view.other_files(kind));
+        let (root, files) = (view.absolute_path(MachinePath::new("")), view.other_files(kind));
         let content = cx.new(|cx| SpecificFilesDialog::new(kind, root, project, files, cx));
         // `ChangeListAdapter.changeListUpdateDone`.
         let shown = content.downgrade();
@@ -434,7 +434,7 @@ impl Workbench {
     fn stage_context(&self, files: &StageFiles, cx: &App) -> StageContext {
         let has = |kind: Kind| files.iter().any(|(k, ..)| *k == kind);
         let view = self.commit_view.read(cx);
-        let has_history = |(kind, status, path): &(Kind, Option<jolt_git::FileStatus>, PathBuf)| {
+        let has_history = |(kind, status, path): &(Kind, Option<jolt_git::FileStatus>, MachinePathBuf)| {
             *path == files[0].2 && *kind != Kind::Untracked && *status != Some(jolt_git::FileStatus::Added)
         };
         StageContext {
@@ -474,7 +474,7 @@ impl Workbench {
             return;
         }
         // `StagingAreaOperation`s on the files of their kinds.
-        let paths = |kinds: &[Kind]| -> Vec<PathBuf> {
+        let paths = |kinds: &[Kind]| -> Vec<MachinePathBuf> {
             files.iter().filter(|(kind, ..)| kinds.contains(kind)).map(|(.., path)| path.clone()).collect()
         };
         match id {

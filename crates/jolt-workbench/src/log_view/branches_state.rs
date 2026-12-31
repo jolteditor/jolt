@@ -4,11 +4,11 @@
 //! What is open and selected in the tree of branches, which is kept for the project (`BranchesTreeStateHolder`).
 
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use gpui::Context;
 use jolt_settings::ProjectProperties;
 use jolt_ui::tree::Tree;
+use jolt_util::machine_path::MachinePath;
 use serde_json::json;
 
 use super::GitLogView;
@@ -27,13 +27,13 @@ impl BranchesState {
         Self { expanded: tree.expanded().iter().cloned().collect(), selected: tree.selection_order() }
     }
 
-    fn kept(project_root: &Path) -> Option<Self> {
+    fn kept(project_root: &MachinePath) -> Option<Self> {
         let kept = ProjectProperties::get(project_root, KEY)?;
         let texts = |name: &str| serde_json::from_value(kept[name].clone()).ok();
         Some(Self { expanded: BTreeSet::from_iter(texts("expanded")?), selected: texts("selected")? })
     }
 
-    fn keep(&self, project_root: &Path) {
+    fn keep(&self, project_root: &MachinePath) {
         ProjectProperties::set(project_root, KEY, json!({ "expanded": self.expanded, "selected": self.selected }));
     }
 
@@ -91,16 +91,16 @@ mod tests {
     fn another_log_has_the_branches_as_they_were_left(cx: &mut TestAppContext) {
         let (_folder, repository) = crate::test_support::repository(&[("a.txt", "a\n")]);
         let root = repository.root().to_owned();
-        ProjectProperties::keep_in_memory(&root);
+        ProjectProperties::keep_in_memory(MachinePath::new(&root));
         for name in ["fix/one", "topic/two"] {
-            crate::test_support::git(&root, &["branch", name]);
+            crate::test_support::git(MachinePath::new(&root), &["branch", name]);
         }
         cx.update(|cx| {
             jolt_ui::init("Islands Dark", cx).expect("the theme");
             crate::test_support::load_texts(cx);
         });
         let open = |cx: &mut TestAppContext| {
-            let view = cx.new(|cx| GitLogView::new(root.clone(), cx));
+            let view = cx.new(|cx| GitLogView::new(root.clone().into(), cx));
             view.update(cx, |view, cx| view.refresh(cx));
             cx.run_until_parked();
             view
@@ -113,7 +113,7 @@ mod tests {
         };
         let view = open(cx);
         assert_eq!(state(&view, cx), ("Local Local/fix Local/topic".to_owned(), String::new()));
-        assert!(BranchesState::kept(&root).is_none());
+        assert!(BranchesState::kept(MachinePath::new(&root)).is_none());
 
         let tree = view.read_with(cx, |view, _| view.branches_tree.clone());
         tree.update(cx, |tree, cx| tree.set_expanded("Local/fix".into(), false, cx));

@@ -10,10 +10,10 @@
 //! which blink when their key is chosen.
 
 use std::ops::Range;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use jolt_theme::EditorColorsScheme;
+use jolt_util::machine_path::MachinePathBuf;
 
 use super::diagnostics::{Folded, PaintedDiagnostic, Place};
 use super::*;
@@ -48,7 +48,7 @@ impl SampleMark {
 pub struct ColorSample {
     pub text: String,
     /// The name of a file in its language, or none for plain text.
-    pub file: Option<PathBuf>,
+    pub file: Option<MachinePathBuf>,
     pub marks: Vec<SampleMark>,
     /// What is folded, with itself as the placeholder.
     pub folded: Option<Range<usize>>,

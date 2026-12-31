@@ -194,7 +194,8 @@ pub fn update_now(cx: &mut App) -> Result<(), String> {
                     return log::error!("cannot update: not everything could be saved");
                 }
                 log::info!("restarting to install Jolt {}", ready.version);
-                let projects = jolt_workbench::projects_to_reopen(cx).into_iter().map(Into::into);
+                let projects =
+                    jolt_workbench::projects_to_reopen(cx).into_iter().map(jolt_util::machine_path::MachinePathBuf::into_os_string);
                 match updater.install(ready, std::iter::once(REOPEN.into()).chain(projects).collect()) {
                     Ok(()) => cx.quit(),
                     Err(error) => log::error!("cannot update: {error:#}"),

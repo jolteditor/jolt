@@ -4,8 +4,7 @@
 //! The commit messages that a project keeps: the last ones committed, and those that wait in the fields. And what its version
 //! control does, and asks before.
 
-use std::path::Path;
-
+use jolt_util::machine_path::MachinePath;
 use serde_json::{Value, json};
 
 use crate::ProjectProperties;
@@ -80,11 +79,11 @@ impl VcsOption {
     }
 }
 
-pub fn is_on(root: &Path, option: VcsOption) -> bool {
+pub fn is_on(root: &MachinePath, option: VcsOption) -> bool {
     read(root)[option.key()].as_bool().unwrap_or_else(|| option.default())
 }
 
-pub fn set_on(root: &Path, option: VcsOption, on: bool) {
+pub fn set_on(root: &MachinePath, option: VcsOption, on: bool) {
     if is_on(root, option) != on {
         write(root, option.key(), on.into());
     }
@@ -120,11 +119,11 @@ impl VcsNumber {
     }
 }
 
-pub fn number(root: &Path, number: VcsNumber) -> i64 {
+pub fn number(root: &MachinePath, number: VcsNumber) -> i64 {
     read(root)[number.key()].as_i64().unwrap_or_else(|| number.default())
 }
 
-pub fn set_number(root: &Path, which: VcsNumber, value: i64) {
+pub fn set_number(root: &MachinePath, which: VcsNumber, value: i64) {
     if number(root, which) != value {
         write(root, which.key(), value.into());
     }
@@ -164,7 +163,7 @@ impl FileQuestion {
     }
 }
 
-pub fn confirmation(root: &Path, question: FileQuestion) -> Confirmation {
+pub fn confirmation(root: &MachinePath, question: FileQuestion) -> Confirmation {
     match read(root)[question.key()].as_bool() {
         None => Confirmation::Ask,
         Some(true) => Confirmation::Always,
@@ -172,7 +171,7 @@ pub fn confirmation(root: &Path, question: FileQuestion) -> Confirmation {
     }
 }
 
-pub fn set_confirmation(root: &Path, question: FileQuestion, confirmation: Confirmation) {
+pub fn set_confirmation(root: &MachinePath, question: FileQuestion, confirmation: Confirmation) {
     let value = match confirmation {
         Confirmation::Ask => None,
         Confirmation::Always => Some(true),
@@ -184,35 +183,35 @@ pub fn set_confirmation(root: &Path, question: FileQuestion, confirmation: Confi
 }
 
 /// Whether Update Project shows its options first (`VcsConfiguration.StandardOption.UPDATE`).
-pub fn shows_update_options(root: &Path) -> bool {
+pub fn shows_update_options(root: &MachinePath) -> bool {
     ProjectProperties::get(root, UPDATE_OPTIONS).and_then(|value| value.as_bool()).unwrap_or(true)
 }
 
-pub fn set_shows_update_options(root: &Path, shows: bool) {
+pub fn set_shows_update_options(root: &MachinePath, shows: bool) {
     if shows_update_options(root) != shows {
         ProjectProperties::set(root, UPDATE_OPTIONS, shows.into());
     }
 }
 
 /// Whether a patch that was created shows in the system's file manager; none is to ask.
-pub fn shows_created_patch(root: &Path) -> Option<bool> {
+pub fn shows_created_patch(root: &MachinePath) -> Option<bool> {
     read(root)[SHOW_PATCH].as_bool()
 }
 
-pub fn set_shows_created_patch(root: &Path, shows: Option<bool>) {
+pub fn set_shows_created_patch(root: &MachinePath, shows: Option<bool>) {
     write(root, SHOW_PATCH, shows.into());
 }
 
-fn read(root: &Path) -> Value {
+fn read(root: &MachinePath) -> Value {
     ProjectProperties::get(root, PROPERTY).filter(Value::is_object).unwrap_or_else(|| json!({}))
 }
 
 /// A message that is being written, which every worktree has its own of.
-fn draft(root: &Path, key: &str) -> Option<String> {
+fn draft(root: &MachinePath, key: &str) -> Option<String> {
     Some(ProjectProperties::get_own(root, PROPERTY)?[key].as_str()?.to_owned())
 }
 
-fn write_draft(root: &Path, key: &str, text: &str) {
+fn write_draft(root: &MachinePath, key: &str, text: &str) {
     if draft(root, key).as_deref() != Some(text) {
         let mut saved = ProjectProperties::get_own(root, PROPERTY).filter(Value::is_object).unwrap_or_else(|| json!({}));
         saved[key] = text.into();
@@ -221,7 +220,7 @@ fn write_draft(root: &Path, key: &str, text: &str) {
 }
 
 /// Writes the project's file only for a new value.
-fn write(root: &Path, key: &str, value: Value) {
+fn write(root: &MachinePath, key: &str, value: Value) {
     let mut saved = read(root);
     if saved[key] != value {
         saved[key] = value;
@@ -230,17 +229,17 @@ fn write(root: &Path, key: &str, value: Value) {
 }
 
 /// `getRecentMessages`, the last one last.
-pub fn recent_messages(root: &Path) -> Vec<String> {
+pub fn recent_messages(root: &MachinePath) -> Vec<String> {
     let saved = read(root);
     saved[MESSAGES].as_array().into_iter().flatten().filter_map(|message| Some(message.as_str()?.to_owned())).collect()
 }
 
-pub fn has_recent_messages(root: &Path) -> bool {
+pub fn has_recent_messages(root: &MachinePath) -> bool {
     read(root)[MESSAGES].as_array().is_some_and(|messages| !messages.is_empty())
 }
 
 /// `saveCommitMessage`.
-pub fn save_commit_message(root: &Path, message: &str) {
+pub fn save_commit_message(root: &MachinePath, message: &str) {
     write_draft(root, LAST_MESSAGE, message);
     if !message.trim().is_empty() {
         write(root, MESSAGES, json!(with(recent_messages(root), message)));
@@ -248,7 +247,7 @@ pub fn save_commit_message(root: &Path, message: &str) {
 }
 
 /// `replaceMessage`: a commit has another message now.
-pub fn replace_commit_message(root: &Path, old: &str, new: &str) {
+pub fn replace_commit_message(root: &MachinePath, old: &str, new: &str) {
     if last_commit_message(root).as_deref() == Some(old) {
         set_last_commit_message(root, new);
     }
@@ -274,28 +273,28 @@ fn with(mut messages: Vec<String>, message: &str) -> Vec<String> {
     messages
 }
 
-pub fn last_commit_message(root: &Path) -> Option<String> {
+pub fn last_commit_message(root: &MachinePath) -> Option<String> {
     draft(root, LAST_MESSAGE)
 }
 
-pub fn set_last_commit_message(root: &Path, message: &str) {
+pub fn set_last_commit_message(root: &MachinePath, message: &str) {
     write_draft(root, LAST_MESSAGE, message);
 }
 
 /// `getTempChunkCommitMessage`: the message in the popup of a change's marker.
-pub fn chunk_commit_message(root: &Path) -> String {
+pub fn chunk_commit_message(root: &MachinePath) -> String {
     draft(root, CHUNK_MESSAGE).unwrap_or_default()
 }
 
-pub fn set_chunk_commit_message(root: &Path, message: &str) {
+pub fn set_chunk_commit_message(root: &MachinePath, message: &str) {
     write_draft(root, CHUNK_MESSAGE, message);
 }
 
-pub fn change_list_comment(root: &Path) -> String {
+pub fn change_list_comment(root: &MachinePath) -> String {
     draft(root, COMMENT).unwrap_or_default()
 }
 
-pub fn set_change_list_comment(root: &Path, comment: &str) {
+pub fn set_change_list_comment(root: &MachinePath, comment: &str) {
     write_draft(root, COMMENT, comment);
 }
 

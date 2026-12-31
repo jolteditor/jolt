@@ -13,7 +13,6 @@
 
 use std::cell::Cell;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use futures::channel::oneshot;
@@ -32,6 +31,7 @@ use jolt_ui::rich_label::RichLabel;
 use jolt_ui::scrollbar::scroll_pane_minimum_size;
 use jolt_ui::size_aware::size_aware;
 use jolt_ui::{ActionButton, ActiveTheme as _};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::change_diff::ChangeRequest;
 use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, TreeKind, browser_panel, browser_size, show_dialog_menu};
@@ -128,18 +128,20 @@ impl Operation {
 
     /// `showSmartOperationDialog`.
     async fn ask(&self, blocked: &Overwritten, cx: &mut AsyncApp) -> Choice {
-        let files: HashSet<PathBuf> = blocked.files.iter().map(PathBuf::from).collect();
+        let files: HashSet<MachinePathBuf> = blocked.files.iter().map(MachinePathBuf::from).collect();
         let repository = self.repository.clone();
         // `GitUtil.findLocalChangesForPaths`.
         let changes = {
             let files = files.clone();
             let changes =
                 cx.background_spawn(async move { repository.status(false).await.map(|status| status.changes).unwrap_or_default() });
-            let is_blocked =
-                |change: &Change| files.contains(&change.path) || change.old_path.as_ref().is_some_and(|old| files.contains(old));
+            let is_blocked = |change: &Change| {
+                files.contains(MachinePath::new(&change.path))
+                    || change.old_path.as_ref().is_some_and(|old| files.contains(MachinePath::new(old)))
+            };
             changes.await.into_iter().filter(is_blocked).collect::<Vec<_>>()
         };
-        let mut paths: Vec<PathBuf> = files.into_iter().collect();
+        let mut paths: Vec<MachinePathBuf> = files.into_iter().collect();
         paths.sort();
         let (answer, answered) = oneshot::channel();
         self.in_window(cx, |this, window, cx| self.show_question(this, changes, paths, answer, window, cx));
@@ -150,7 +152,7 @@ impl Operation {
         &self,
         workbench: &Workbench,
         changes: Vec<Change>,
-        paths: Vec<PathBuf>,
+        paths: Vec<MachinePathBuf>,
         answer: oneshot::Sender<Choice>,
         window: &mut Window,
         cx: &mut Context<Workbench>,
@@ -215,7 +217,7 @@ impl Operation {
         let title = message(GIT, "notification.title.untracked.files.prevent.operation", &[&capitalize(&self.name)], cx);
         let content = message(GIT, "notification.content.untracked.files.prevent.operation.move.or.commit", &[&self.name, ""], cx);
         let mut notification = error(&title, "untracked.files.overwritten", content);
-        let files: Vec<PathBuf> = blocked.files.iter().map(PathBuf::from).collect();
+        let files: Vec<MachinePathBuf> = blocked.files.iter().map(MachinePathBuf::from).collect();
         let (name, root, workbench) = (self.name.clone(), self.repository.root().to_owned(), self.workbench.clone());
         let view = message(VCS, "action.NotificationAction.VFSListener.text.view.files", &[], cx);
         // It stays, to look again.
@@ -246,9 +248,9 @@ fn capitalize(text: &str) -> String {
 /// `UntrackedFilesDialog`: the untracked files in the way of the operation called `name`.
 fn show_untracked(
     name: &str,
-    files: Vec<PathBuf>,
-    root: &Path,
-    project: &Path,
+    files: Vec<MachinePathBuf>,
+    root: &MachinePath,
+    project: &MachinePath,
     workbench: WeakEntity<Workbench>,
     window: &mut Window,
     cx: &mut App,
@@ -268,7 +270,7 @@ fn show_untracked(
 /// The dialog's content: its text over the files.
 struct Question {
     repository: Repository,
-    project_root: PathBuf,
+    project_root: MachinePathBuf,
     workbench: WeakEntity<Workbench>,
     text: RichLabel,
     /// The height the text has in the dialog's width.
@@ -284,11 +286,11 @@ struct Question {
 impl Question {
     fn new(
         repository: Repository,
-        project_root: PathBuf,
+        project_root: MachinePathBuf,
         workbench: WeakEntity<Workbench>,
         text: RichLabel,
         changes: Vec<Change>,
-        paths: Vec<PathBuf>,
+        paths: Vec<MachinePathBuf>,
         cx: &mut Context<Self>,
     ) -> Self {
         let tree = if changes.is_empty() {
@@ -367,7 +369,7 @@ impl Question {
     }
 
     /// `VcsDataKeys.CHANGES`: the selected changes, or all of them without a selection.
-    fn chosen(&self, cx: &App) -> Vec<PathBuf> {
+    fn chosen(&self, cx: &App) -> Vec<MachinePathBuf> {
         let tree = self.tree.read(cx);
         let selected = tree.selected_files(cx);
         let files = if selected.is_empty() { tree.all_files() } else { selected };
@@ -500,9 +502,9 @@ mod tests {
     #[gpui::test]
     async fn local_changes_come_back_after_a_checkout(cx: &mut gpui::TestAppContext) {
         let (folder, repository) = repository(&[("a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n")]);
-        git(folder.path(), &["checkout", "-q", "-b", "other"]);
-        commit(folder.path(), &[("a.txt", "one\n2\n3\n4\n5\n6\n7\n8\n9\n")], "second");
-        git(folder.path(), &["checkout", "-q", "main"]);
+        git(MachinePath::new(folder.path()), &["checkout", "-q", "-b", "other"]);
+        commit(MachinePath::new(folder.path()), &[("a.txt", "one\n2\n3\n4\n5\n6\n7\n8\n9\n")], "second");
+        git(MachinePath::new(folder.path()), &["checkout", "-q", "main"]);
         std::fs::write(folder.path().join("a.txt"), "1\n2\n3\n4\n5\n6\n7\n8\nnine\n").expect("written");
         let target = Checkout::Reference("other".to_owned());
         let refused = repository.checkout(&target, false).expect_err("the change is in the way");
@@ -512,22 +514,22 @@ mod tests {
         assert_eq!(done, GitOperationDone { failure: Ok(()), stashed: GitStashedChanges::Restored });
         assert_eq!(repository.current_branch().as_deref(), Some("other"));
         assert_eq!(text(&folder), "one\n2\n3\n4\n5\n6\n7\n8\nnine\n");
-        assert_eq!(git(folder.path(), &["stash", "list"]), "");
+        assert_eq!(git(MachinePath::new(folder.path()), &["stash", "list"]), "");
     }
 
     #[gpui::test]
     async fn changes_that_do_not_fit_any_more_are_told_about(cx: &mut gpui::TestAppContext) {
         let (folder, repository) = repository(&[("a.txt", "1\n")]);
         let first = repository.head().expect("a commit");
-        commit(folder.path(), &[("a.txt", "2\n")], "second");
+        commit(MachinePath::new(folder.path()), &[("a.txt", "2\n")], "second");
         std::fs::write(folder.path().join("a.txt"), "3\n").expect("written");
         assert!(repository.reset_head(ResetMode::Keep, &first).is_err());
         let reset = GitOperation::Reset { mode: ResetMode::Keep, commit: first.clone() };
         let GitOperationDone { failure, stashed } = on_worker(&repository, cx).run_operation(reset, stash("reset")).await;
         assert_eq!((failure, matches!(stashed, GitStashedChanges::NotRestored(_))), (Ok(()), true));
-        assert!(update_process::stashed_notice(stashed, "reset", repository.root()).is_some());
+        assert!(update_process::stashed_notice(stashed, "reset", MachinePath::new(repository.root())).is_some());
         assert_eq!(repository.head(), Some(first));
         assert!(text(&folder).contains("<<<<<<<"));
-        assert!(!git(folder.path(), &["stash", "list"]).is_empty(), "the change is safe");
+        assert!(!git(MachinePath::new(folder.path()), &["stash", "list"]).is_empty(), "the change is safe");
     }
 }

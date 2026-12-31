@@ -15,6 +15,7 @@ jolt-git.workspace = true
 jolt-lsp.workspace = true
 jolt-syntax.workspace = true
 jolt-text.workspace = true
+jolt-util.workspace = true
 jolt-vcs-log.workspace = true
 log.workspace = true
 prost.workspace = true

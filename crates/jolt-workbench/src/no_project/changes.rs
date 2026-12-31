@@ -1,13 +1,13 @@
 //! What there is to commit and to push in the projects on this computer's home. Git reads it, so only in those that the user trusts.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
 
 use gpui::{App, Context, Global, SharedString, Window};
 use jolt_git::Pending;
 use jolt_protocol::ReadGitPending;
 use jolt_settings::trusted_projects::is_trusted;
 use jolt_ui::link_label::LinkLabel;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::NoProject;
 use crate::project_sidebar::{Changed, TableLine};
@@ -25,18 +25,18 @@ struct State {
 
 /// What git said last, for the next time that the home shows.
 #[derive(Default)]
-struct Known(HashMap<PathBuf, (State, Pending)>);
+struct Known(HashMap<MachinePathBuf, (State, Pending)>);
 
 impl Global for Known {}
 
-fn known<'a>(root: &Path, cx: &'a App) -> Option<&'a (State, Pending)> {
+fn known<'a>(root: &MachinePath, cx: &'a App) -> Option<&'a (State, Pending)> {
     cx.try_global::<Known>()?.0.get(root)
 }
 
 #[derive(Default)]
 pub(super) struct Changes {
-    waiting: VecDeque<(PathBuf, State)>,
-    running: HashSet<PathBuf>,
+    waiting: VecDeque<(MachinePathBuf, State)>,
+    running: HashSet<MachinePathBuf>,
 }
 
 impl NoProject {
@@ -45,8 +45,8 @@ impl NoProject {
         if !self.shows_projects() {
             return;
         }
-        let is_known = |root: &Path, state: &State| known(root, cx).is_some_and(|(known, _)| known == state);
-        let was_waiting: HashSet<PathBuf> = self.changes.waiting.drain(..).map(|(root, _)| root).collect();
+        let is_known = |root: &MachinePath, state: &State| known(root, cx).is_some_and(|(known, _)| known == state);
+        let was_waiting: HashSet<MachinePathBuf> = self.changes.waiting.drain(..).map(|(root, _)| root).collect();
         let lines = self.lines(cx).into_iter().filter(|line| line.branch.is_some());
         for line in lines {
             let Some(root) = line.root().filter(|root| is_trusted(root) && !self.changes.running.contains(*root)) else { continue };
@@ -99,7 +99,7 @@ pub(super) fn texts(pending: Pending) -> [Option<SharedString>; 2] {
 }
 
 /// The links to what is pending in the project at `root`, in the row `index`.
-pub(super) fn links(root: &Path, pending: Pending, index: usize) -> impl Iterator<Item = LinkLabel> {
+pub(super) fn links(root: &MachinePath, pending: Pending, index: usize) -> impl Iterator<Item = LinkLabel> {
     let root = root.to_owned();
     texts(pending).into_iter().zip([false, true]).filter_map(move |(text, commits)| {
         let (root, id) = (root.clone(), if commits { "home-commits" } else { "home-files" });
@@ -108,7 +108,7 @@ pub(super) fn links(root: &Path, pending: Pending, index: usize) -> impl Iterato
 }
 
 /// Shows the project, and what a link stands for: its changed files, or the commits to push.
-fn show(root: PathBuf, commits: bool, cx: &mut App) {
+fn show(root: MachinePathBuf, commits: bool, cx: &mut App) {
     let show = move |workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| match commits {
         true => workbench.push(window, cx),
         false => workbench.show_commit_tool_window(window, cx),

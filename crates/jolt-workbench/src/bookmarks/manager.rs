@@ -8,7 +8,6 @@
 //! A project's bookmarks: stored with it, and following the texts of its files.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -17,6 +16,7 @@ use gpui::{App, AppContext as _, Context, EventEmitter, Task};
 use jolt_editor::{Document, DocumentChange, GutterBookmark};
 use jolt_settings::ProjectProperties;
 use jolt_ui::popup_menu::ActionShortcuts;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::following::{OnDisk, read_lines, validated, wanted_texts};
 use super::model::{Bookmark, Bookmarks, GroupId};
@@ -32,15 +32,15 @@ const VALIDATION_DELAY: Duration = Duration::from_millis(100);
 const EDIT_DELAY: Duration = Duration::from_millis(2000);
 
 pub(crate) struct BookmarksManager {
-    root: PathBuf,
+    root: MachinePathBuf,
     model: Bookmarks,
     /// The texts of the open files with bookmarks, after the changes heard of.
-    texts: HashMap<PathBuf, Document>,
+    texts: HashMap<MachinePathBuf, Document>,
     /// What waits for an edit's end, by the file edited.
-    edited: HashMap<PathBuf, Task<()>>,
+    edited: HashMap<MachinePathBuf, Task<()>>,
     validation: Option<Task<()>>,
     /// Files whose whole text was set anew, which their editors are yet to tell.
-    replaced: HashSet<PathBuf>,
+    replaced: HashSet<MachinePathBuf>,
 }
 
 pub(crate) enum BookmarksEvent {
@@ -59,7 +59,7 @@ fn new_key() -> String {
 
 impl BookmarksManager {
     /// The bookmarks of the project at `root`: those stored, or the lines `older` that earlier versions of Jolt kept.
-    pub fn new(root: PathBuf, older: Vec<(PathBuf, usize)>, cx: &mut Context<Self>) -> Self {
+    pub fn new(root: MachinePathBuf, older: Vec<(MachinePathBuf, usize)>, cx: &mut Context<Self>) -> Self {
         let project = root.file_name().unwrap_or(root.as_os_str()).to_string_lossy().into_owned();
         let mut model = Bookmarks::new(project);
         if let Some(view) = ProjectProperties::get(&root, VIEW).and_then(|view| serde_json::from_value(view).ok()) {
@@ -112,7 +112,7 @@ impl BookmarksManager {
     }
 
     /// Follows the text of a file that is open, if it has bookmarks.
-    pub fn follow(&mut self, path: &Path, document: &Document, cx: &mut Context<Self>) {
+    pub fn follow(&mut self, path: &MachinePath, document: &Document, cx: &mut Context<Self>) {
         if !(self.model.has_lines_in(path) || self.model.has_invalid_in(path)) {
             self.texts.remove(path);
             return;
@@ -124,7 +124,7 @@ impl BookmarksManager {
     }
 
     /// Only these files are open.
-    pub fn open_files(&mut self, open: &[PathBuf]) {
+    pub fn open_files(&mut self, open: &[MachinePathBuf]) {
         for path in self.texts.extract_if(|path, _| !open.contains(path)).map(|(path, _)| path) {
             self.edited.remove(&path);
             self.model.unfollow(&path);
@@ -132,7 +132,7 @@ impl BookmarksManager {
     }
 
     /// Runs a change that needs the text of an open file.
-    fn change_with(&mut self, path: &Path, cx: &mut Context<Self>, change: impl FnOnce(&mut Bookmarks, &mut Document)) {
+    fn change_with(&mut self, path: &MachinePath, cx: &mut Context<Self>, change: impl FnOnce(&mut Bookmarks, &mut Document)) {
         if let Some(mut text) = self.texts.remove(path) {
             self.change(cx, |model| change(model, &mut text));
             self.texts.insert(path.to_owned(), text);
@@ -140,7 +140,7 @@ impl BookmarksManager {
     }
 
     /// The text of an open file changed.
-    pub fn text_changed(&mut self, path: &Path, change: &DocumentChange, cx: &mut Context<Self>) {
+    pub fn text_changed(&mut self, path: &MachinePath, change: &DocumentChange, cx: &mut Context<Self>) {
         if self.replaced.remove(path) || self.texts.get(path).is_none_or(|text| change.range.end > text.len_chars()) {
             return;
         }
@@ -164,21 +164,21 @@ impl BookmarksManager {
     }
 
     /// The file is about to be saved: what follows its edits doesn't wait (`beforeDocumentSaving`).
-    pub fn saving(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub fn saving(&mut self, path: &MachinePath, cx: &mut Context<Self>) {
         if self.edited.remove(path).is_some() {
             self.change_with(path, cx, |model, text| model.text_edited(path, text, new_key));
         }
     }
 
     /// The text of an open file is about to be replaced by what is on the disk, which its editor tells as a change afterwards.
-    pub fn reloading(&mut self, path: &Path, new: &Document, cx: &mut Context<Self>) {
+    pub fn reloading(&mut self, path: &MachinePath, new: &Document, cx: &mut Context<Self>) {
         if self.text_replaced(path, new, cx) {
             self.replaced.insert(path.to_owned());
         }
     }
 
     /// An open file has another text. Whether it differs.
-    pub fn text_replaced(&mut self, path: &Path, new: &Document, cx: &mut Context<Self>) -> bool {
+    pub fn text_replaced(&mut self, path: &MachinePath, new: &Document, cx: &mut Context<Self>) -> bool {
         let new = new.contents();
         if self.texts.get(path).is_none_or(|text| text.contents() == new) {
             return false;
@@ -192,13 +192,13 @@ impl BookmarksManager {
     }
 
     /// Files changed on the disk: whether the bookmarks look after them.
-    pub fn files_changed(&mut self, concerned: impl Fn(&Path) -> bool, cx: &mut Context<Self>) {
+    pub fn files_changed(&mut self, concerned: impl Fn(&MachinePath) -> bool, cx: &mut Context<Self>) {
         if self.model.bookmarks().any(|bookmark| concerned(bookmark.path())) {
             self.validate(false, cx);
         }
     }
 
-    pub fn renamed(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
+    pub fn renamed(&mut self, old: &MachinePath, new: &MachinePath, cx: &mut Context<Self>) {
         self.change(cx, |model| model.renamed(old, new));
     }
 
@@ -240,7 +240,7 @@ impl BookmarksManager {
     }
 
     /// What the gutter shows for the file's lines.
-    pub fn in_gutter(&self, path: &Path, cx: &App) -> Vec<GutterBookmark> {
+    pub fn in_gutter(&self, path: &MachinePath, cx: &App) -> Vec<GutterBookmark> {
         let lines = self.model.bookmarks().filter(|bookmark| bookmark.is_line() && bookmark.path() == path);
         let shown = lines.filter_map(|bookmark| {
             let sign = self.model.kind(bookmark).unwrap_or_default().mnemonic();

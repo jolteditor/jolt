@@ -4,7 +4,6 @@
 mod details;
 
 use std::ops::Range;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
@@ -31,6 +30,7 @@ use jolt_ui::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearc
 use jolt_ui::text_field::TextField;
 use jolt_ui::uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list};
 use jolt_ui::{ActionButton, ActiveTheme as _, icon};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::rows::{self, CHANGES_WIDTH, COLUMN_GAP, ROW_HEIGHT, RowLook, USED_WIDTH};
 use super::table::used_text;
@@ -105,7 +105,7 @@ impl Filter {
 /// A worktree.
 #[derive(Clone, Debug, PartialEq)]
 struct Row {
-    root: PathBuf,
+    root: MachinePathBuf,
     is_locked: bool,
     /// The first line of its last commit's message.
     message: SharedString,
@@ -116,7 +116,7 @@ struct Row {
 }
 
 impl Row {
-    fn root(&self) -> &PathBuf {
+    fn root(&self) -> &MachinePathBuf {
         &self.root
     }
 
@@ -132,33 +132,33 @@ struct Read {
     rows: Vec<Row>,
     /// The branch that others are merged into. None if git may not run, or can't tell.
     main: Option<String>,
-    shared: PathBuf,
+    shared: MachinePathBuf,
 }
 
 impl Read {
     /// The worktrees beside the repository's own folder.
     fn of(repository: jolt_protocol::GitRepository) -> Option<Self> {
         let row = |worktree: jolt_protocol::GitWorktree| {
-            let root = worktree.folder.to_path_buf()?;
+            let root = crate::workers::path(&worktree.folder);
             Some(Row {
                 message: worktree.message.map_or_else(|| name_of(&root), Into::into),
                 head: worktree.branch.or(worktree.detached_hash).unwrap_or_default().into(),
                 is_locked: worktree.is_locked,
                 is_merged: worktree.is_merged,
                 checked_out: worktree.last_used,
-                root,
+                root: root,
             })
         };
         let rows = repository.worktrees.into_iter().filter(|worktree| !worktree.is_main && worktree.is_there).filter_map(row).collect();
-        Some(Self { rows, main: repository.main_branch, shared: repository.shared.to_path_buf()? })
+        Some(Self { rows, main: repository.main_branch, shared: crate::workers::path(&repository.shared) })
     }
 }
 
 pub(super) struct WorktreesPage {
     /// The project whose repository it is.
-    root: PathBuf,
+    root: MachinePathBuf,
     /// The folder that the worktrees share, by which they are trusted. Empty until it is known.
-    shared: PathBuf,
+    shared: MachinePathBuf,
     sidebar: Entity<ProjectSidebar>,
     /// The table's.
     focus: FocusHandle,
@@ -172,7 +172,7 @@ pub(super) struct WorktreesPage {
     /// The places in [`Read::rows`] of those that show.
     shown: Vec<usize>,
     /// The one that the keys are at.
-    selected: Option<PathBuf>,
+    selected: Option<MachinePathBuf>,
     details: details::Details,
     scroll: UniformListScrollHandle,
     scrollbar: Entity<Scrollbar>,
@@ -180,7 +180,7 @@ pub(super) struct WorktreesPage {
 }
 
 impl WorktreesPage {
-    pub fn new(root: PathBuf, sidebar: Entity<ProjectSidebar>, cx: &mut Context<Self>) -> Self {
+    pub fn new(root: MachinePathBuf, sidebar: Entity<ProjectSidebar>, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| {
             let mut field = TextField::new(cx);
             field.clear_on_escape();
@@ -203,7 +203,7 @@ impl WorktreesPage {
             }),
         ];
         let mut this = Self {
-            shared: sidebar.read(cx).shared_by_worktrees(&root).map(Path::to_owned).unwrap_or_default(),
+            shared: sidebar.read(cx).shared_by_worktrees(&root).map(MachinePath::to_owned).unwrap_or_default(),
             root,
             sidebar,
             focus: cx.focus_handle().tab_stop(true),
@@ -224,7 +224,7 @@ impl WorktreesPage {
         this
     }
 
-    pub fn root(&self) -> &Path {
+    pub fn root(&self) -> &MachinePath {
         &self.root
     }
 
@@ -258,7 +258,7 @@ impl WorktreesPage {
         self.read.as_ref().map(|read| read.rows.as_slice()).unwrap_or_default()
     }
 
-    fn is_open(root: &Path, cx: &App) -> bool {
+    fn is_open(root: &MachinePath, cx: &App) -> bool {
         OpenProjects::has(root, cx)
     }
 
@@ -285,7 +285,7 @@ impl WorktreesPage {
             self.shown = read.rows.iter().enumerate().filter(|(_, row)| shows(row)).map(|(at, _)| at).collect();
             self.read = Some(read);
         }
-        let is_there = |root: &PathBuf| self.rows().iter().any(|row| row.root() == root);
+        let is_there = |root: &MachinePathBuf| self.rows().iter().any(|row| row.root() == root);
         if let Some(place) = place.filter(|_| !self.selected.as_ref().is_some_and(is_there)) {
             self.select(self.shown.len().checked_sub(1).map(|last| place.min(last)), cx);
         }
@@ -339,18 +339,18 @@ impl WorktreesPage {
         (row(top).floor() as usize).min(self.shown.len())..(row(top + height).ceil() as usize).min(self.shown.len())
     }
 
-    fn open(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    fn open(&mut self, root: &MachinePath, window: &mut Window, cx: &mut Context<Self>) {
         let item = Item::Worktree(root.to_owned());
         self.sidebar.update(cx, |list, cx| list.open_item(&item, window, cx));
     }
 
-    fn delete(&self, root: &Path, cx: &mut App) {
+    fn delete(&self, root: &MachinePath, cx: &mut App) {
         if self.can_change(cx) {
             worktree_operations::delete_worktree(self.root.clone(), root.to_owned(), cx);
         }
     }
 
-    fn show_menu(&mut self, root: &Path, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_menu(&mut self, root: &MachinePath, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = Some(root.to_owned());
         let item = Item::Worktree(root.to_owned());
         self.sidebar.update(cx, |list, cx| list.show_menu(&item, position, window, cx));

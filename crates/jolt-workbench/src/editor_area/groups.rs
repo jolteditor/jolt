@@ -225,11 +225,11 @@ pub(super) struct Groups {
     pub bars: BTreeMap<usize, jolt_ui::scrollbar::TabsScrollBar>,
     pub scroll: BTreeMap<usize, gpui::ScrollHandle>,
     pub activity: BTreeMap<usize, tab_strip::TabsActivity>,
-    pub selected: BTreeMap<usize, PathBuf>,
+    pub selected: BTreeMap<usize, MachinePathBuf>,
     /// How wide the tabs at a side get in each group, where their divider was dragged (`SIDE_TABS_SIZE_LIMIT_KEY`).
     pub tab_limits: BTreeMap<usize, f32>,
     /// The tab under the mouse and its group, when the tab is cut off.
-    pub hovered: Option<(PathBuf, usize)>,
+    pub hovered: Option<(MachinePathBuf, usize)>,
     /// The editors' backgrounds, which the island around them paints.
     pub fills: crate::island::IslandFills,
     /// A tab was pressed to close the one where the button is released (`UIUtil.isCloseClick`).
@@ -479,7 +479,7 @@ impl EditorArea {
         }
         let members = self.members(side, cx);
         let Some(place) = members.iter().position(|&member| member == index) else { return };
-        let tab_of = |path: &PathBuf| members.iter().copied().find(|&member| member != index && self.tabs[member].path == *path);
+        let tab_of = |path: &MachinePathBuf| members.iter().copied().find(|&member| member != index && self.tabs[member].path == *path);
         let next = match TabOptions::get(cx).on_close {
             NextTab::Left => None,
             NextTab::Right => members.get(place + 1).copied(),
@@ -538,7 +538,7 @@ impl EditorArea {
     pub(crate) fn preview(&self, i: usize) -> bool {
         self.tabs.get(i).is_some_and(|t| t.preview)
     }
-    pub(crate) fn tab_location(&self, path: &Path) -> Option<(usize, usize)> {
+    pub(crate) fn tab_location(&self, path: &MachinePath) -> Option<(usize, usize)> {
         self.tabs.iter().enumerate().find(|(_, tab)| tab.path == path).map(|(i, tab)| (i, tab.side))
     }
     pub(super) fn remove_view(&mut self, i: usize, side: usize) -> bool {
@@ -574,7 +574,7 @@ impl EditorArea {
     }
     /// Opens the file in the split to the right of the current group (`EditorTabPlace.RightSplit`),
     /// with the caret at `offset` if there is one. The current group keeps its tab.
-    pub(crate) fn open_in_right_split(&mut self, path: PathBuf, offset: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_in_right_split(&mut self, path: MachinePathBuf, offset: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         // `createSplitWindow`: a window without tabs isn't split.
         let side = self.side();
         if !self.tabs.iter().any(|tab| tab.in_side(side)) {
@@ -592,7 +592,7 @@ impl EditorArea {
 
     /// Opens `paths` in one right split, the first being the one it is created for
     /// (`OpenInRightSplitAction.openInRightSplit`).
-    pub(crate) fn open_all_in_right_split(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_all_in_right_split(&mut self, paths: Vec<MachinePathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let mut paths = paths.into_iter();
         let Some(first) = paths.next() else { return };
         self.open_in_right_split(first, None, window, cx);
@@ -601,7 +601,14 @@ impl EditorArea {
         }
     }
 
-    pub(super) fn open_in_side(&mut self, dest: usize, path: PathBuf, offset: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_in_side(
+        &mut self,
+        dest: usize,
+        path: MachinePathBuf,
+        offset: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let selected = self.selected(dest);
         let before = self.before_opening(dest, &path, window, cx);
         let index = self.open_tab(dest, selected.or(self.active), path, false, window, cx);

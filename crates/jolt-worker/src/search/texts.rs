@@ -7,6 +7,7 @@ use std::sync::Arc;
 use jolt_protocol::{ContentHash, SearchedTexts};
 use jolt_text::document::{self, CONTENT_LOAD_LIMIT, Document};
 use jolt_text::encodings::ProjectEncodings;
+use jolt_util::machine_path::MachinePath;
 
 use crate::path_buf;
 
@@ -20,7 +21,7 @@ impl Texts {
         let unsaved = texts.unsaved.into_iter().map(|unsaved| {
             let path = path_buf(&unsaved.path);
             let mut document = Document::from_text(&unsaved.text);
-            document.set_file(&path);
+            document.set_file(MachinePath::new(&path));
             (path, Arc::new(document))
         });
         Self { encodings: texts.encodings, unsaved: unsaved.collect() }
@@ -36,7 +37,7 @@ impl Texts {
             return None;
         }
         let bytes = std::fs::read(path).ok()?;
-        document::read(&bytes, path, self.encodings.expected(path)).map(Arc::new)
+        document::read(&bytes, MachinePath::new(path), self.encodings.expected(MachinePath::new(path))).map(Arc::new)
     }
 }
 

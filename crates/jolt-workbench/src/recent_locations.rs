@@ -9,7 +9,6 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::{Range, RangeInclusive};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -32,6 +31,7 @@ use jolt_ui::speed_search::{SpeedSearch, SpeedSearchHost, SpeedSearchInput};
 use jolt_ui::text_metrics::FontMetrics;
 use jolt_ui::window_mouse::{WindowMouse, resize_zones};
 use jolt_ui::{ActiveTheme as _, Theme};
+use jolt_util::machine_path::MachinePathBuf;
 
 use crate::editor_area::{EditorArea, disk};
 use crate::language_servers::LanguageServers;
@@ -75,8 +75,8 @@ pub(crate) enum RecentLocationsEvent {
     /// Go to these places, one after another.
     Go(Vec<Place>),
     /// Open these files, wherever their carets are.
-    Open(Vec<PathBuf>),
-    Delete(Vec<PathBuf>),
+    Open(Vec<MachinePathBuf>),
+    Delete(Vec<MachinePathBuf>),
     Closed,
 }
 
@@ -135,7 +135,7 @@ fn scratch_message(key: &str, cx: &App) -> SharedString {
 }
 
 pub(crate) struct RecentLocations {
-    root: PathBuf,
+    root: MachinePathBuf,
     area: WeakEntity<EditorArea>,
     servers: WeakEntity<LanguageServers>,
     source: Source,
@@ -166,7 +166,7 @@ impl EventEmitter<RecentLocationsEvent> for RecentLocations {}
 
 /// `RecentLocationsAction.showPopup`.
 pub(crate) fn show(
-    root: PathBuf,
+    root: MachinePathBuf,
     area: WeakEntity<EditorArea>,
     servers: WeakEntity<LanguageServers>,
     shown: (Source, bool),
@@ -219,7 +219,7 @@ fn header_background(theme: &Theme) -> Hsla {
 
 impl RecentLocations {
     fn new(
-        root: PathBuf,
+        root: MachinePathBuf,
         area: WeakEntity<EditorArea>,
         servers: WeakEntity<LanguageServers>,
         (source, only_edited): (Source, bool),
@@ -308,7 +308,7 @@ impl RecentLocations {
     fn show_places(
         &mut self,
         places: Vec<Place>,
-        documents: &HashMap<PathBuf, Arc<Document>>,
+        documents: &HashMap<MachinePathBuf, Arc<Document>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {

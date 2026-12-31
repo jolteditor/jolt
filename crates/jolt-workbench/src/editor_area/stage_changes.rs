@@ -5,13 +5,13 @@
 
 //! Staging, unstaging and rolling back single changes of an open file.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{App, Context, Entity, Pixels, Point, Window};
 use jolt_editor::line_status::{LineStatusRange, MarkedRange, StagedChanges};
 use jolt_editor::{Document, Editor};
 use jolt_ui::popup_menu::ActionTexts;
+use jolt_util::machine_path::MachinePath;
 
 use super::EditorArea;
 use super::files::Stored;
@@ -48,7 +48,7 @@ fn reversed(range: LineStatusRange) -> LineStatusRange {
 
 impl EditorArea {
     /// The text that the index has of a file, with what isn't saved yet.
-    pub(super) fn staged_base(&self, path: &Path, cx: &App) -> Option<Arc<String>> {
+    pub(super) fn staged_base(&self, path: &MachinePath, cx: &App) -> Option<Arc<String>> {
         self.staged_text(path, cx).map(Arc::new).or_else(|| self.line_status.staged_content(path))
     }
 
@@ -57,7 +57,7 @@ impl EditorArea {
     fn staged_changes(
         &self,
         editor: &Entity<Editor>,
-        path: &Path,
+        path: &MachinePath,
         ranges: &[LineStatusRange],
         cx: &App,
     ) -> Option<(StagedChanges, Vec<MarkedRange>)> {
@@ -72,7 +72,7 @@ impl EditorArea {
     pub(crate) fn roll_back_changes(
         &mut self,
         editor: &Entity<Editor>,
-        path: &Path,
+        path: &MachinePath,
         ranges: Vec<LineStatusRange>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -94,7 +94,7 @@ impl EditorArea {
     pub(crate) fn stage_change(
         &mut self,
         editor: &Entity<Editor>,
-        path: &Path,
+        path: &MachinePath,
         (range, stages): (LineStatusRange, bool),
         anchor: Option<Point<Pixels>>,
         window: &mut Window,

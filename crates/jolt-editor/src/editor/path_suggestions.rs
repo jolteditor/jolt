@@ -16,13 +16,13 @@
 //! files of the project whose names go on from what is typed, whose whole path is inserted.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use jolt_syntax::{Language, PathFiles, PathKind, PathPlace, SHELL_SPECIAL};
 use jolt_text::references::ReferencedFile;
 use jolt_ui::path_completion::FileTypes;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::completion::CompletionItem;
 use super::*;
@@ -33,7 +33,7 @@ const IMAGES: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "ico", "webp", "av
 /// Where a path in a text can start at.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PathStart {
-    Folder(PathBuf),
+    Folder(MachinePathBuf),
     /// The user's home folder.
     Home,
     /// The folder that an environment variable names.
@@ -51,20 +51,20 @@ pub struct References {
 pub type ListFiles = Arc<dyn Fn() -> BoxFuture<'static, Vec<String>> + Send + Sync>;
 pub type FindReferences = Arc<dyn Fn(References) -> BoxFuture<'static, Vec<ReferencedFile>> + Send + Sync>;
 /// The widths and heights of those that are pictures, in the order of the paths.
-pub type MeasurePictures = Arc<dyn Fn(Vec<PathBuf>) -> BoxFuture<'static, Vec<Option<(u32, u32)>>> + Send + Sync>;
+pub type MeasurePictures = Arc<dyn Fn(Vec<MachinePathBuf>) -> BoxFuture<'static, Vec<Option<(u32, u32)>>> + Send + Sync>;
 
 /// What suggestions need to know of the project.
 #[derive(Clone)]
 pub struct ProjectFiles {
-    pub root: PathBuf,
+    pub root: MachinePathBuf,
     /// Lists its files, by their paths from the root with slashes.
     pub list: ListFiles,
     pub find: FindReferences,
     pub measure: MeasurePictures,
     /// The files that are open.
-    pub open: Rc<dyn Fn(&App) -> Vec<PathBuf>>,
+    pub open: Rc<dyn Fn(&App) -> Vec<MachinePathBuf>>,
     /// The files opened last that are in the project and still there, the last one first (`EditorHistoryManager`).
-    pub recent: Rc<dyn Fn(&App) -> Vec<PathBuf>>,
+    pub recent: Rc<dyn Fn(&App) -> Vec<MachinePathBuf>>,
 }
 
 /// A question about a path.
@@ -74,10 +74,10 @@ struct Asked {
     kind: PathKind,
     files: PathFiles,
     /// The file it is in.
-    file: PathBuf,
-    root: Option<PathBuf>,
-    open: Vec<PathBuf>,
-    recent: Vec<PathBuf>,
+    file: MachinePathBuf,
+    root: Option<MachinePathBuf>,
+    open: Vec<MachinePathBuf>,
+    recent: Vec<MachinePathBuf>,
     types: FileTypes,
     list: Option<ListFiles>,
     find: Option<FindReferences>,
@@ -113,7 +113,7 @@ struct Found {
     rank: u8,
     suits: bool,
     /// Where it is, and whether it is a folder.
-    file: (PathBuf, bool),
+    file: (MachinePathBuf, bool),
     /// A slash goes after it (`FILE_INSERT_HANDLER`).
     opens: bool,
 }
@@ -151,7 +151,7 @@ pub(super) struct Files {
 impl Files {
     /// For the main thread, as the icon of a file can depend on what it has.
     pub async fn items(self) -> Vec<CompletionItem> {
-        let icon = |(path, is_folder): &(PathBuf, bool)| match self.kind {
+        let icon = |(path, is_folder): &(MachinePathBuf, bool)| match self.kind {
             _ if *is_folder => Some("expui/nodes/folder.svg"),
             PathKind::Shell => None,
             _ => Some((self.types.icon)(path)),
@@ -288,13 +288,13 @@ fn shell_start(path: &str) -> (PathStart, &str) {
 }
 
 /// The folder that `path`, which only has dots and slashes, leads to from another.
-fn above(folder: &Path, path: &str) -> Option<PathBuf> {
+fn above(folder: &MachinePath, path: &str) -> Option<MachinePathBuf> {
     let levels = path.split('/').filter(|name| *name == "..").count();
-    folder.ancestors().nth(levels).map(Path::to_owned)
+    folder.ancestors().nth(levels).map(MachinePath::to_owned)
 }
 
 /// The path to a file from a folder, with slashes.
-fn relative(folder: &Path, file: &Path) -> Option<String> {
+fn relative(folder: &MachinePath, file: &MachinePath) -> Option<String> {
     let (from, to): (Vec<_>, Vec<_>) = (folder.components().collect(), file.components().collect());
     let same = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
     if same == 0 {
@@ -313,7 +313,7 @@ fn suits(name: &str, files: PathFiles) -> bool {
     match files {
         PathFiles::Any => false,
         PathFiles::Images => IMAGES.contains(&extension(name).as_str()),
-        PathFiles::Of(language) => Language::for_path(Path::new(name)).is_some_and(|found| found.name == language),
+        PathFiles::Of(language) => Language::for_path(MachinePath::new(name)).is_some_and(|found| found.name == language),
     }
 }
 
@@ -324,11 +324,11 @@ impl Asked {
     }
 
     /// The folders that the path can start from.
-    fn starts(&self) -> Vec<PathBuf> {
-        let folder = self.file.parent().map(Path::to_owned);
+    fn starts(&self) -> Vec<MachinePathBuf> {
+        let folder = self.file.parent().map(MachinePath::to_owned);
         let root = self.root.clone();
         let is_absolute = self.typed.starts_with('/');
-        let disk = PathBuf::from("/");
+        let disk = MachinePathBuf::from("/");
         match self.kind {
             PathKind::Shell => vec![disk],
             // `isAbsolutePathReference`.
@@ -344,7 +344,7 @@ impl Asked {
     }
 
     /// `OpenedInEditorWeigher` and `SameDirectoryWeigher`.
-    fn rank(&self, path: &Path, is_folder: bool) -> u8 {
+    fn rank(&self, path: &MachinePath, is_folder: bool) -> u8 {
         match () {
             () if is_folder => 2,
             () if self.open.iter().any(|open| open == path) => 0,
@@ -527,7 +527,7 @@ impl Asked {
     }
 
     /// `FileReference.bindToElement`: the path to write for a file.
-    fn path_to(&self, root: &Path, folder: &Path, path: &str, file: &Path) -> Option<String> {
+    fn path_to(&self, root: &MachinePath, folder: &MachinePath, path: &str, file: &MachinePath) -> Option<String> {
         let is_absolute = self.typed.starts_with('/');
         let starts_here = self.typed.starts_with("./");
         let path = match self.kind {
@@ -552,7 +552,7 @@ mod tests {
     use super::*;
 
     /// A folder with files in it, deleted afterwards.
-    struct Folder(PathBuf);
+    struct Folder(std::path::PathBuf);
 
     impl Folder {
         fn new(name: &str, files: &[&str]) -> Self {
@@ -567,13 +567,13 @@ mod tests {
 
         /// Asks at the `|` of a path in `file`.
         fn asked(&self, file: &str, path: &str, kind: PathKind, presses: usize) -> Asked {
-            let root = self.0.clone();
+            let root = MachinePathBuf::from(&self.0);
             let list = move || -> BoxFuture<'static, Vec<String>> {
                 let mut found = Vec::new();
-                let mut open = vec![root.clone()];
+                let mut open = vec![root.as_local().unwrap().to_owned()];
                 while let Some(folder) = open.pop() {
                     for path in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
-                        if path.is_dir() { open.push(path) } else { found.push(relative(&root, &path).unwrap()) }
+                        if path.is_dir() { open.push(path) } else { found.push(relative(&root, MachinePath::new(&path)).unwrap()) }
                     }
                 }
                 Box::pin(std::future::ready(found))
@@ -581,21 +581,21 @@ mod tests {
             let find = |asked: References| -> BoxFuture<'static, Vec<ReferencedFile>> {
                 let folder = |start| match start {
                     PathStart::Folder(folder) => folder,
-                    PathStart::Home => std::env::home_dir().unwrap(),
+                    PathStart::Home => std::env::home_dir().unwrap().into(),
                     PathStart::Variable(name) => std::env::var_os(name).unwrap().into(),
                 };
                 let starts = asked.starts.into_iter().map(folder);
-                let files = starts.flat_map(|start| files_at(&start, &asked.path, asked.with_pictures)).collect();
+                let files = starts.flat_map(|start| files_at(start.as_local().unwrap(), &asked.path, asked.with_pictures)).collect();
                 Box::pin(std::future::ready(files))
             };
             Asked {
                 typed: path.split('|').next().unwrap().to_owned(),
                 kind,
                 files: PathFiles::Any,
-                file: self.0.join(file),
-                root: Some(self.0.clone()),
+                file: self.0.join(file).into(),
+                root: Some(MachinePathBuf::from(&self.0)),
                 open: Vec::new(),
-                recent: vec![self.0.join("docs/x.html")],
+                recent: vec![self.0.join("docs/x.html").into()],
                 types: FileTypes { icon: |_| "", is_ignored: |name| name == ".git" },
                 list: Some(Arc::new(list)),
                 find: Some(Arc::new(find)),

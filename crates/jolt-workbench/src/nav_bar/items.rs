@@ -10,13 +10,13 @@
 
 //! What the navigation bar shows: folders, files and what a file declares.
 
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::SharedString;
 use jolt_git::{FolderEntry, FolderEntryKind};
 use jolt_lsp::FileSymbol;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::project_files::Reader;
 use crate::repository_browser::BrowsedCommit;
@@ -35,12 +35,12 @@ impl Members {
         Rc::new(Self { nodes, keys })
     }
 
-    fn items(self: &Rc<Self>, path: &Path, ids: &[usize]) -> Vec<Item> {
+    fn items(self: &Rc<Self>, path: &MachinePath, ids: &[usize]) -> Vec<Item> {
         ids.iter().map(|&id| Item::Symbol { path: path.to_owned(), members: self.clone(), id }).collect()
     }
 
     /// The symbols around `offset`, outermost first (`LspNavBarModelExtension.getLeafElement` and its parents).
-    fn around(self: &Rc<Self>, path: &Path, offset: usize) -> Vec<Item> {
+    fn around(self: &Rc<Self>, path: &MachinePath, offset: usize) -> Vec<Item> {
         let Some(innermost) = self.nodes.around(offset) else { return Vec::new() };
         let mut ids: Vec<usize> = self.nodes.ancestors(innermost).collect();
         ids.reverse();
@@ -51,15 +51,15 @@ impl Members {
 /// An item of the bar or of a popup (`NavBarItem`).
 #[derive(Clone)]
 pub(crate) enum Item {
-    Folder(PathBuf),
+    Folder(MachinePathBuf),
     File {
-        path: PathBuf,
+        path: MachinePathBuf,
         icon: &'static str,
         /// Not a file on the disk (a revision's): it is in no folder.
         local: bool,
     },
     Symbol {
-        path: PathBuf,
+        path: MachinePathBuf,
         members: Rc<Members>,
         id: usize,
     },
@@ -75,7 +75,7 @@ pub(crate) enum Item {
 
 pub(crate) struct LogItem {
     /// Its tab's path.
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     pub name: SharedString,
     pub icon: &'static str,
 }
@@ -85,12 +85,12 @@ pub(crate) struct BrowsedItem {
     pub commit: Arc<BrowsedCommit>,
     pub entry: FolderEntry,
     /// Where nothing is on the disk, so that nothing takes it for a file there.
-    path: PathBuf,
+    path: MachinePathBuf,
 }
 
 impl BrowsedItem {
     pub fn new(commit: Arc<BrowsedCommit>, entry: FolderEntry) -> Self {
-        let place = Path::new(std::path::MAIN_SEPARATOR_STR).join(format!("browsed:{}", commit.hash()));
+        let place = MachinePath::new(std::path::MAIN_SEPARATOR_STR).join(format!("browsed:{}", commit.hash()));
         Self { path: place.join(&entry.path), commit, entry }
     }
 
@@ -100,33 +100,35 @@ impl BrowsedItem {
 
     /// The folders it is in from the repository's root down, and itself.
     fn trail(self) -> Vec<Item> {
-        let folder = |path: &Path| Self::new(self.commit.clone(), FolderEntry { path: path.to_owned(), kind: FolderEntryKind::Folder });
-        let mut trail: Vec<_> = self.entry.path.ancestors().skip(1).map(folder).map(Item::Browsed).collect();
+        let folder = |path: &MachinePath| {
+            Self::new(self.commit.clone(), FolderEntry { path: crate::git::plain(path), kind: FolderEntryKind::Folder })
+        };
+        let mut trail: Vec<_> = MachinePath::new(&self.entry.path).ancestors().skip(1).map(folder).map(Item::Browsed).collect();
         trail.reverse();
         trail.push(Item::Browsed(self));
         trail
     }
 
     async fn children(&self) -> Vec<Item> {
-        let entries = if self.is_folder() { self.commit.folder(&self.entry.path).await } else { return Vec::new() };
+        let entries = if self.is_folder() { self.commit.folder(MachinePath::new(&self.entry.path)).await } else { return Vec::new() };
         let entries = entries.inspect_err(|error| log::error!("cannot list {}: {error}", self.entry.path.display()));
         let item = |entry: &FolderEntry| Item::Browsed(Self::new(self.commit.clone(), entry.clone()));
         entries.iter().flat_map(|entries| entries.iter()).map(item).collect()
     }
 
     fn text(&self) -> String {
-        let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = |path: &MachinePath| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         match self.entry.path.as_os_str().is_empty() {
             true => name(self.commit.root()),
-            false if self.is_folder() => name(&self.entry.path),
-            false => format!("{} ({})", name(&self.entry.path), crate::change_diff::short_hash(self.commit.hash())),
+            false if self.is_folder() => name(MachinePath::new(&self.entry.path)),
+            false => format!("{} ({})", name(MachinePath::new(&self.entry.path)), crate::change_diff::short_hash(self.commit.hash())),
         }
     }
 }
 
 pub(crate) struct RevisionItem {
     /// Its tab's path.
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     pub name: SharedString,
     pub folder: SharedString,
     pub icon: &'static str,
@@ -150,7 +152,7 @@ impl PartialEq for Item {
 }
 
 impl Item {
-    pub fn path(&self) -> &Path {
+    pub fn path(&self) -> &MachinePath {
         match self {
             Self::Folder(path) | Self::File { path, .. } | Self::Symbol { path, .. } => path,
             Self::Revision(revision) => &revision.path,
@@ -194,13 +196,13 @@ impl Item {
             Self::Revision(revision) => revision.icon,
             Self::Log(log) => log.icon,
             Self::Browsed(browsed) if browsed.is_folder() => jolt_ui::icons::nodes::FOLDER,
-            Self::Browsed(browsed) => crate::file_type::file_icon_for(&browsed.entry.path),
+            Self::Browsed(browsed) => crate::file_type::file_icon_for(MachinePath::new(&browsed.entry.path)),
             Self::Symbol { members, id, .. } => crate::search_everywhere::symbol_icon(members.nodes.all[*id].symbol.kind),
         }
     }
 
     /// `PsiDirectory.isModuleContentRoot`: the project's folder, or one that is in no other.
-    pub fn is_content_root(&self, root: &Path) -> bool {
+    pub fn is_content_root(&self, root: &MachinePath) -> bool {
         match self {
             Self::RevisionFolder(_) => true,
             Self::Folder(path) => path == root || path.parent().is_none(),
@@ -229,13 +231,13 @@ impl Item {
 }
 
 /// `ScratchFileServiceImpl.NavBarExtension.additionalRoots`: the folder that scratch files are in.
-fn is_scratch_root(folder: &Path) -> bool {
+fn is_scratch_root(folder: &MachinePath) -> bool {
     crate::project_view::scratch_dir().is_some_and(|scratches| folder == scratches)
 }
 
 /// The bar's items for a file or folder and the symbols of it around `caret`, up from the project's folder or the scratch
 /// files' one, or from the root of the file system for one in neither.
-pub(crate) fn trail(target: Item, root: &Path, members: Option<(&Rc<Members>, usize)>) -> Vec<Item> {
+pub(crate) fn trail(target: Item, root: &MachinePath, members: Option<(&Rc<Members>, usize)>) -> Vec<Item> {
     let path = target.path().to_owned();
     if matches!(target, Item::File { local: false, .. }) {
         return vec![target];
@@ -279,7 +281,7 @@ pub(crate) async fn children(item: &Item, reader: &Reader, members: Option<&Rc<M
     children
 }
 
-pub(crate) fn file(path: PathBuf) -> Item {
+pub(crate) fn file(path: MachinePathBuf) -> Item {
     let icon = crate::file_type::file_icon_for(&path);
     Item::File { path, icon, local: true }
 }
@@ -334,7 +336,7 @@ mod tests {
 
     #[test]
     fn trail_goes_from_the_project_to_the_caret() {
-        let root = Path::new("/work/demo");
+        let root = MachinePath::new("/work/demo");
         let members = Members::new(vec![symbol("a", 0..10, vec![]), symbol("b", 12..40, vec![symbol("c", 20..30, vec![])])]);
         let at = |path: &str, caret| texts(&trail(file(path.into()), root, Some((&members, caret))));
         assert_eq!(at("/work/demo/src/main.rs", 25), ["demo", "src", "main.rs", "b", "c"]);
@@ -350,7 +352,7 @@ mod tests {
     fn items_stay_the_same_after_an_edit() {
         let before = Members::new(vec![symbol("a", 0..10, vec![]), symbol("a", 12..20, vec![])]);
         let after = Members::new(vec![symbol("a", 0..11, vec![]), symbol("a", 13..21, vec![])]);
-        let path = Path::new("a.rs");
+        let path = MachinePath::new("a.rs");
         assert!(before.around(path, 15) == after.around(path, 15));
         assert!(before.around(path, 15) != after.around(path, 5));
     }
@@ -389,8 +391,8 @@ mod tests {
         for name in ["b10.rs", "b9.rs", "A.txt"] {
             std::fs::write(root.join(name), "").unwrap();
         }
-        let reader = cx.update(|cx| Reader::new(&root, cx));
-        let folder = Item::Folder(root.clone());
+        let reader = cx.update(|cx| Reader::new(MachinePath::new(&root), cx));
+        let folder = Item::Folder(root.clone().into());
         let items = crate::test_support::wait(async move { children(&folder, &reader, None).await }, cx);
         assert_eq!(texts(&items), ["zeta", "A.txt", "b9.rs", "b10.rs"]);
         std::fs::remove_dir_all(root).unwrap();

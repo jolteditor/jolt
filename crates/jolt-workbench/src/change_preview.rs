@@ -7,14 +7,13 @@
 //! A comparison of changes inside another view (`CacheDiffRequestProcessor`): a history's preview, or what a comparison's own window
 //! shows. The project's window has the documents of the files that it compares.
 
-use std::path::{Path, PathBuf};
-
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Window, div,
 };
 use jolt_settings::DiffPlace;
 use jolt_ui::ActiveTheme as _;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::change_diff::ChangeRequest;
 use crate::clipboard_diff::{ChainPlace, ClipboardDiff, CompareWithClipboard, GoToChange, JumpToSource, empty_header, message_panel};
@@ -46,7 +45,7 @@ pub(crate) enum ChangePreviewEvent {
 
 pub(crate) struct ChangePreview {
     /// The project's folder, whose window has the editors.
-    root: PathBuf,
+    root: MachinePathBuf,
     kind: Kind,
     /// The changes, and the one asked for last.
     chain: Vec<ChangeRequest>,
@@ -65,7 +64,7 @@ pub(crate) struct ChangePreview {
 impl gpui::EventEmitter<ChangePreviewEvent> for ChangePreview {}
 
 /// The editors of the project at `root`.
-pub(crate) fn editors(root: &Path, cx: &App) -> Option<(AnyWindowHandle, Entity<EditorArea>)> {
+pub(crate) fn editors(root: &MachinePath, cx: &App) -> Option<(AnyWindowHandle, Entity<EditorArea>)> {
     let window = crate::project_window(root, cx)?;
     let editors = crate::OpenProjects::at(root, cx)?.parts.as_ref()?.editors.upgrade()?;
     Some((window, editors))
@@ -73,7 +72,7 @@ pub(crate) fn editors(root: &Path, cx: &App) -> Option<(AnyWindowHandle, Entity<
 
 impl ChangePreview {
     /// One in a tool window that shows single changes (`SingleFileDiffPreviewProcessor`).
-    pub(crate) fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(root: MachinePathBuf, cx: &mut Context<Self>) -> Self {
         Self {
             root,
             kind: Kind::Single,
@@ -89,12 +88,12 @@ impl ChangePreview {
     }
 
     /// One that goes through the changes of `chain`, and takes the focus.
-    pub(crate) fn of_chain(root: PathBuf, chain: Vec<ChangeRequest>, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn of_chain(root: MachinePathBuf, chain: Vec<ChangeRequest>, cx: &mut Context<Self>) -> Self {
         Self { kind: Kind::Chain, chain, ..Self::new(root, cx) }
     }
 
     /// One that follows the changes selected in a tree beside it.
-    pub(crate) fn of_tree(root: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn of_tree(root: MachinePathBuf, cx: &mut Context<Self>) -> Self {
         Self { kind: Kind::Tree, ..Self::new(root, cx) }
     }
 

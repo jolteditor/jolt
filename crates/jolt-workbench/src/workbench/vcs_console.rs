@@ -73,11 +73,11 @@ fn folded_options(line: &str) -> Vec<(Range<usize>, SharedString)> {
 
 impl VcsConsole {
     /// Hears of git's commands from now on.
-    pub(super) fn new(root: &Path, has_lines: ConsoleHasLines, window: &mut Window, cx: &mut Context<Workbench>) -> Self {
+    pub(super) fn new(root: &MachinePath, has_lines: ConsoleHasLines, window: &mut Window, cx: &mut Context<Workbench>) -> Self {
         Self { lines: VecDeque::new(), has_lines, tab: None, _listening: Self::listen(root, window, cx) }
     }
 
-    fn listen(root: &Path, window: &mut Window, cx: &mut Context<Workbench>) -> Task<()> {
+    fn listen(root: &MachinePath, window: &mut Window, cx: &mut Context<Workbench>) -> Task<()> {
         let mut lines = crate::workers::watch(root, |folder| WatchGitConsole { folder }, cx);
         cx.spawn_in(window, async move |this, cx| {
             while let Some(told) = lines.next().await {
@@ -92,7 +92,7 @@ impl VcsConsole {
         })
     }
 
-    pub(super) fn listen_again(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Workbench>) {
+    pub(super) fn listen_again(&mut self, root: &MachinePath, window: &mut Window, cx: &mut Context<Workbench>) {
         self._listening = Self::listen(root, window, cx);
     }
 }
@@ -193,7 +193,7 @@ mod tests {
     #[test]
     fn a_line_ends_in_its_last_color() {
         let parts = vec![(ConsoleKind::Error, "a ".to_owned()), (ConsoleKind::Terminal(2), "b".into())];
-        let line = printed(ConsoleLine { folder: Path::new("/a").into(), parts });
+        let line = printed(ConsoleLine { folder: std::path::Path::new("/a").into(), parts });
         assert_eq!(line.iter().map(|(text, _)| text.as_str()).collect::<String>(), "a b\n");
         assert_eq!(line[2].1, line[1].1);
         assert_ne!(line[1].1, line[0].1);

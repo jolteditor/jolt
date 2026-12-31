@@ -8,7 +8,6 @@
 //! changed before all of it is done or cancelled: what is done by then becomes one step to undo.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -18,6 +17,7 @@ use jolt_editor::Document;
 use jolt_protocol::{ListSearchedFiles, SearchScope, SearchedFiles};
 use jolt_text::file_mask::FileMask;
 use jolt_ui::notification_balloon::{Notification, NotificationType, escape_html};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::edits::{Edits, edits_of};
 use super::{Part, Step, lay_out};
@@ -42,13 +42,13 @@ const NAMED_FAILURES: usize = 5;
 /// What of the project to change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
-    Files(Vec<PathBuf>),
-    Folder(PathBuf),
+    Files(Vec<MachinePathBuf>),
+    Folder(MachinePathBuf),
 }
 
 impl Target {
     /// Of what is selected in a view; none for several things with a folder among them (`isActionAvailable`).
-    pub fn of(paths: &[PathBuf], cx: &App) -> Option<Self> {
+    pub fn of(paths: &[MachinePathBuf], cx: &App) -> Option<Self> {
         match paths {
             [folder] if crate::files::is_folder(folder, cx) => Some(Self::Folder(folder.clone())),
             [] => None,
@@ -97,7 +97,7 @@ impl Run {
     }
 
     /// The project's files to look at (`collectFiles`).
-    async fn files(self, worker: ProjectWorker) -> Vec<PathBuf> {
+    async fn files(self, worker: ProjectWorker) -> Vec<MachinePathBuf> {
         let project = workers::path(&worker.folder());
         let list = async |scope: SearchScope| {
             let files = worker.ask(ListSearchedFiles { scope }).await.unwrap_or_default();
@@ -124,7 +124,7 @@ impl Run {
             files.retain(|file| file.file_name().is_some_and(|name| mask.takes(&name.to_string_lossy())));
         }
         if let Some(scope) = self.scope {
-            let scope: HashSet<PathBuf> = list(scope).await.into_iter().collect();
+            let scope: HashSet<MachinePathBuf> = list(scope).await.into_iter().collect();
             files.retain(|file| scope.contains(file));
         }
         files.sort();
@@ -135,7 +135,7 @@ impl Run {
 
 /// What the steps do to a file.
 struct Changed {
-    path: PathBuf,
+    path: MachinePathBuf,
     /// The text that it is done to.
     text: Arc<Document>,
     edits: Edits,
@@ -178,8 +178,8 @@ pub(super) fn run(run: Run, workbench: &mut Workbench, window: &mut Window, cx: 
 }
 
 /// Says which files could not be changed, and why.
-fn failed(name: &str, failures: &[(PathBuf, String)], project: &Path) -> Notification {
-    let line = |(path, error): &(PathBuf, String)| {
+fn failed(name: &str, failures: &[(MachinePathBuf, String)], project: &MachinePath) -> Notification {
+    let line = |(path, error): &(MachinePathBuf, String)| {
         let path = path.strip_prefix(project).unwrap_or(path).to_string_lossy();
         format!("{}: {}", escape_html(&path), escape_html(error))
     };
@@ -213,8 +213,9 @@ async fn lay_out_all(
     if !are_ready(&files, servers, progress, &preparing, cx).await {
         return Vec::new();
     }
-    let is_possible =
-        |servers: &LanguageServers, path: &Path, cx: &App| servers.may_change(path, |client| steps.iter().any(|step| step.can(client)), cx);
+    let is_possible = |servers: &LanguageServers, path: &MachinePath, cx: &App| {
+        servers.may_change(path, |client| steps.iter().any(|step| step.can(client)), cx)
+    };
     if servers.read_with(cx, |servers, cx| files.retain(|path| is_possible(servers, path, cx))).is_err() {
         return Vec::new();
     }
@@ -245,7 +246,7 @@ async fn lay_out_all(
 
 /// Starts the servers that the files need, and waits until they have read the project; false if cancelled.
 async fn are_ready(
-    files: &[PathBuf],
+    files: &[MachinePathBuf],
     servers: &WeakEntity<LanguageServers>,
     progress: &ModalProgress,
     text: &str,
@@ -271,7 +272,7 @@ async fn are_ready(
 }
 
 /// Asks about those that are read-only (`ensureFilesWritable`).
-async fn are_writable(files: Vec<PathBuf>, editors: &Entity<EditorArea>, cx: &mut AsyncWindowContext) -> bool {
+async fn are_writable(files: Vec<MachinePathBuf>, editors: &Entity<EditorArea>, cx: &mut AsyncWindowContext) -> bool {
     let (answer, answered) = futures::channel::oneshot::channel();
     let asked = editors.update_in(cx, |editors, window, cx| {
         let then = move |_: &mut EditorArea, result: Result<(), String>, _: &mut Window, _: &mut Context<EditorArea>| {
@@ -284,7 +285,7 @@ async fn are_writable(files: Vec<PathBuf>, editors: &Entity<EditorArea>, cx: &mu
 
 /// Does the steps to a file's text, open in the servers for so long; none if there is nothing to do.
 async fn lay_out_file(
-    path: PathBuf,
+    path: MachinePathBuf,
     steps: &[Step],
     only_changes: bool,
     servers: &WeakEntity<LanguageServers>,
@@ -346,11 +347,11 @@ mod tests {
     #[gpui::test]
     fn takes_the_files_asked_for(cx: &mut gpui::TestAppContext) {
         let folder = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(folder.path()).unwrap();
+        let root = MachinePathBuf::from(dunce::canonicalize(folder.path()).unwrap());
         let paths = ["a.rs", "b.py", "sub/c.rs", ".idea/d.rs"].map(|name| root.join(name));
         for path in &paths {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, "").unwrap();
+            std::fs::create_dir_all(path.parent().unwrap().as_local().unwrap()).unwrap();
+            std::fs::write(path.as_local().unwrap(), "").unwrap();
         }
         let _files = crate::test_support::know(&root, &[""], cx);
         let run = || Run::of(Step::Reformat, Target::Folder(root.clone()));
@@ -364,7 +365,7 @@ mod tests {
         assert_eq!(names(Run { mask: Some("*.rs".into()), ..run() }), ["a.rs", "sub/c.rs"]);
         let last = SearchedFiles::These { paths: workers::folders(&paths[2..3]) };
         assert_eq!(names(Run { scope: Some(scope_of(&root, &root, last)), ..run() }), ["sub/c.rs"]);
-        assert_eq!(names(Run::of(Step::Reformat, Target::Files(paths[..1].to_vec()))), ["a.rs"]);
+        assert_eq!(names(Run::of(Step::Reformat, Target::Files(paths[..1].to_vec().into_iter().collect()))), ["a.rs"]);
     }
 
     #[test]
@@ -378,10 +379,10 @@ mod tests {
 
     #[test]
     fn names_the_first_files_that_failed() {
-        let failures: Vec<_> = (0..7).map(|index| (PathBuf::from(format!("/p/{index}.rs")), "<no>".to_owned())).collect();
-        let one = failed("Reformat Code", &failures[..1], Path::new("/p"));
+        let failures: Vec<_> = (0..7).map(|index| (MachinePathBuf::from(format!("/p/{index}.rs")), "<no>".to_owned())).collect();
+        let one = failed("Reformat Code", &failures[..1], MachinePath::new("/p"));
         assert_eq!((one.title.as_ref(), one.content.as_ref()), ("Reformat Code failed for 1 file", "0.rs: &lt;no&gt;"));
-        let all = failed("Reformat Code", &failures, Path::new("/p"));
+        let all = failed("Reformat Code", &failures, MachinePath::new("/p"));
         assert_eq!(all.title.as_ref(), "Reformat Code failed for 7 files");
         assert!(all.content.ends_with("4.rs: &lt;no&gt;<br>and 2 more"));
     }

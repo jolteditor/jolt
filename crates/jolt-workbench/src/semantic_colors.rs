@@ -5,18 +5,17 @@
 
 //! The color scheme keys for what language servers say names are.
 
-use std::path::PathBuf;
-
 use gpui::{App, AppContext as _, Task, WeakEntity};
 use jolt_editor::SemanticProvider;
 use jolt_syntax::{Keys, Span};
+use jolt_util::machine_path::MachinePathBuf;
 
 use crate::language_servers::LanguageServers;
 
 /// The names in a file.
 pub(crate) struct Names {
     pub servers: WeakEntity<LanguageServers>,
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
 }
 
 /// The keys of a token, or none to leave it to the syntax: words, texts and signs, whose colors are there at once.

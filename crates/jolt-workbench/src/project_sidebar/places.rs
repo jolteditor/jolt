@@ -1,9 +1,8 @@
 //! Where projects and groups can be dragged in the list.
 
-use std::path::PathBuf;
-
 use jolt_ui::DropPlace;
 use jolt_ui::tree::AtRow;
+use jolt_util::machine_path::MachinePathBuf;
 
 use super::listing::Item;
 use crate::groups::{GroupId, Groups};
@@ -16,9 +15,9 @@ const BESIDE: f32 = 0.25;
 pub(super) struct Places {
     pub groups: Groups,
     /// Those in no group.
-    pub pinned: Vec<PathBuf>,
+    pub pinned: Vec<MachinePathBuf>,
     /// Those that are open, or that have an open worktree, in groups and pinned too.
-    pub open: Vec<PathBuf>,
+    pub open: Vec<MachinePathBuf>,
     /// The projects' part of the folded list.
     pub cells: Vec<Item>,
     /// What is found has no order of its own to change.
@@ -31,11 +30,11 @@ pub(super) enum Move {
     /// A group into another one, or into none.
     Group { id: GroupId, into: Option<GroupId>, beside: Option<(GroupId, bool)> },
     /// A project into a group.
-    IntoGroup { root: PathBuf, into: GroupId, beside: Option<(PathBuf, bool)> },
+    IntoGroup { root: MachinePathBuf, into: GroupId, beside: Option<(MachinePathBuf, bool)> },
     /// A project beside one that is in no group.
-    Beside { root: PathBuf, other: PathBuf, below: bool },
+    Beside { root: MachinePathBuf, other: MachinePathBuf, below: bool },
     /// A project out of its group.
-    Out(PathBuf),
+    Out(MachinePathBuf),
 }
 
 impl Places {
@@ -83,7 +82,7 @@ impl Places {
         }
     }
 
-    fn beside(&self, root: &PathBuf, other: &PathBuf, below: bool) -> Option<Move> {
+    fn beside(&self, root: &MachinePathBuf, other: &MachinePathBuf, below: bool) -> Option<Move> {
         if let Some(group) = self.groups.of(other) {
             return Some(Move::IntoGroup { root: root.clone(), into: group.id, beside: Some((other.clone(), below)) });
         }
@@ -111,7 +110,7 @@ impl Places {
                     Some(group) => group.projects.clone(),
                     None if self.pinned.contains(root) => self.pinned.clone(),
                     None => {
-                        let is_free = |root: &&PathBuf| !self.pinned.contains(root) && self.groups.of(root).is_none();
+                        let is_free = |root: &&MachinePathBuf| !self.pinned.contains(root) && self.groups.of(root).is_none();
                         self.open.iter().filter(is_free).cloned().collect()
                     }
                 };
@@ -145,7 +144,7 @@ mod tests {
         for (root, into) in [("/a", clients), ("/b", ids[1]), ("/c", ids[1])] {
             groups.put(root.as_ref(), into, None);
         }
-        let roots = |roots: &[&str]| roots.iter().map(PathBuf::from).collect();
+        let roots = |roots: &[&str]| roots.iter().map(MachinePathBuf::from).collect();
         (Places { groups, pinned: roots(&["/p", "/q"]), open: roots(&["/b", "/p", "/x", "/y"]), ..Places::default() }, ids)
     }
 

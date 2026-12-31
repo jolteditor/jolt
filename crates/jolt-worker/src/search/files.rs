@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use jolt_git::Progress;
 use jolt_protocol::{FindFiles, FoundFile, FoundFiles, SearchedFiles, WorkerPath};
 use jolt_text::file_types::{self, FileType};
+use jolt_util::machine_path::MachinePath;
 use jolt_util::name_and_line;
 use jolt_util::name_matcher::MatcherBuilder;
 
@@ -128,7 +129,7 @@ fn search(pattern: &str, root: &Path, listed: &Listed, progress: &Progress) -> V
             return None;
         }
         let fragments = matcher.matching_fragments(&name)?;
-        if !listed.configuration && file_types::is_project_or_workspace_file(path) {
+        if !listed.configuration && file_types::is_project_or_workspace_file(MachinePath::new(path)) {
             return None;
         }
         let degree = matcher.matching_degree(&name);

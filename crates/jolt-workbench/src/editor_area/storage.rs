@@ -9,6 +9,7 @@ use jolt_editor::{
     document::{FileFormat, decode, decode_in},
 };
 use jolt_protocol::ContentHash;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
@@ -152,7 +153,7 @@ impl Recovery {
     pub fn next(&self) -> u64 {
         self.revision.fetch_add(1, Ordering::SeqCst) + 1
     }
-    pub fn store(&self, revision: u64, dir: &Path, path: &Path, format: FileFormat, doc: &Document) -> io::Result<()> {
+    pub fn store(&self, revision: u64, dir: &Path, path: &MachinePath, format: FileFormat, doc: &Document) -> io::Result<()> {
         if self.revision.load(Ordering::SeqCst) != revision {
             return Ok(());
         }
@@ -180,7 +181,7 @@ pub(super) struct Journal {
 }
 
 impl Journal {
-    pub fn store(dir: &Path, previous: Option<&Self>, path: &Path, format: FileFormat, text: &[u8]) -> io::Result<Self> {
+    pub fn store(dir: &Path, previous: Option<&Self>, path: &MachinePath, format: FileFormat, text: &[u8]) -> io::Result<Self> {
         fs::create_dir_all(dir)?;
         let mut temp = NamedTempFile::new_in(dir)?;
         temp.as_file().try_lock()?;
@@ -196,7 +197,7 @@ impl Journal {
         }
         Ok(Self { path: target, _lock: file })
     }
-    pub fn load(dir: &Path) -> Vec<(PathBuf, Arc<Document>, Self)> {
+    pub fn load(dir: &Path) -> Vec<(MachinePathBuf, Arc<Document>, Self)> {
         use std::io::Read;
         fs::read_dir(dir)
             .into_iter()
@@ -214,7 +215,7 @@ impl Journal {
                 let n = bytes.iter().position(|b| *b == b'\n')?;
                 let header: Value = serde_json::from_slice(&bytes[..n]).ok()?;
                 let bytes = &bytes[n + 1..];
-                let path_in = |value: &Value| Some(PathBuf::from(value.as_str()?)).filter(|path| path.is_absolute());
+                let path_in = |value: &Value| Some(MachinePathBuf::from(value.as_str()?)).filter(|path| path.is_absolute());
                 let (target, doc) = match &header {
                     // As it was before there were other encodings than Unicode's.
                     Value::String(_) => {
@@ -257,11 +258,11 @@ mod tests {
         assert!(file.dirty);
         let stale = file.recovery.next();
         let latest = file.recovery.next();
-        file.recovery.store(latest, d.path(), &path, file.format, &edit).unwrap();
-        file.recovery.store(stale, d.path(), &path, file.format, &original).unwrap();
+        file.recovery.store(latest, d.path(), MachinePath::new(&path), file.format, &edit).unwrap();
+        file.recovery.store(stale, d.path(), MachinePath::new(&path), file.format, &original).unwrap();
         file.changed(&original);
         assert!(!file.dirty);
-        file.recovery.store(latest, d.path(), &path, file.format, &edit).unwrap();
+        file.recovery.store(latest, d.path(), MachinePath::new(&path), file.format, &edit).unwrap();
         drop(file);
         assert!(Journal::load(d.path()).is_empty());
     }
@@ -302,8 +303,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let path = d.path().join("doc");
         let format = FileFormat { charset: Charset::ISO_8859_1, ..Default::default() };
-        let a = Journal::store(d.path(), None, &path, format, b"one").unwrap();
-        let b = Journal::store(d.path(), Some(&a), &path, format, "tw\u{f6} \u{2603}\r\n".as_bytes()).unwrap();
+        let a = Journal::store(d.path(), None, MachinePath::new(&path), format, b"one").unwrap();
+        let b = Journal::store(d.path(), Some(&a), MachinePath::new(&path), format, "tw\u{f6} \u{2603}\r\n".as_bytes()).unwrap();
         assert!(Journal::load(d.path()).is_empty());
         drop(b);
         // A process another test is starting shares the lock for a moment, from its fork to its exec.

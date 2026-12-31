@@ -1,12 +1,11 @@
 //! The log's Paths filter for the settings pages, which the crate with the log provides.
 
-use std::path::PathBuf;
-
 use gpui::{App, Bounds, Global, Pixels, SharedString, Window};
+use jolt_util::machine_path::MachinePathBuf;
 
 /// Paths being edited, from a project's root.
 pub struct PathsFilter {
-    pub project_root: PathBuf,
+    pub project_root: MachinePathBuf,
     pub paths: Option<Vec<String>>,
     pub on_change: Box<dyn Fn(Option<Vec<String>>, &mut App)>,
 }

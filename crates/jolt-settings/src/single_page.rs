@@ -7,12 +7,12 @@
 //! A page of the settings in a dialog of its own (`ShowSettingsUtil.editConfigurable`).
 
 use std::cell::Cell;
-use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, size};
 use jolt_ui::ActiveTheme;
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
+use jolt_util::machine_path::MachinePath;
 
 /// The line over the buttons of a dialog in the compact style (`DialogStyle.COMPACT`).
 const SOUTH_LINE: f32 = 1.;
@@ -55,7 +55,7 @@ fn apply<P: SinglePage>(page: &Entity<P>, window: &mut Window, cx: &mut App) -> 
 /// `IdeModalityType.MODELESS`), its place kept under the page's name.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn open_modeless<P: SinglePage>(
-    root: &Path,
+    root: &MachinePath,
     title: SharedString,
     name: &str,
     page: Entity<P>,
@@ -103,7 +103,7 @@ pub(crate) fn open_modeless<P: SinglePage>(
 
 /// Shows a page, given with its preferred and its least size.
 pub(crate) fn open<P: SinglePage>(
-    root: &Path,
+    root: &MachinePath,
     title: SharedString,
     page: Entity<P>,
     preferred: Size<f32>,

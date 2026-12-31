@@ -1,7 +1,6 @@
 //! What the folders of a project have, as far as its views show them. The project's worker tells it, and what changes in it.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures::channel::oneshot;
@@ -9,6 +8,7 @@ use futures::future::{BoxFuture, FutureExt as _};
 use gpui::{App, AppContext as _, Context, Entity, Global, Task, WeakEntity};
 use jolt_protocol::{FileDetails, FolderContents, FolderListing, FolderOptions, KnownFolder, RefreshFolders, WatchFolders};
 use jolt_settings::default_exclusions::{self, DefaultExclusions};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::project_view::scratch_dir;
 use crate::workers::{self, ProjectWorker};
@@ -16,7 +16,7 @@ use crate::workers::{self, ProjectWorker};
 /// A file or folder in a folder.
 #[derive(Clone, Debug)]
 pub(crate) struct Entry {
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     /// Also for a link to one.
     pub is_folder: bool,
     pub is_link: bool,
@@ -34,14 +34,14 @@ pub(crate) struct Listing {
     pub is_there: bool,
     is_excluded: bool,
     /// The folder of the Git repository that it is in.
-    repository: Option<PathBuf>,
+    repository: Option<MachinePathBuf>,
     pub entries: Vec<Entry>,
     /// Where the entries are, by their names.
-    names: HashMap<PathBuf, usize>,
+    names: HashMap<MachinePathBuf, usize>,
 }
 
 impl Listing {
-    fn of(folder: &Path, listing: FolderListing) -> Self {
+    fn of(folder: &MachinePath, listing: FolderListing) -> Self {
         let entries: Vec<_> = listing
             .files
             .into_iter()
@@ -54,7 +54,7 @@ impl Listing {
                 details: file.details,
             })
             .collect();
-        let name = |(index, entry): (usize, &Entry)| Some((PathBuf::from(entry.path.file_name()?), index));
+        let name = |(index, entry): (usize, &Entry)| Some((MachinePathBuf::from(entry.path.file_name()?), index));
         let names = entries.iter().enumerate().filter_map(name).collect();
         Self {
             version: listing.version,
@@ -66,32 +66,32 @@ impl Listing {
         }
     }
 
-    fn entry(&self, path: &Path) -> Option<&Entry> {
-        self.names.get(Path::new(path.file_name()?)).map(|index| &self.entries[*index])
+    fn entry(&self, path: &MachinePath) -> Option<&Entry> {
+        self.names.get(MachinePath::new(path.file_name()?)).map(|index| &self.entries[*index])
     }
 }
 
 /// The folders whose contents are known, at some moment.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Folders(Arc<HashMap<PathBuf, Arc<Listing>>>);
+pub(crate) struct Folders(Arc<HashMap<MachinePathBuf, Arc<Listing>>>);
 
 impl Folders {
-    pub fn get(&self, folder: &Path) -> Option<&Listing> {
+    pub fn get(&self, folder: &MachinePath) -> Option<&Listing> {
         self.0.get(folder).map(|listing| &**listing)
     }
 
     /// A file or folder whose folder is known.
-    pub fn entry(&self, path: &Path) -> Option<&Entry> {
+    pub fn entry(&self, path: &MachinePath) -> Option<&Entry> {
         self.get(path.parent()?)?.entry(path)
     }
 
     /// `None` if it isn't known what there is, or whether there is anything.
-    pub fn is_folder(&self, path: &Path) -> Option<bool> {
+    pub fn is_folder(&self, path: &MachinePath) -> Option<bool> {
         self.entry(path).map(|entry| entry.is_folder).or_else(|| self.get(path)?.is_there.then_some(true))
     }
 
     /// `None` if it isn't known.
-    pub fn exists(&self, path: &Path) -> Option<bool> {
+    pub fn exists(&self, path: &MachinePath) -> Option<bool> {
         if let Some(listing) = path.parent().and_then(|folder| self.get(folder)) {
             return Some(listing.entry(path).is_some());
         }
@@ -99,7 +99,7 @@ impl Folders {
     }
 
     /// The folder of the Git repository that a path is in, if there is one. `None` if it isn't known.
-    pub fn repository(&self, path: &Path) -> Option<Option<PathBuf>> {
+    pub fn repository(&self, path: &MachinePath) -> Option<Option<MachinePathBuf>> {
         let of = |listing: &Listing| listing.repository.clone();
         if let Some(listing) = self.get(path) {
             return Some(of(listing));
@@ -110,12 +110,12 @@ impl Folders {
     }
 
     /// Whether the path, or a folder it is in, is known not to be there.
-    pub fn is_gone(&self, path: &Path) -> bool {
+    pub fn is_gone(&self, path: &MachinePath) -> bool {
         path.ancestors().any(|path| self.exists(path) == Some(false))
     }
 
     /// `ProjectFileIndex.isExcluded`: itself, or a folder it is in, as far as that is known.
-    pub fn is_excluded(&self, path: &Path) -> bool {
+    pub fn is_excluded(&self, path: &MachinePath) -> bool {
         if let Some(listing) = self.get(path) {
             return listing.is_excluded;
         }
@@ -132,20 +132,20 @@ impl Folders {
 
 /// Those of the open projects.
 #[derive(Default)]
-struct All(HashMap<PathBuf, WeakEntity<ProjectFiles>>);
+struct All(HashMap<MachinePathBuf, WeakEntity<ProjectFiles>>);
 
 impl Global for All {}
 
 pub(crate) struct ProjectFiles {
-    root: PathBuf,
+    root: MachinePathBuf,
     options: FolderOptions,
     folders: Folders,
     /// Those that the worker was asked for.
-    asked: HashSet<PathBuf>,
+    asked: HashSet<MachinePathBuf>,
     /// One for each time that the worker was asked. It ends what the worker tells.
     watching: Vec<Task<()>>,
     /// Who waits until folders are known.
-    waiting: Vec<(Vec<PathBuf>, oneshot::Sender<()>)>,
+    waiting: Vec<(Vec<MachinePathBuf>, oneshot::Sender<()>)>,
     /// Grows with each change.
     revision: usize,
 }
@@ -157,7 +157,7 @@ pub(crate) fn default_lines() -> Vec<String> {
 
 impl ProjectFiles {
     /// Those of the project at `root`, for as long as somebody has them.
-    pub fn of(root: &Path, cx: &mut App) -> Entity<Self> {
+    pub fn of(root: &MachinePath, cx: &mut App) -> Entity<Self> {
         if let Some(files) = cx.default_global::<All>().0.get(root).and_then(WeakEntity::upgrade) {
             return files;
         }
@@ -168,7 +168,7 @@ impl ProjectFiles {
         files
     }
 
-    fn new(root: &Path, cx: &mut Context<Self>) -> Self {
+    fn new(root: &MachinePath, cx: &mut Context<Self>) -> Self {
         // `AnalysisIgnoreDefaultsListener`.
         cx.observe_global::<DefaultExclusions>(|this, cx| {
             let options = FolderOptions { default_exclusions: default_lines(), ..this.options.clone() };
@@ -194,8 +194,8 @@ impl ProjectFiles {
     }
 
     /// Has the folder of a path told to the project that it is in.
-    pub fn learn(path: &Path, cx: &mut App) {
-        let Some(folder) = path.parent().map(Path::to_owned) else { return };
+    pub fn learn(path: &MachinePath, cx: &mut App) {
+        let Some(folder) = path.parent().map(MachinePath::to_owned) else { return };
         let files = cx.default_global::<All>().0.iter().filter(|(root, _)| folder.starts_with(root));
         let innermost = files.max_by_key(|(root, _)| root.as_os_str().len()).and_then(|(_, files)| files.upgrade());
         if let Some(files) = innermost {
@@ -236,7 +236,7 @@ impl ProjectFiles {
     }
 
     /// Has folders told whose contents aren't known, from now on. Those that the worker answers for in time are known at once.
-    pub fn load(&mut self, folders: impl IntoIterator<Item = PathBuf>, cx: &mut Context<Self>) {
+    pub fn load(&mut self, folders: impl IntoIterator<Item = MachinePathBuf>, cx: &mut Context<Self>) {
         let new: Vec<_> = folders.into_iter().filter(|folder| self.asked.insert(folder.clone())).collect();
         for (is_local, folders) in self.by_worker(new) {
             self.watch(is_local, folders, cx);
@@ -244,22 +244,22 @@ impl ProjectFiles {
     }
 
     /// The scratch files are on this computer, whichever has the project.
-    fn by_worker(&self, folders: Vec<PathBuf>) -> impl Iterator<Item = (bool, Vec<PathBuf>)> + use<> {
+    fn by_worker(&self, folders: Vec<MachinePathBuf>) -> impl Iterator<Item = (bool, Vec<MachinePathBuf>)> + use<> {
         let scratches = scratch_dir().filter(|scratches| !self.root.starts_with(scratches));
-        let is_scratch = |folder: &PathBuf| scratches.as_ref().is_some_and(|scratches| folder.starts_with(scratches));
+        let is_scratch = |folder: &MachinePathBuf| scratches.as_ref().is_some_and(|scratches| folder.starts_with(scratches));
         let (local, others): (Vec<_>, Vec<_>) = folders.into_iter().partition(is_scratch);
         [(false, others), (true, local)].into_iter().filter(|(_, folders)| !folders.is_empty())
     }
 
     /// The project that folders are asked for as a part of, and what is wanted of them.
-    fn asked_for(&self, is_local: bool) -> (PathBuf, FolderOptions) {
+    fn asked_for(&self, is_local: bool) -> (MachinePathBuf, FolderOptions) {
         match scratch_dir().filter(|_| is_local) {
             Some(scratches) => (scratches, FolderOptions { default_exclusions: Vec::new(), ..self.options.clone() }),
             None => (self.root.clone(), self.options.clone()),
         }
     }
 
-    fn watch(&mut self, is_local: bool, folders: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn watch(&mut self, is_local: bool, folders: Vec<MachinePathBuf>, cx: &mut Context<Self>) {
         let (root, options) = self.asked_for(is_local);
         let request = |project| WatchFolders { project, folders: workers::folders(&folders), options };
         let mut watching = workers::watch(&root, request, cx);
@@ -309,7 +309,7 @@ impl ProjectFiles {
     }
 
     /// Has the folders told as they are now. If that takes a while, this gives what ends with it.
-    pub fn known(&mut self, folders: Vec<PathBuf>, cx: &mut Context<Self>) -> Result<(), BoxFuture<'static, ()>> {
+    pub fn known(&mut self, folders: Vec<MachinePathBuf>, cx: &mut Context<Self>) -> Result<(), BoxFuture<'static, ()>> {
         let (known, new): (Vec<_>, Vec<_>) = folders.into_iter().partition(|folder| self.folders.get(folder).is_some());
         let refreshing = self.refresh_those(known, cx);
         self.load(new.iter().cloned(), cx);
@@ -335,11 +335,11 @@ impl ProjectFiles {
     }
 
     /// Gives what waits for answers that don't come in time.
-    fn refresh_those(&mut self, folders: Vec<PathBuf>, cx: &mut Context<Self>) -> Vec<Task<()>> {
+    fn refresh_those(&mut self, folders: Vec<MachinePathBuf>, cx: &mut Context<Self>) -> Vec<Task<()>> {
         let mut waiting = Vec::new();
         for (is_local, folders) in self.by_worker(folders) {
             let (root, options) = self.asked_for(is_local);
-            let version = |folder: &PathBuf| self.folders.get(folder).map_or(0, |listing| listing.version);
+            let version = |folder: &MachinePathBuf| self.folders.get(folder).map_or(0, |listing| listing.version);
             let folders = folders.iter().map(|folder| KnownFolder { folder: workers::folder(folder), version: version(folder) }).collect();
             let answer = workers::ask(&root, |project| RefreshFolders { project, folders, options }, cx);
             let asked_with = self.options.clone();
@@ -354,7 +354,11 @@ impl ProjectFiles {
 
     /// Makes something from what folders have, and again if those that `make` finds missing are told in time. Otherwise `files` tells
     /// its observers later. Also gives the revision that it was made from.
-    pub fn make<T>(files: &Entity<Self>, cx: &mut App, mut make: impl FnMut(&Folders, &mut HashSet<PathBuf>, &App) -> T) -> (T, usize) {
+    pub fn make<T>(
+        files: &Entity<Self>,
+        cx: &mut App,
+        mut make: impl FnMut(&Folders, &mut HashSet<MachinePathBuf>, &App) -> T,
+    ) -> (T, usize) {
         loop {
             let (folders, revision) = (files.read(cx).folders.clone(), files.read(cx).revision);
             let mut missing = HashSet::new();
@@ -367,9 +371,9 @@ impl ProjectFiles {
     }
 
     /// Whether a path is a folder. If that isn't known, its folder is asked for, and it is taken for a file until then.
-    pub fn is_folder(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
+    pub fn is_folder(&mut self, path: &MachinePath, cx: &mut Context<Self>) -> bool {
         if self.folders.is_folder(path).is_none() && path != self.root {
-            self.load(path.parent().map(Path::to_owned), cx);
+            self.load(path.parent().map(MachinePath::to_owned), cx);
         }
         path == self.root || self.folders.is_folder(path).unwrap_or_default()
     }
@@ -379,21 +383,21 @@ impl ProjectFiles {
 pub(crate) struct Reader {
     project: ProjectWorker,
     /// The scratch files, and what has them.
-    scratches: Option<(PathBuf, ProjectWorker)>,
+    scratches: Option<(MachinePathBuf, ProjectWorker)>,
 }
 
 impl Reader {
-    pub fn new(root: &Path, cx: &mut App) -> Self {
+    pub fn new(root: &MachinePath, cx: &mut App) -> Self {
         let scratches = scratch_dir().map(|folder| (folder.clone(), workers::of_project(&folder, cx)));
         Self { project: workers::of_project(root, cx), scratches }
     }
 
     /// What several folders of the project have.
-    pub async fn read_all(&self, folders: Vec<PathBuf>) -> Vec<(PathBuf, Vec<Entry>)> {
+    pub async fn read_all(&self, folders: Vec<MachinePathBuf>) -> Vec<(MachinePathBuf, Vec<Entry>)> {
         read_with(&self.project, folders, false).await
     }
 
-    pub async fn read(&self, folder: &Path) -> Vec<Entry> {
+    pub async fn read(&self, folder: &MachinePath) -> Vec<Entry> {
         let of_scratches = self.scratches.as_ref().filter(|(scratches, _)| folder.starts_with(scratches)).map(|(_, worker)| worker);
         let read = read_with(of_scratches.unwrap_or(&self.project), vec![folder.to_path_buf()], false).await;
         read.into_iter().flat_map(|(_, entries)| entries).collect()
@@ -401,7 +405,11 @@ impl Reader {
 }
 
 /// What `folders` of the worker's project have.
-pub(crate) async fn read_with(worker: &ProjectWorker, folders: Vec<PathBuf>, with_details: bool) -> Vec<(PathBuf, Vec<Entry>)> {
+pub(crate) async fn read_with(
+    worker: &ProjectWorker,
+    folders: Vec<MachinePathBuf>,
+    with_details: bool,
+) -> Vec<(MachinePathBuf, Vec<Entry>)> {
     let options = FolderOptions { default_exclusions: default_lines(), with_details };
     let folders = folders.iter().map(|folder| KnownFolder { folder: workers::folder(folder), version: 0 }).collect();
     let listings = worker.ask(RefreshFolders { project: worker.folder(), folders, options }).await;
@@ -416,7 +424,7 @@ pub(crate) async fn read_with(worker: &ProjectWorker, folders: Vec<PathBuf>, wit
 #[cfg(test)]
 impl Folders {
     /// With what one folder has: `folder/`, `link@` for a link to a folder, or `file`.
-    pub fn of_test(folder: &Path, names: &[&str]) -> Self {
+    pub fn of_test(folder: &MachinePath, names: &[&str]) -> Self {
         use jolt_protocol::FolderAmount;
         let entry = |name: &&str| {
             let is_folder = name.ends_with(['/', '@']);

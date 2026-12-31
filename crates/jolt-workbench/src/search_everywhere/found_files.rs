@@ -1,9 +1,9 @@
 //! The files and folders that the worker finds by their names.
 
 use std::ops::Range;
-use std::path::PathBuf;
 
 use jolt_protocol::FoundFile;
+use jolt_util::machine_path::MachinePathBuf;
 
 use crate::workers;
 
@@ -12,7 +12,7 @@ pub(super) const PAGE: usize = 1000;
 
 #[derive(Clone)]
 pub(crate) struct FileItem {
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     pub name: String,
     pub folder: bool,
     /// How well it matches.

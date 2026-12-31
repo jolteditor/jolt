@@ -10,7 +10,7 @@
 //! The Copy and Move dialogs of files and folders: what is copied or moved, the new name of a single copy, and the folder it
 //! goes to, with those used lately to choose from.
 
-use std::path::{MAIN_SEPARATOR, Path, PathBuf};
+use std::path::MAIN_SEPARATOR;
 use std::rc::Rc;
 
 use futures::channel::oneshot::Sender;
@@ -27,6 +27,7 @@ use jolt_ui::path_field::{PathChanged, PathField};
 use jolt_ui::popup_menu::ActionShortcuts;
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActiveTheme, FontMetrics};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 /// `CopyFilesOrDirectoriesDialog.MAX_PATH_LENGTH`.
 const MAX_PATH_LENGTH: usize = 70;
@@ -48,7 +49,7 @@ const TOOLTIP_GAP: f32 = 1.;
 const TOOLTIP_INSET: f32 = 10.;
 
 /// `CopyFilesOrDirectoriesDialog.shortenPath`.
-fn shorten_path(path: &Path) -> String {
+fn shorten_path(path: &MachinePath) -> String {
     const ELLIPSIS: &str = "...";
     let text: Vec<char> = path.display().to_string().chars().collect();
     if text.len() <= MAX_PATH_LENGTH {
@@ -77,7 +78,7 @@ pub(crate) fn is_strictly_valid_file_name(name: &str) -> bool {
 }
 
 /// What the dialog says it does to the paths, `action` being "Copy" or "Move"; `mixed` is for files and folders together.
-fn information(action: &str, paths: &[PathBuf], mixed: &str, cx: &App) -> SharedString {
+fn information(action: &str, paths: &[MachinePathBuf], mixed: &str, cx: &App) -> SharedString {
     let folders = paths.iter().filter(|path| crate::files::is_folder(path, cx)).count();
     match paths {
         [path] => format!("{action} {} {}", if folders > 0 { "directory" } else { "file" }, shorten_path(path)),
@@ -96,7 +97,13 @@ fn completion_hint(cx: &App) -> SharedString {
 
 /// The field for the folder (`TextFieldWithHistoryWithBrowseButton`), with those of `recent` in its list. `hidden` folders are
 /// suggested where the dialog's completion shows them.
-fn directory_field<V: 'static>(root: &Path, recent: &str, target: Option<&Path>, hidden: bool, cx: &mut Context<V>) -> Entity<PathField> {
+fn directory_field<V: 'static>(
+    root: &MachinePath,
+    recent: &str,
+    target: Option<&MachinePath>,
+    hidden: bool,
+    cx: &mut Context<V>,
+) -> Entity<PathField> {
     let history = jolt_settings::recents::entries(root, recent).into_iter().map(SharedString::from).collect();
     let target = target.map(|path| path.display().to_string()).unwrap_or_default();
     let field = cx.new(|cx| PathField::new(history, &target, MAX_PATH_LENGTH, "Open", hidden, cx));
@@ -121,7 +128,13 @@ pub(crate) struct CopyDialog {
 }
 
 impl CopyDialog {
-    pub fn new(root: &Path, paths: &[PathBuf], target: Option<&Path>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        root: &MachinePath,
+        paths: &[MachinePathBuf],
+        target: Option<&MachinePath>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let is_file = matches!(paths, [path] if !crate::files::is_folder(path, cx));
         let name = match paths {
             [path] => {
@@ -221,7 +234,13 @@ pub(crate) struct MoveDialog {
 }
 
 impl MoveDialog {
-    pub fn new(root: &Path, paths: &[PathBuf], target: Option<&Path>, search_for_references: bool, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        root: &MachinePath,
+        paths: &[MachinePathBuf],
+        target: Option<&MachinePath>,
+        search_for_references: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let directory = directory_field(root, MOVE_RECENT, target, true, cx);
         directory.read(cx).field().clone().update(cx, |field, cx| {
             let text = field.text();
@@ -357,10 +376,10 @@ mod tests {
     #[test]
     fn long_paths_lose_their_middle() {
         let path = format!("/private/tmp/{}/file.txt", "a".repeat(80));
-        let short = shorten_path(Path::new(&path));
+        let short = shorten_path(MachinePath::new(&path));
         assert_eq!(short.len(), MAX_PATH_LENGTH);
         assert!(short.starts_with("/private/tmp/aaaaa...aaa") && short.ends_with("/file.txt"));
-        assert_eq!(shorten_path(Path::new("/a/b")), "/a/b");
+        assert_eq!(shorten_path(MachinePath::new("/a/b")), "/a/b");
     }
 
     #[test]
@@ -396,7 +415,7 @@ fn label_metrics(cx: &App) -> FontMetrics {
 
 impl ExistingFiles {
     /// Asks in a dialog; `answer` is dropped if it is cancelled.
-    pub fn ask(title: &'static str, files: Vec<PathBuf>, answer: Sender<Vec<PathBuf>>, window: &mut Window, cx: &mut App) {
+    pub fn ask(title: &'static str, files: Vec<MachinePathBuf>, answer: Sender<Vec<MachinePathBuf>>, window: &mut Window, cx: &mut App) {
         let content = cx.new(|cx| Self::new(&files, window, cx));
         let (preferred, list) = (content.read(cx).preferred, content.read(cx).list.clone());
         // The form's scroll pane's, which has no border.
@@ -416,7 +435,7 @@ impl ExistingFiles {
         DialogWrapper::open(options, window, closed, cx);
     }
 
-    fn new(files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(files: &[MachinePathBuf], window: &mut Window, cx: &mut Context<Self>) -> Self {
         let texts: Rc<[SharedString]> = files.iter().map(|file| file.display().to_string().into()).collect();
         let widest = texts.iter().map(|text| text_width(text.clone(), window, cx)).fold(0., f32::max);
         let list = cx.new(|cx| {

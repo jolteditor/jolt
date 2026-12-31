@@ -323,7 +323,7 @@ impl Render for ContentChooser {
 }
 
 /// `PasteFromHistoryAction`: asks which of the last copied texts to paste into what has the focus in `window`.
-pub(crate) fn paste_from_history(root: &std::path::Path, window: &mut Window, cx: &mut App) {
+pub(crate) fn paste_from_history(root: &jolt_util::machine_path::MachinePath, window: &mut Window, cx: &mut App) {
     let entries = Rc::new(RefCell::new(clipboard::entries(cx)));
     if entries.borrow().is_empty() {
         return;

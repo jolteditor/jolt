@@ -80,7 +80,7 @@ impl Workbench {
 
     /// `ProblemsView.toggleCurrentFileProblems`: hides the tool window if it shows the file's
     /// problems, else shows them there.
-    pub(super) fn toggle_problems(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_problems(&mut self, path: &MachinePath, window: &mut Window, cx: &mut Context<Self>) {
         let visible = self.tool_windows.iter().any(|tool| tool.id == layout::PROBLEMS && tool.visible);
         let view = self.problems_view.read(cx);
         if visible && view.selected() == Tab::CurrentFile && view.current_file() == Some(path) {
@@ -91,7 +91,7 @@ impl Workbench {
         }
     }
 
-    pub(super) fn select_problem(&mut self, path: &Path, problem: &jolt_editor::Diagnostic, cx: &mut Context<Self>) {
+    pub(super) fn select_problem(&mut self, path: &MachinePath, problem: &jolt_editor::Diagnostic, cx: &mut Context<Self>) {
         let visible = self.tool_windows.iter().any(|tool| tool.id == layout::PROBLEMS && tool.visible);
         if visible && self.problems_view.read(cx).selected() == Tab::CurrentFile {
             self.problems_view.update(cx, |view, cx| view.select_problem(path, problem, cx));

@@ -120,7 +120,7 @@ fn leaves_a_sound_editor(cx: &mut TestAppContext, mut random: StdRng) {
     let mut steps = Steps(vec![format!("{name} {kind} {text:?}")]);
     let (editor, mut own) = cx.add_window_view(|window, cx| {
         let mut document = Document::from_text(&text);
-        document.set_language(std::path::Path::new(name));
+        document.set_language(jolt_util::machine_path::MachinePath::new(name));
         document.parse(None);
         let mut editor = Editor::new(Arc::new(document), window, cx);
         match kind {

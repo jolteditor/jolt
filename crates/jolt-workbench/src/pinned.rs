@@ -1,18 +1,17 @@
 //! The projects that always stay in the list, at its top and in an order of their own, open or not.
 
-use std::path::{Path, PathBuf};
-
 use jolt_settings::AppProperties;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 const PROPERTY: &str = "projects.pinned";
 
-pub(crate) fn pinned() -> Vec<PathBuf> {
+pub(crate) fn pinned() -> Vec<MachinePathBuf> {
     let stored = AppProperties::get(PROPERTY);
     let roots = stored.as_ref().and_then(|stored| stored.as_array()).map(Vec::as_slice).unwrap_or_default();
     // A worktree has its place below the repository's own folder.
-    let owner = |root: PathBuf| jolt_git::LinkedWorktree::main_of(&root).unwrap_or(root);
-    let mut pinned: Vec<PathBuf> = Vec::new();
-    for root in roots.iter().filter_map(|root| Some(owner(PathBuf::from(root.as_str()?)))) {
+    let owner = |root: MachinePathBuf| crate::git::main_of(&root).unwrap_or(root);
+    let mut pinned: Vec<MachinePathBuf> = Vec::new();
+    for root in roots.iter().filter_map(|root| Some(owner(MachinePathBuf::from(root.as_str()?)))) {
         if !pinned.contains(&root) {
             pinned.push(root);
         }
@@ -20,12 +19,12 @@ pub(crate) fn pinned() -> Vec<PathBuf> {
     pinned
 }
 
-fn store(roots: &[PathBuf]) {
-    AppProperties::set(PROPERTY, roots.iter().map(|root| root.to_string_lossy()).collect());
+fn store(roots: &[MachinePathBuf]) {
+    AppProperties::set(PROPERTY, roots.iter().map(|root| root.to_stored()).collect());
 }
 
 /// Pins a project after the others, or takes it from them.
-pub(crate) fn set_pinned(root: &Path, on: bool) {
+pub(crate) fn set_pinned(root: &MachinePath, on: bool) {
     let mut roots = pinned();
     roots.retain(|pinned| pinned != root);
     if on {
@@ -35,7 +34,7 @@ pub(crate) fn set_pinned(root: &Path, on: bool) {
 }
 
 /// Puts a pinned project above or `below` another one. Whether both are pinned.
-pub(crate) fn move_pinned(root: &Path, other: &Path, below: bool) -> bool {
+pub(crate) fn move_pinned(root: &MachinePath, other: &MachinePath, below: bool) -> bool {
     let mut roots = pinned();
     if !roots.iter().any(|pinned| pinned == root) || !roots.iter().any(|pinned| pinned == other) {
         return false;

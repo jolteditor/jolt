@@ -5,9 +5,8 @@
 
 //! The parts of a file that lead somewhere, such as the address of a page (`textDocument/documentLink`).
 
-use std::path::{Path, PathBuf};
-
 use futures::FutureExt as _;
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 use lsp_types::{
     DocumentLinkClientCapabilities, DocumentLinkParams, PartialResultParams, Position, TextDocumentIdentifier, WorkDoneProgressParams,
     request::Request,
@@ -50,18 +49,19 @@ impl Request for ResolveLink {
 pub enum LinkTarget {
     Web(String),
     /// A file or a folder, and the place in it: the first of these that is there.
-    File(Vec<(PathBuf, Position)>),
+    File(Vec<(MachinePathBuf, Position)>),
 }
 
 impl LinkTarget {
-    fn new(uri: &str) -> Option<Self> {
+    fn new(uri: &str, machine: &Machine) -> Option<Self> {
         if is_web(uri) {
             return Some(Self::Web(uri.to_owned()));
         }
         let (address, fragment) = uri.split_once('#').unwrap_or((uri, ""));
-        let path = uri_to_path(&address.parse().ok()?)?;
+        let path = uri_to_path(&address.parse().ok()?, machine)?;
         // Some servers escape the sign before the fragment too.
-        let without_fragment = path.to_str().and_then(|path| path.rsplit_once('#')).map(|(path, _)| (path.into(), Position::default()));
+        let without_fragment =
+            path.as_os_str().to_str().and_then(|path| path.rsplit_once('#')).map(|(path, _)| (path.into(), Position::default()));
         Some(Self::File([(path, place(fragment))].into_iter().chain(without_fragment).collect()))
     }
 }
@@ -101,7 +101,7 @@ pub(crate) fn capabilities() -> DocumentLinkClientCapabilities {
 
 impl Client {
     /// Asks for the links of an open file, in order; the answer has none if the server can't say now.
-    pub fn document_links(&self, path: &Path) -> Option<impl Future<Output = Option<Vec<DocumentLink>>> + Send + use<>> {
+    pub fn document_links(&self, path: &MachinePath) -> Option<impl Future<Output = Option<Vec<DocumentLink>>> + Send + use<>> {
         self.capabilities().document_link_provider?;
         let text = self.text(path)?;
         let response = self.request::<FindLinks>(DocumentLinkParams {
@@ -127,12 +127,12 @@ impl Client {
     /// Where a link leads, asking the server if it hasn't said.
     pub fn link_target(&self, link: &DocumentLink) -> futures::future::BoxFuture<'static, Option<LinkTarget>> {
         if let Some(target) = link.found.target.clone() {
-            return async move { LinkTarget::new(&target) }.boxed();
+            return std::future::ready(LinkTarget::new(&target, &self.machine())).boxed();
         }
-        let resolved = self.request::<ResolveLink>(link.found.clone());
+        let (resolved, machine) = (self.request::<ResolveLink>(link.found.clone()), self.machine());
         async move {
             let found = resolved.await.inspect_err(|error| log::warn!("document link: {error}")).ok()?;
-            LinkTarget::new(&found.target?)
+            LinkTarget::new(&found.target?, &machine)
         }
         .boxed()
     }
@@ -144,9 +144,9 @@ mod tests {
 
     #[test]
     fn targets() {
-        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let file = MachinePath::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
         let uri = path_to_uri(&file).unwrap().as_str().to_owned();
-        let target = |end: &str| LinkTarget::new(&format!("{uri}{end}"));
+        let target = |end: &str| LinkTarget::new(&format!("{uri}{end}"), &Machine::Local);
         let place = |line, character| Some(LinkTarget::File(vec![(file.clone(), Position::new(line, character))]));
         assert_eq!(target(""), place(0, 0));
         assert_eq!(target("#5,18"), place(4, 17));
@@ -154,7 +154,7 @@ mod tests {
         let whole = file.with_file_name("Cargo.toml#two");
         let either = [whole, file.clone()].map(|path| (path, Position::default()));
         assert_eq!(target("%23two"), Some(LinkTarget::File(either.to_vec())));
-        assert_eq!(LinkTarget::new("https://example.com/#a"), Some(LinkTarget::Web("https://example.com/#a".into())));
-        assert_eq!(LinkTarget::new("{{ page }}"), None);
+        assert_eq!(LinkTarget::new("https://example.com/#a", &Machine::Local), Some(LinkTarget::Web("https://example.com/#a".into())));
+        assert_eq!(LinkTarget::new("{{ page }}", &Machine::Local), None);
     }
 }

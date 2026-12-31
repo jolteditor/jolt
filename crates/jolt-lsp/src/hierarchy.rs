@@ -8,8 +8,7 @@
 
 //! What calls a function and what it calls, and the types above and below a type.
 
-use std::path::{Path, PathBuf};
-
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 use lsp_types::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -39,7 +38,7 @@ pub struct HierarchyItem {
     pub name: String,
     pub kind: SymbolKind,
     pub detail: Option<String>,
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     /// Its name's range.
     pub range: Range,
     /// Where it calls the one it is under, for a caller.
@@ -60,25 +59,25 @@ struct Fields {
 
 impl HierarchyItem {
     /// None for an item that isn't in a file (`findFileByUri`).
-    fn new(raw: Value, calls: Vec<Range>) -> Option<Self> {
+    fn new(raw: Value, calls: Vec<Range>, machine: &Machine) -> Option<Self> {
         let fields = Fields::deserialize(&raw).inspect_err(|error| log::warn!("hierarchy item: {error}")).ok()?;
-        let path = uri_to_path(&fields.uri)?;
+        let path = uri_to_path(&fields.uri, machine)?;
         Some(Self { name: fields.name, kind: fields.kind, detail: fields.detail, path, range: fields.selection_range, calls, raw })
     }
 }
 
 /// The items of an answer to `relation`'s request, each once (`distinct`).
-fn items(relation: Relation, answer: Value) -> Vec<HierarchyItem> {
+fn items(relation: Relation, answer: Value, machine: &Machine) -> Vec<HierarchyItem> {
     let Value::Array(answers) = answer else { return Vec::new() };
     let mut items: Vec<HierarchyItem> = Vec::new();
     for mut answer in answers {
         let item = match relation {
             Relation::Callers => {
                 let calls = Vec::deserialize(&answer["fromRanges"]).unwrap_or_default();
-                HierarchyItem::new(answer["from"].take(), calls)
+                HierarchyItem::new(answer["from"].take(), calls, machine)
             }
-            Relation::Callees => HierarchyItem::new(answer["to"].take(), Vec::new()),
-            Relation::Supertypes | Relation::Subtypes => HierarchyItem::new(answer, Vec::new()),
+            Relation::Callees => HierarchyItem::new(answer["to"].take(), Vec::new(), machine),
+            Relation::Supertypes | Relation::Subtypes => HierarchyItem::new(answer, Vec::new(), machine),
         };
         items.extend(item.filter(|item| !items.contains(item)));
     }
@@ -116,7 +115,7 @@ impl Client {
     pub fn hierarchy_root(
         &self,
         types: bool,
-        path: &Path,
+        path: &MachinePath,
         position: Position,
     ) -> Option<impl Future<Output = Option<HierarchyItem>> + Send + use<>> {
         use futures::FutureExt as _;
@@ -125,10 +124,11 @@ impl Client {
         }
         let params = json!({"textDocument": {"uri": path_to_uri(path).ok()?}, "position": position});
         let answer = if types { self.request::<PrepareTypes>(params).boxed() } else { self.request::<PrepareCalls>(params).boxed() };
+        let machine = self.machine();
         Some(async move {
             // A server may answer a place it has no hierarchy for with an error.
             let answer = answer.await.inspect_err(|error| log::debug!("hierarchy: {error}")).ok()?;
-            items(Relation::Subtypes, answer).into_iter().next()
+            items(Relation::Subtypes, answer, &machine).into_iter().next()
         })
     }
 
@@ -146,9 +146,10 @@ impl Client {
             Relation::Supertypes => self.request::<Supertypes>(params).boxed(),
             Relation::Subtypes => self.request::<Subtypes>(params).boxed(),
         };
+        let machine = self.machine();
         async move {
             let answer = answer.await.inspect_err(|error| log::warn!("hierarchy: {error}")).ok()?;
-            Some(items(relation, answer))
+            Some(items(relation, answer, &machine))
         }
     }
 }
@@ -166,12 +167,15 @@ mod tests {
             {"from": item("b", "other:///p/b.rs"), "fromRanges": []},
             {"from": item("a", "file:///p/a.rs"), "fromRanges": [range(4), range(5)]},
         ]);
-        let found = items(Relation::Callers, answer);
+        let found = items(Relation::Callers, answer, &Machine::Local);
         assert_eq!(found.len(), 1);
-        assert_eq!((found[0].name.as_str(), found[0].path.as_path(), found[0].kind), ("a", Path::new("/p/a.rs"), SymbolKind::FUNCTION));
+        assert_eq!(
+            (found[0].name.as_str(), found[0].path.as_path(), found[0].kind),
+            ("a", MachinePath::new("/p/a.rs"), SymbolKind::FUNCTION)
+        );
         assert_eq!(found[0].calls.iter().map(|range| range.start.line).collect::<Vec<_>>(), [4, 5]);
         assert_eq!(found[0].raw["data"]["id"], 7);
-        assert_eq!(items(Relation::Subtypes, json!([item("T", "file:///p/a.rs")]))[0].name, "T");
-        assert!(items(Relation::Subtypes, Value::Null).is_empty());
+        assert_eq!(items(Relation::Subtypes, json!([item("T", "file:///p/a.rs")]), &Machine::Local)[0].name, "T");
+        assert!(items(Relation::Subtypes, Value::Null, &Machine::Local).is_empty());
     }
 }

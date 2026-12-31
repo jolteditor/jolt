@@ -14,7 +14,6 @@
 //! The rows of the Bookmarks tool window and of its popups: the lists, their bookmarks, and what is in a bookmarked folder.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 
 use gpui::{App, Entity, Hsla, WeakEntity};
 use jolt_ui::ActiveTheme as _;
@@ -23,6 +22,7 @@ use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::current_theme::{tree as tree_theme, window as window_theme};
 use jolt_ui::icons::nodes;
 use jolt_ui::tree::TreeNode;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::manager::{BUNDLE, BookmarksManager};
 use super::model::{Bookmark, GroupId, Occurrence};
@@ -39,8 +39,8 @@ pub(crate) enum NodeId {
     /// A file or folder somewhere in the bookmarked `folder`.
     Child {
         group: GroupId,
-        folder: PathBuf,
-        path: PathBuf,
+        folder: MachinePathBuf,
+        path: MachinePathBuf,
         is_dir: bool,
     },
 }
@@ -65,10 +65,10 @@ impl NodeId {
     }
 
     /// `asVirtualFile`: a bookmark whose file or line is gone has none.
-    pub fn file(&self) -> Option<&Path> {
+    pub fn file(&self) -> Option<&MachinePath> {
         match self {
             Self::Group(_) | Self::Bookmark(_, Bookmark::Invalid(_)) => None,
-            Self::Bookmark(_, bookmark) => Some(bookmark.path()),
+            Self::Bookmark(_, bookmark) => Some(MachinePath::new(bookmark.path())),
             Self::Child { path, .. } => Some(path),
         }
     }
@@ -83,7 +83,7 @@ pub(super) struct Row {
 /// What the rows are made from.
 #[derive(Clone)]
 pub(super) struct Rows {
-    pub root: PathBuf,
+    pub root: MachinePathBuf,
     pub manager: Entity<BookmarksManager>,
     pub area: WeakEntity<EditorArea>,
     /// In a popup, which has only lines.
@@ -95,12 +95,12 @@ type Sorted<'a> = &'a dyn Fn(&mut Vec<&Entry>);
 /// What is known of the folders, and those that would have to be.
 pub(super) struct Known<'a> {
     pub folders: &'a Folders,
-    pub missing: &'a mut HashSet<PathBuf>,
+    pub missing: &'a mut HashSet<MachinePathBuf>,
 }
 
 impl Known<'_> {
     /// What `folders` tell of a path, unless its folder is missing.
-    fn of(&mut self, path: &Path, told: fn(&Folders, &Path) -> Option<bool>) -> bool {
+    fn of(&mut self, path: &MachinePath, told: fn(&Folders, &MachinePath) -> Option<bool>) -> bool {
         let told = told(self.folders, path);
         if told.is_none() {
             self.missing.insert(path.parent().unwrap_or(path).to_owned());
@@ -237,7 +237,7 @@ impl Rows {
         area.read(cx).is_path_non_project(path).then(|| crate::project_view::non_project_color(cx))
     }
 
-    fn file_cell(&self, path: &Path, is_dir: bool, height: f32, cx: &App) -> ColoredCell {
+    fn file_cell(&self, path: &MachinePath, is_dir: bool, height: f32, cx: &App) -> ColoredCell {
         if path == self.root {
             // The module's folder.
             return ColoredCell::new(height).icon(nodes::MODULE);
@@ -250,12 +250,12 @@ impl Rows {
     }
 
     /// Whether a bookmark's file is a folder.
-    pub fn is_folder(&self, path: &Path, cx: &App) -> bool {
+    pub fn is_folder(&self, path: &MachinePath, cx: &App) -> bool {
         self.folders(cx).is_folder(path) == Some(true)
     }
 
     /// Where a file is (`getRelativePath` of its folder): in the project, or from the user's home.
-    fn location(&self, path: &Path) -> Option<String> {
+    fn location(&self, path: &MachinePath) -> Option<String> {
         let folder = path.parent()?;
         if path != self.root
             && let Ok(relative) = folder.strip_prefix(&self.root)
@@ -273,7 +273,7 @@ impl Rows {
 const SCRATCHES: &str = "Scratches";
 
 /// `VirtualFile.getPresentableName`.
-fn file_name(path: &Path) -> String {
+fn file_name(path: &MachinePath) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
 }
 
@@ -286,7 +286,7 @@ fn below_files(group: GroupId, bookmarks: Vec<Bookmark>, known: &mut Known) -> V
     if !bookmarks.iter().any(|bookmark| !matches!(bookmark, Bookmark::File(_))) {
         return flat(group, bookmarks);
     }
-    let mut files: HashMap<PathBuf, usize> = HashMap::new();
+    let mut files: HashMap<MachinePathBuf, usize> = HashMap::new();
     let mut nodes: Vec<TreeNode<NodeId>> = Vec::new();
     for bookmark in bookmarks {
         let path = bookmark.path().to_path_buf();
@@ -371,8 +371,8 @@ mod tests {
             Bookmark::Invalid(InvalidBookmark { path, line: Some(9), expected_text: None, memorial_key: None, is_memorial: false })
         };
         let here = std::env::current_exe().unwrap();
-        let of_here = Folders::of_test(here.parent().unwrap(), &[&file_name(&here)]);
-        let folders = Folders::of_test(Path::new("/no/such"), &[]).and(of_here);
+        let of_here = Folders::of_test(MachinePath::new(here.parent().unwrap()), &[&file_name(MachinePath::new(&here))]);
+        let folders = Folders::of_test(MachinePath::new("/no/such"), &[]).and(of_here);
         let below = |list| below_files(group, list, &mut Known { folders: &folders, missing: &mut HashSet::new() });
         let file = Bookmark::File;
         let list = vec![
@@ -385,7 +385,7 @@ mod tests {
             file("/p/a".into()),
             gone(here.to_str().unwrap()),
         ];
-        let here = format!("{}(gone)", file_name(&here));
+        let here = format!("{}(gone)", file_name(MachinePath::new(&here)));
         assert_eq!(shape(&below(list)), ["z", "a(7 3)", "b(2)", "gone", here.as_str()]);
         // Without lines each stays by itself.
         assert_eq!(shape(&below(vec![file("/p/b".into()), file("/p/a".into())])), ["b", "a"]);

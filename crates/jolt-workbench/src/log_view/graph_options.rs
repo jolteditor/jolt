@@ -129,6 +129,8 @@ impl GitLogView {
 mod tests {
     use gpui::{AppContext as _, TestAppContext};
 
+    use jolt_util::machine_path::MachinePath;
+
     use super::*;
     use crate::log_view::CommitTarget;
     use crate::test_support::{commit, git, load_texts, repository};
@@ -142,19 +144,19 @@ mod tests {
         crate::test_support::connect(cx);
         let (_folder, repository) = repository(&[("a.txt", "a")]);
         let root = repository.root();
-        jolt_settings::ProjectProperties::keep_in_memory(root);
-        git(root, &["checkout", "-q", "-b", "side"]);
-        ["side 1", "side 2", "side 3"].iter().for_each(|text| commit(root, &[("b.txt", text)], text));
-        git(root, &["checkout", "-q", "main"]);
-        ["main 1", "main 2"].iter().for_each(|text| commit(root, &[("a.txt", text)], text));
-        git(root, &["merge", "-q", "--no-ff", "-m", "merge", "side"]);
-        git(root, &["branch", "-q", "-D", "side"]);
+        jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(root));
+        git(MachinePath::new(root), &["checkout", "-q", "-b", "side"]);
+        ["side 1", "side 2", "side 3"].iter().for_each(|text| commit(MachinePath::new(root), &[("b.txt", text)], text));
+        git(MachinePath::new(root), &["checkout", "-q", "main"]);
+        ["main 1", "main 2"].iter().for_each(|text| commit(MachinePath::new(root), &[("a.txt", text)], text));
+        git(MachinePath::new(root), &["merge", "-q", "--no-ff", "-m", "merge", "side"]);
+        git(MachinePath::new(root), &["branch", "-q", "-D", "side"]);
         cx.update(|cx| {
             jolt_ui::init("Islands Dark", cx).expect("the theme");
             load_texts(cx);
         });
         let open = |cx: &mut TestAppContext| {
-            let view = cx.new(|cx| GitLogView::new(root.to_owned(), cx));
+            let view = cx.new(|cx| GitLogView::new(root.to_owned().into(), cx));
             view.update(cx, |view, cx| view.refresh(cx));
             cx.run_until_parked();
             view
@@ -231,7 +233,7 @@ mod tests {
         assert_eq!(shown(&view, cx), all);
         // A commit to go to comes out again.
         collapse(&view, true, cx);
-        let hash = git(root, &["rev-parse", "main~1"]);
+        let hash = git(MachinePath::new(root), &["rev-parse", "main~1"]);
         view.update(cx, |view, cx| view.show_commit(CommitTarget { hash, path: None, is_text: false }, cx));
         cx.run_until_parked();
         assert!(shown(&view, cx).contains(&"main 2".to_owned()));

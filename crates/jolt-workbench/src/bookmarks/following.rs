@@ -8,11 +8,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use jolt_editor::line_status::LineStatusRange;
 use jolt_editor::{Document, DocumentChange};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::model::{Bookmark, Bookmarks, InvalidBookmark, LineBookmark};
 use crate::editor_area::Kinds;
@@ -62,23 +62,23 @@ impl InvalidBookmark {
 }
 
 impl Bookmarks {
-    fn lines_in(&self, path: &Path) -> Vec<LineBookmark> {
+    fn lines_in(&self, path: &MachinePath) -> Vec<LineBookmark> {
         self.bookmarks().filter_map(Bookmark::as_line).filter(|line| line.path == path).cloned().collect()
     }
 
     /// Whether a line of the file has a bookmark.
-    pub fn has_lines_in(&self, path: &Path) -> bool {
+    pub fn has_lines_in(&self, path: &MachinePath) -> bool {
         self.bookmarks().any(|bookmark| bookmark.as_line().is_some_and(|line| line.path == path))
     }
 
     /// Whether a bookmark in the file waits for its text to come back.
-    pub fn has_invalid_in(&self, path: &Path) -> bool {
+    pub fn has_invalid_in(&self, path: &MachinePath) -> bool {
         self.bookmarks().any(|bookmark| matches!(bookmark, Bookmark::Invalid(invalid) if invalid.path == path))
     }
 
     /// Finds where the file's bookmarks are in its open text, those not followed yet (`createHighlighter`); whether there
     /// were any.
-    pub fn follow(&mut self, path: &Path, document: &Document) -> bool {
+    pub fn follow(&mut self, path: &MachinePath, document: &Document) -> bool {
         let mut found = false;
         for info in &mut self.infos {
             let Bookmark::Line(LineBookmark { path: other, line, .. }) = &info.bookmark else { continue };
@@ -92,20 +92,20 @@ impl Bookmarks {
     }
 
     /// The file has no open text any more.
-    pub fn unfollow(&mut self, path: &Path) {
+    pub fn unfollow(&mut self, path: &MachinePath) {
         for info in self.infos.iter_mut().filter(|info| info.bookmark.path() == path) {
             info.marker = None;
         }
     }
 
     /// Line bookmarks whose texts weren't read yet, as their files aren't open.
-    pub fn without_text(&self) -> Vec<(PathBuf, usize)> {
+    pub fn without_text(&self) -> Vec<(MachinePathBuf, usize)> {
         let unread = self.infos.iter().filter(|info| info.text.is_none()).filter_map(|info| info.bookmark.as_line());
         unread.filter(|line| line.expected_text.is_none()).map(|line| (line.path.clone(), line.line)).collect()
     }
 
     /// Takes the texts read for [`Self::without_text`].
-    pub fn set_texts(&mut self, texts: Vec<((PathBuf, usize), String)>) {
+    pub fn set_texts(&mut self, texts: Vec<((MachinePathBuf, usize), String)>) {
         for ((path, line), text) in texts {
             if let Some(info) = self.info_mut(&Bookmark::line(path, line))
                 && info.text.is_none()
@@ -117,7 +117,7 @@ impl Bookmarks {
     }
 
     /// `captureExpectedText`: before a text changes, its bookmarks remember their lines.
-    fn capture_texts(&mut self, path: &Path) {
+    fn capture_texts(&mut self, path: &MachinePath) {
         let mut texts = Vec::new();
         for info in &mut self.infos {
             if let Bookmark::Line(line) = &mut info.bookmark
@@ -137,7 +137,7 @@ impl Bookmarks {
 
     /// `validateBookmarksUsingRangeMarker`: the bookmarks go where their lines went; of two that meet on a line the later one
     /// goes away, and one whose line is gone becomes invalid. `document` is the text after `change`.
-    pub fn text_changed(&mut self, path: &Path, change: &DocumentChange, document: &Document) {
+    pub fn text_changed(&mut self, path: &MachinePath, change: &DocumentChange, document: &Document) {
         self.capture_texts(path);
         let old_length = document.len_chars() + change.range.len() - change.inserted;
         // `DocumentEvent.isWholeTextReplaced` is only for a text that is set anew: see `text_replaced`.
@@ -175,7 +175,7 @@ impl Bookmarks {
 
     /// `updateBookmarksUsingDiffMapping`: the whole text was set anew, as when the file changed on the disk. The lines are
     /// found by comparing the texts, or by what they said.
-    pub fn text_replaced(&mut self, path: &Path, old: &str, document: &Document) {
+    pub fn text_replaced(&mut self, path: &MachinePath, old: &str, document: &Document) {
         self.capture_texts(path);
         let changes = jolt_editor::line_status::compute(old, &document.contents());
         let old: Vec<_> = old.split('\n').map(|line| line.trim_end_matches('\r')).collect();
@@ -219,7 +219,7 @@ impl Bookmarks {
 
     /// `onBookmarkEdit`: a while after an edit, the bookmarks take what their lines say now, and leave a memorial of what
     /// they said when they were set.
-    pub fn text_edited(&mut self, path: &Path, document: &Document, new_key: impl Fn() -> String) {
+    pub fn text_edited(&mut self, path: &MachinePath, document: &Document, new_key: impl Fn() -> String) {
         let (mut updates, mut memorials) = (Updates::new(), Vec::new());
         for line in self.lines_in(path) {
             let Some(expected) = &line.expected_text else { continue };
@@ -251,11 +251,11 @@ impl Bookmarks {
 pub struct OnDisk {
     pub kinds: Kinds,
     /// Those of files that aren't open.
-    pub texts: HashMap<PathBuf, Arc<Document>>,
+    pub texts: HashMap<MachinePathBuf, Arc<Document>>,
 }
 
 /// The files that aren't open whose texts [`validated`] needs.
-pub fn wanted_texts(bookmarks: &[Bookmark], just_loaded: bool, is_open: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+pub fn wanted_texts(bookmarks: &[Bookmark], just_loaded: bool, is_open: impl Fn(&MachinePath) -> bool) -> Vec<MachinePathBuf> {
     let wanted = bookmarks.iter().filter_map(|bookmark| match bookmark {
         Bookmark::Line(line) if just_loaded && line.expected_text.is_some() => Some(&line.path),
         Bookmark::Invalid(invalid) if invalid.line.is_some() && invalid.expected_text.is_some() => Some(&invalid.path),
@@ -267,9 +267,14 @@ pub fn wanted_texts(bookmarks: &[Bookmark], just_loaded: bool, is_open: impl Fn(
 
 /// `validateAndUpdate`: looks at the files of the bookmarks. Those that are gone make their bookmarks invalid, and invalid
 /// ones whose text is back are valid again. `documents` are the open files' texts. For a background thread.
-pub fn validated(bookmarks: Vec<Bookmark>, documents: &HashMap<PathBuf, Arc<Document>>, on_disk: &OnDisk, just_loaded: bool) -> Updates {
+pub fn validated(
+    bookmarks: Vec<Bookmark>,
+    documents: &HashMap<MachinePathBuf, Arc<Document>>,
+    on_disk: &OnDisk,
+    just_loaded: bool,
+) -> Updates {
     let OnDisk { kinds, texts } = on_disk;
-    let document = |path: &Path| documents.get(path).or_else(|| texts.get(path)).cloned();
+    let document = |path: &MachinePath| documents.get(path).or_else(|| texts.get(path)).cloned();
     let mut updates = Updates::new();
     for bookmark in bookmarks {
         let new = match &bookmark {
@@ -305,8 +310,11 @@ pub fn validated(bookmarks: Vec<Bookmark>, documents: &HashMap<PathBuf, Arc<Docu
 }
 
 /// The texts of lines in files that aren't open.
-pub fn read_lines(lines: Vec<(PathBuf, usize)>, documents: &HashMap<PathBuf, Arc<Document>>) -> Vec<((PathBuf, usize), String)> {
-    let text = |(path, line): (PathBuf, usize)| {
+pub fn read_lines(
+    lines: Vec<(MachinePathBuf, usize)>,
+    documents: &HashMap<MachinePathBuf, Arc<Document>>,
+) -> Vec<((MachinePathBuf, usize), String)> {
+    let text = |(path, line): (MachinePathBuf, usize)| {
         let text = line_text(documents.get(&path)?, line)?;
         Some(((path, line), text))
     };
@@ -326,7 +334,7 @@ mod tests {
             let group = bookmarks.groups_to_add(&bookmark).unwrap()[0];
             bookmarks.add(group, bookmark, BookmarkType::DEFAULT, None);
         }
-        bookmarks.follow(Path::new("a"), &document);
+        bookmarks.follow(MachinePath::new("a"), &document);
         (bookmarks, document)
     }
 
@@ -342,7 +350,7 @@ mod tests {
             parts: Default::default(),
         };
         document.replace(range.start, range.end, text);
-        bookmarks.text_changed(Path::new("a"), &change, document);
+        bookmarks.text_changed(MachinePath::new("a"), &change, document);
     }
 
     /// Each bookmark's line, negative (from -1) for an invalid one, and its description.
@@ -378,11 +386,11 @@ mod tests {
         // The description follows an edit of the line only later.
         edit(&mut bookmarks, &mut document, 15..15, "!");
         assert_eq!(shown(&bookmarks)[0], at(3, "two"));
-        bookmarks.text_edited(Path::new("a"), &document, || "key".into());
+        bookmarks.text_edited(MachinePath::new("a"), &document, || "key".into());
         assert_eq!(shown(&bookmarks), [at(-4, "two"), at(3, "two!"), at(6, "four")]);
         // The memorial is of the first text only, and goes with the bookmark.
         edit(&mut bookmarks, &mut document, 16..16, "!");
-        bookmarks.text_edited(Path::new("a"), &document, || unreachable!());
+        bookmarks.text_edited(MachinePath::new("a"), &document, || unreachable!());
         assert_eq!(shown(&bookmarks), [at(-4, "two"), at(3, "two!!"), at(6, "four")]);
         bookmarks.remove(&Bookmark::line("a", 3));
         assert_eq!(shown(&bookmarks), [at(6, "four")]);
@@ -397,7 +405,7 @@ mod tests {
         edit(&mut bookmarks, &mut document, 0..13, "");
         assert_eq!(document.contents(), "four\n");
         assert_eq!(shown(&bookmarks), [at(-2, "two"), at(0, "four")]);
-        assert!(bookmarks.has_invalid_in(Path::new("a")));
+        assert!(bookmarks.has_invalid_in(MachinePath::new("a")));
         // It is back with its text.
         let documents = HashMap::from([("a".into(), Arc::new(Document::from_text("x\ny\ntwo\n")))]);
         let invalid = bookmarks.bookmarks().find(|bookmark| !bookmark.is_line()).unwrap().clone();
@@ -410,10 +418,10 @@ mod tests {
     fn a_text_set_anew() {
         let (mut bookmarks, document) = following("one\ntwo\nthree\nfour\n", &[0, 1, 3]);
         let new = Document::from_text("zero\none\nthree\ntwo!\nfour\n");
-        bookmarks.text_replaced(Path::new("a"), &document.contents(), &new);
+        bookmarks.text_replaced(MachinePath::new("a"), &document.contents(), &new);
         assert_eq!(shown(&bookmarks), [at(1, "one"), at(-2, "two"), at(4, "four")]);
         let newer = Document::from_text("zero\none\nthree\ntwo!\nfour\ntwo\n");
-        bookmarks.text_replaced(Path::new("a"), &new.contents(), &newer);
+        bookmarks.text_replaced(MachinePath::new("a"), &new.contents(), &newer);
         assert_eq!(shown(&bookmarks), [at(1, "one"), at(5, "two"), at(4, "four")]);
     }
 }

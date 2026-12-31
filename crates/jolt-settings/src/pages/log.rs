@@ -4,13 +4,13 @@
 //! Version Control | Log: what Git's log and the histories of files show.
 
 use std::ops::RangeInclusive;
-use std::path::{Path, PathBuf};
 
 use gpui::{App, Context, Entity, IntoElement, Render, SharedString, Subscription, Window};
 use jolt_ui::checkbox::{CheckBox, RadioGroup};
 use jolt_ui::form::field_width;
 use jolt_ui::int_text_field::{self, IntTextField};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::editor_general::{TINY, field};
 use crate::form::{Cell, Row, layout};
@@ -78,13 +78,13 @@ struct Values {
 }
 
 /// The properties of the log and of the histories.
-fn properties(root: Option<&Path>) -> [LogProperties; 2] {
-    let root = root.unwrap_or(Path::new(""));
+fn properties(root: Option<&MachinePath>) -> [LogProperties; 2] {
+    let root = root.unwrap_or(MachinePath::new(""));
     [LogProperties::of_log(root), LogProperties::of_histories(root)]
 }
 
 impl Values {
-    fn read(root: Option<&Path>, cx: &App) -> Self {
+    fn read(root: Option<&MachinePath>, cx: &App) -> Self {
         let [log, histories] = properties(root);
         let columns = |properties: &LogProperties| LogColumn::OPTIONAL.map(|column| properties.is_visible(column)).into();
         let log = Part {
@@ -102,7 +102,7 @@ impl Values {
         Self { parts: [log, histories], issue_preview_delay: issue_preview_delay() }
     }
 
-    fn write(&self, saved: &Self, root: Option<&Path>, cx: &mut App) {
+    fn write(&self, saved: &Self, root: Option<&MachinePath>, cx: &mut App) {
         let [log, histories] = &self.parts;
         for ((option, _), on) in VIEW_OPTIONS.into_iter().zip(&log.options) {
             option.set(*on, cx);
@@ -131,7 +131,7 @@ impl Values {
 
 /// `VcsLogConfigurable`.
 pub struct LogPage {
-    root: Option<PathBuf>,
+    root: Option<MachinePathBuf>,
     shown: Values,
     saved: Values,
     issue_preview_delay: Entity<TextField>,
@@ -317,7 +317,7 @@ mod tests {
 
     #[gpui::test]
     fn keeps_what_is_applied(cx: &mut gpui::TestAppContext) {
-        let root = Path::new("/nowhere/log-page");
+        let root = MachinePath::new("/nowhere/log-page");
         crate::ProjectProperties::keep_in_memory(root);
         cx.update(|cx| {
             jolt_ui::init("Islands Dark", cx).expect("the theme");

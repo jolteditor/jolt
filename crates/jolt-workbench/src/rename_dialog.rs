@@ -9,8 +9,6 @@
 //! "Search for references"): the label, the new name in an editable combo box, the search options
 //! and the scope, laid out by its `GridBagLayout`.
 
-use std::path::{Path, PathBuf};
-
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight, IntoElement, ParentElement, Pixels, Render,
     SharedString, Size, Styled, Window, div, px, size,
@@ -23,6 +21,7 @@ use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::titled_separator::TitledSeparator;
 use jolt_ui::unported::Unported as _;
 use jolt_ui::{ActiveTheme, FontMetrics};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::find_files::SCOPE_COMBO_WIDTH as SCOPE_WIDTH;
 
@@ -42,7 +41,7 @@ fn references_setting(is_directory: bool) -> &'static str {
 const SEARCH_IN_COMMENTS: &str = "Search in \u{1B}comments and strings";
 
 pub(crate) struct RenameDialog {
-    path: PathBuf,
+    path: MachinePathBuf,
     is_directory: bool,
     old_name: String,
     label: SharedString,
@@ -57,7 +56,7 @@ pub(crate) struct RenameDialog {
 impl RenameDialog {
     /// `on_settings` opens a page of the settings.
     pub fn new(
-        path: &Path,
+        path: &MachinePath,
         scope: Entity<ComboBox>,
         on_settings: impl Fn(&'static str, &mut App) + 'static,
         window: &mut Window,
@@ -99,7 +98,7 @@ impl RenameDialog {
         }
     }
 
-    pub fn path(&self) -> &Path {
+    pub fn path(&self) -> &MachinePath {
         &self.path
     }
 

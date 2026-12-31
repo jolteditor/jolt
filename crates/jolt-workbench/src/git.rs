@@ -1,7 +1,6 @@
 //! The repositories of the projects as the user interface has them: their operations are requests to the project's worker.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 
 use futures::future::BoxFuture;
 use gpui::App;
@@ -27,6 +26,7 @@ use jolt_protocol::{
     RewordGitCommit, RewriteGitCommits, RollBackGitChanges, RunGitOperation, SaveGitStagedFile, StashGitChanges, TagGitCommit,
     UndoGitRewriting, UnstashGitChanges, UpdateFromGit, UpdateGitBranch, WorkerPath,
 };
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::editor_area::Kinds;
 use crate::project_files::ProjectFiles;
@@ -36,7 +36,7 @@ use crate::workers::{self, ProjectWorker};
 #[derive(Clone)]
 pub(crate) struct Repository {
     worker: ProjectWorker,
-    root: PathBuf,
+    root: MachinePathBuf,
 }
 
 impl PartialEq for Repository {
@@ -51,14 +51,38 @@ impl std::fmt::Debug for Repository {
     }
 }
 
+/// Whether git may run in `path`, whose configuration can name programs.
+pub(crate) fn is_trusted(path: &MachinePath) -> bool {
+    path.as_local().map_or_else(|| jolt_settings::trusted_projects::is_trusted(path), jolt_git::is_trusted)
+}
+
+/// The own folder of the repository that the project in `folder` is another worktree of. It is looked for on this computer only.
+pub(crate) fn main_of(folder: &MachinePath) -> Option<MachinePathBuf> {
+    folder.as_local().and_then(jolt_git::LinkedWorktree::main_of).map(Into::into)
+}
+
+/// A path as the repository's machine has it, which is how git's requests and answers have them.
+pub(crate) fn plain(path: &MachinePath) -> std::path::PathBuf {
+    path.on_machine().to_path_buf().unwrap_or_default()
+}
+
+pub(crate) fn all_plain(paths: &[MachinePathBuf]) -> Vec<std::path::PathBuf> {
+    paths.iter().map(|path| plain(path)).collect()
+}
+
+/// The paths that git told, relative to the repository.
+pub(crate) fn known_here(paths: impl IntoIterator<Item = std::path::PathBuf>) -> Vec<MachinePathBuf> {
+    paths.into_iter().map(Into::into).collect()
+}
+
 impl Repository {
     /// The repository that a file or folder is in, as far as that is known. If the worker doesn't answer in time, it is taken to be the
     /// one of the closest folder that is known.
-    pub fn discover(path: &Path, cx: &mut App) -> Option<Self> {
-        if !jolt_git::is_trusted(path) {
+    pub fn discover(path: &MachinePath, cx: &mut App) -> Option<Self> {
+        if !is_trusted(path) {
             return None;
         }
-        let known = |path: &Path, cx: &App| ProjectFiles::find(cx, |folders| folders.repository(path));
+        let known = |path: &MachinePath, cx: &App| ProjectFiles::find(cx, |folders| folders.repository(path));
         let root = known(path, cx).or_else(|| {
             let asked = workers::ask(path, |path| FindGitRoots { paths: vec![path] }, cx);
             let found = workers::in_time(asked, cx).ok()?;
@@ -68,27 +92,27 @@ impl Repository {
         Some(Self { worker: workers::of_project(&root, cx), root })
     }
 
-    pub fn root(&self) -> &Path {
+    pub fn root(&self) -> &MachinePath {
         &self.root
     }
 
     /// The one in a folder, which isn't asked for.
     #[cfg(test)]
-    pub fn in_folder(root: &Path, cx: &mut App) -> Self {
+    pub fn in_folder(root: &MachinePath, cx: &mut App) -> Self {
         Self { worker: workers::of_project(root, cx), root: root.to_owned() }
     }
 
     #[cfg(test)]
     pub fn here(&self) -> jolt_git::Repository {
-        jolt_git::Repository::locate(&self.root).expect("the repository")
+        jolt_git::Repository::locate(self.root.as_local().unwrap()).expect("the repository")
     }
 
-    pub(crate) async fn local_file(&self, path: &Path) -> Option<FileOnDisk> {
+    pub(crate) async fn local_file(&self, path: &MachinePath) -> Option<FileOnDisk> {
         self.worker.ask(ReadFile { path: workers::folder(path), most: u64::MAX }).await
     }
 
     /// What a file has on disk.
-    pub(crate) async fn local_content(&self, path: &Path) -> std::result::Result<Vec<u8>, String> {
+    pub(crate) async fn local_content(&self, path: &MachinePath) -> std::result::Result<Vec<u8>, String> {
         match self.local_file(path).await {
             Some(FileOnDisk::Content { content, .. }) => Ok(content),
             Some(FileOnDisk::Missing) => Err("The file does not exist".into()),
@@ -98,18 +122,18 @@ impl Repository {
         }
     }
 
-    pub(crate) async fn kinds(&self, paths: Vec<PathBuf>) -> Kinds {
+    pub(crate) async fn kinds(&self, paths: Vec<MachinePathBuf>) -> Kinds {
         Kinds::ask(&self.worker, paths).await
     }
 
     /// The path of a folder without links, if it is there.
-    pub(crate) async fn real_path(&self, folder: &Path) -> Option<PathBuf> {
+    pub(crate) async fn real_path(&self, folder: &MachinePath) -> Option<MachinePathBuf> {
         let folders = self.worker.ask(InspectFolders { folders: vec![workers::folder(folder)] }).await?;
         folders.first()?.real_path.as_ref().map(workers::path)
     }
 
     /// A path in full for the worker. It may be given from the repository's root.
-    fn at(&self, path: &Path) -> WorkerPath {
+    fn at(&self, path: &MachinePath) -> WorkerPath {
         let is_root = path.as_os_str().is_empty();
         workers::folder(&if is_root { self.root().to_owned() } else { self.root().join(path) })
     }
@@ -149,13 +173,13 @@ impl Repository {
     }
 
     /// A file as a revision has it, or the index without one.
-    pub async fn file_content(&self, revision: &str, path: &Path) -> Result<Vec<u8>> {
+    pub async fn file_content(&self, revision: &str, path: &MachinePath) -> Result<Vec<u8>> {
         let folder = self.worker.folder();
         self.read(ReadGitFileContent { folder, revision: revision.to_owned(), path: self.at(path) }).await
     }
 
     /// What the index has of a file, if it has it and without conflicts.
-    pub async fn staged_file(&self, path: &Path) -> Result<Option<StagedFile>> {
+    pub async fn staged_file(&self, path: &MachinePath) -> Result<Option<StagedFile>> {
         let folder = self.worker.folder();
         self.read(ReadGitStagedFile { folder, path: self.at(path) }).await
     }
@@ -163,7 +187,7 @@ impl Repository {
     /// Replaces the text that the index has of a file, unless it has another one by now than `expected`. It is asked for at once.
     pub fn save_staged(
         &self,
-        path: &Path,
+        path: &MachinePath,
         expected: StagedFile,
         content: Vec<u8>,
         cx: &mut App,
@@ -175,27 +199,29 @@ impl Repository {
     }
 
     /// The path that a file has in the last commit, from the repository's root: its old one if it was renamed since.
-    pub async fn last_commit_path(&self, path: &Path) -> PathBuf {
+    pub async fn last_commit_path(&self, path: &MachinePath) -> MachinePathBuf {
         let folder = self.worker.folder();
-        self.ask(FindGitCommittedPath { folder, path: self.at(path) }).await
+        self.ask(FindGitCommittedPath { folder, path: self.at(path) }).await.into()
     }
 
     /// The last commit that changed a file.
-    pub async fn last_revision(&self, path: &Path) -> Option<String> {
+    pub async fn last_revision(&self, path: &MachinePath) -> Option<String> {
         let folder = self.worker.folder();
         self.ask(FindGitLastRevision { folder, path: self.at(path) }).await
     }
 
     /// Whether git tracks a file.
-    pub async fn is_tracked(&self, path: &Path) -> bool {
+    pub async fn is_tracked(&self, path: &MachinePath) -> bool {
         let folder = self.worker.folder();
         self.ask(CheckGitTracked { folder, path: self.at(path) }).await
     }
 
     /// The modes that files have at a revision, as the index writes them: `100755` for one that can be run, `120000` for a link.
-    pub async fn file_modes(&self, revision: &str, paths: &[PathBuf]) -> Result<HashMap<PathBuf, String>> {
+    pub async fn file_modes(&self, revision: &str, paths: &[MachinePathBuf]) -> Result<HashMap<MachinePathBuf, String>> {
         let folder = self.worker.folder();
-        self.read(ReadGitFileModes { folder, revision: revision.to_owned(), paths: paths.iter().map(|path| self.at(path)).collect() }).await
+        self.read(ReadGitFileModes { folder, revision: revision.to_owned(), paths: paths.iter().map(|path| self.at(path)).collect() })
+            .await
+            .map(|modes| modes.into_iter().map(|(path, mode)| (path.into(), mode)).collect())
     }
 
     /// The hash that git has for a file with a content.
@@ -205,21 +231,21 @@ impl Repository {
     }
 
     /// What a folder holds at a revision.
-    pub async fn list_folder(&self, revision: &str, at: &Path) -> Result<Vec<FolderEntry>> {
+    pub async fn list_folder(&self, revision: &str, at: &MachinePath) -> Result<Vec<FolderEntry>> {
         let folder = self.worker.folder();
         self.read(ListGitFolder { folder, revision: revision.to_owned(), at: self.at(at) }).await
     }
 
     /// Which commit each line of a file comes from, as the file is in a revision, or in the last commit without one.
-    pub async fn blame(&self, path: &Path, revision: Option<&str>, options: BlameOptions) -> Result<Vec<Option<BlameLine>>> {
+    pub async fn blame(&self, path: &MachinePath, revision: Option<&str>, options: BlameOptions) -> Result<Vec<Option<BlameLine>>> {
         let folder = self.worker.folder();
         self.read(AnnotateGitFile { folder, path: self.at(path), revision: revision.map(str::to_owned), options }).await
     }
 
     /// The commits that changed the file at a path in a revision, the newest first, also under its older names.
-    pub async fn file_history(&self, path: &Path, revision: &str) -> Result<Vec<FileRevision>> {
+    pub async fn file_history(&self, path: &MachinePath, revision: &str) -> Result<Vec<FileRevision>> {
         let folder = self.worker.folder();
-        self.read(ReadGitFileRevisions { folder, path: path.to_owned(), revision: revision.to_owned() }).await
+        self.read(ReadGitFileRevisions { folder, path: plain(path), revision: revision.to_owned() }).await
     }
 
     /// What a commit changed as against its first parent.
@@ -362,27 +388,27 @@ impl Repository {
     }
 
     /// Adds files to the index, or only that they are there, with their text left to be staged.
-    pub async fn add(&self, paths: &[PathBuf], as_empty: bool) -> Result<()> {
+    pub async fn add(&self, paths: &[MachinePathBuf], as_empty: bool) -> Result<()> {
         let folder = self.worker.folder();
-        self.change(AddToGit { folder, paths: paths.to_vec(), as_empty }, &Progress::default()).await?
+        self.change(AddToGit { folder, paths: all_plain(paths), as_empty }, &Progress::default()).await?
     }
 
     /// Takes files out of the index: they are there as the last commit has them.
-    pub async fn reset(&self, paths: &[PathBuf]) -> Result<()> {
+    pub async fn reset(&self, paths: &[MachinePathBuf]) -> Result<()> {
         let folder = self.worker.folder();
-        self.change(ResetGitPaths { folder, paths: paths.to_vec() }, &Progress::default()).await?
+        self.change(ResetGitPaths { folder, paths: all_plain(paths) }, &Progress::default()).await?
     }
 
     /// Gives files the text that the index has.
-    pub async fn revert_unstaged(&self, paths: &[PathBuf]) -> Result<()> {
+    pub async fn revert_unstaged(&self, paths: &[MachinePathBuf]) -> Result<()> {
         let folder = self.worker.folder();
-        self.change(RestoreGitPaths { folder, paths: paths.to_vec() }, &Progress::default()).await?
+        self.change(RestoreGitPaths { folder, paths: all_plain(paths) }, &Progress::default()).await?
     }
 
     /// Takes files out of the index and leaves them on the disk.
-    pub async fn remove_from_index(&self, paths: &[PathBuf], recursive: bool) -> Result<()> {
+    pub async fn remove_from_index(&self, paths: &[MachinePathBuf], recursive: bool) -> Result<()> {
         let folder = self.worker.folder();
-        self.change(RemoveFromGit { folder, paths: paths.to_vec(), recursive }, &Progress::default()).await?
+        self.change(RemoveFromGit { folder, paths: all_plain(paths), recursive }, &Progress::default()).await?
     }
 
     /// Undoes local changes; those that added files delete them too if asked to.
@@ -405,20 +431,20 @@ impl Repository {
 
     /// The file that says what to ignore in this clone only.
     /// The tracked files, from the repository's root.
-    pub async fn tracked_files(&self) -> Result<Vec<PathBuf>> {
+    pub async fn tracked_files(&self) -> Result<Vec<MachinePathBuf>> {
         let folder = self.worker.folder();
-        self.read(ListGitTrackedFiles { folder, path: workers::folder(Path::new(".")) }).await
+        self.read(ListGitTrackedFiles { folder, path: workers::folder(MachinePath::new(".")) }).await.map(known_here)
     }
 
     /// The files and folders that git ignores, from the repository's root.
-    pub async fn ignored_paths(&self) -> Result<Vec<PathBuf>> {
+    pub async fn ignored_paths(&self) -> Result<Vec<MachinePathBuf>> {
         let folder = self.worker.folder();
-        self.read(ListGitIgnoredPaths { folder }).await
+        self.read(ListGitIgnoredPaths { folder }).await.map(known_here)
     }
 
-    pub async fn exclude_file(&self) -> Option<PathBuf> {
+    pub async fn exclude_file(&self) -> Option<MachinePathBuf> {
         let folder = self.worker.folder();
-        self.ask(FindGitExcludeFile { folder }).await
+        self.ask(FindGitExcludeFile { folder }).await.map(Into::into)
     }
 
     /// Stashes the local changes; without a message git makes one.

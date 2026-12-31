@@ -106,7 +106,7 @@ fn client(test: &TestServer) -> (Client, Arc<AtomicUsize>) {
 }
 
 fn kinds_of(client: &Client, path: &Path) -> Option<usize> {
-    let path = MachinePath::local(path).on_machine().clone();
+    let path = MachinePath::new(path).on_machine();
     block_on(client.ask(ReadPathKinds { paths: vec![path] })).ok().map(|kinds| kinds.iter().filter(|kind| kind.is_file()).count())
 }
 
@@ -155,7 +155,7 @@ fn a_session_goes_on_after_its_connection_was_killed() {
     let (client, made) = client(&test);
     let file = test.folder.path().join("ssh");
     assert_eq!(kinds_of(&client, &file), Some(1));
-    let folder = MachinePath::local(test.folder.path()).on_machine().clone();
+    let folder = MachinePath::new(test.folder.path()).on_machine();
     // It watches no repository, which it is told once.
     let mut watching = client.watch(WatchGitLog { folder });
     assert_eq!(block_on(watching.next()), Some(None));

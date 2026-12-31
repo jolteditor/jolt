@@ -1,8 +1,7 @@
 //! The lines of the list of projects.
 
-use std::path::{Path, PathBuf};
-
 use gpui::{App, Entity, EntityId, SharedString};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::found::Texts;
 use crate::OpenProject;
@@ -19,11 +18,11 @@ pub(crate) enum Item {
     /// A group of projects.
     Group(GroupId),
     /// A project by its folder, open or closed.
-    Project(PathBuf),
+    Project(MachinePathBuf),
     /// A worktree beside a repository's own folder, below that.
-    Worktree(PathBuf),
+    Worktree(MachinePathBuf),
     /// Opens the page with all worktrees of the repository in this folder.
-    MoreWorktrees(PathBuf),
+    MoreWorktrees(MachinePathBuf),
     /// One that is being cloned.
     Clone(EntityId),
     /// Shows the other closed projects, or takes them back.
@@ -41,7 +40,7 @@ pub(crate) enum Shown {
     Group(GroupId),
     Clone(EntityId),
     /// The page with all worktrees of the repository in this folder.
-    Worktrees(PathBuf),
+    Worktrees(MachinePathBuf),
 }
 
 /// What a project that is loaded and trusted knows of its repository.
@@ -56,9 +55,9 @@ pub(crate) struct Changed {
 /// An open project.
 #[derive(Clone, PartialEq)]
 pub(super) struct Row {
-    pub root: PathBuf,
+    pub root: MachinePathBuf,
     /// The repository's own folder, if this is another worktree of it.
-    pub main: Option<PathBuf>,
+    pub main: Option<MachinePathBuf>,
     pub name: SharedString,
     pub branch: Option<SharedString>,
     pub color: usize,
@@ -95,7 +94,7 @@ impl Row {
     }
 
     /// The project that it is in the list with.
-    pub fn owner(&self) -> &PathBuf {
+    pub fn owner(&self) -> &MachinePathBuf {
         self.main.as_ref().unwrap_or(&self.root)
     }
 }
@@ -105,7 +104,7 @@ impl Row {
 pub(super) struct CloneRow {
     pub cloning: Entity<Cloning>,
     pub name: SharedString,
-    pub root: PathBuf,
+    pub root: MachinePathBuf,
     pub color: usize,
     pub status: SharedString,
     pub state: CloneState,
@@ -144,7 +143,7 @@ pub(super) fn tells_apart(branch: &str, name: &str) -> bool {
 pub(super) const CLOSED: usize = 3;
 
 /// The name of the project at `root`.
-pub(crate) fn name_of(root: &Path) -> SharedString {
+pub(crate) fn name_of(root: &MachinePath) -> SharedString {
     if crate::scratches::is_place(root) {
         return crate::scratches::PLACE.into();
     }

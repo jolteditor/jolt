@@ -2,7 +2,6 @@
 //! more, `SEED` one of them again.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -12,6 +11,7 @@ use jolt_actions::MenuEntry;
 use jolt_ui::PerformAction;
 use jolt_ui::pipette::PipetteScreen;
 use jolt_ui::random_input::{NoScreen, RandomInput};
+use jolt_util::machine_path::MachinePath;
 use rand::Rng;
 use rand::rngs::StdRng;
 use rand::seq::IndexedRandom;
@@ -69,17 +69,19 @@ const REPOSITORIES: [Repository; 7] = [
     Repository::None,
 ];
 
-fn make_project(root: &Path, repository: Repository) {
-    let run = |args: &[&str]| Command::new("git").current_dir(root).args(args).output().expect("git runs");
+fn make_project(root: &MachinePath, repository: Repository) {
+    let run = |args: &[&str]| Command::new("git").current_dir(root.as_local().unwrap()).args(args).output().expect("git runs");
     let git = |args: &[&str]| {
         let output = run(args);
         assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
     };
     let write = |name: &str, text: &str| {
         let path = root.join(name);
-        std::fs::create_dir_all(path.parent().expect("a folder")).and_then(|()| std::fs::write(path, text)).expect("it is written");
+        std::fs::create_dir_all(path.parent().expect("a folder").as_local().unwrap())
+            .and_then(|()| std::fs::write(path.as_local().unwrap(), text))
+            .expect("it is written");
     };
-    std::fs::create_dir_all(root).expect("a folder");
+    std::fs::create_dir_all(root.as_local().unwrap()).expect("a folder");
     if repository != Repository::None {
         git(&["init", "-q", "-b", "main"]);
     }
@@ -198,11 +200,11 @@ fn any_input(cx: &mut TestAppContext, mut random: StdRng) {
     let Some(folder) = own_folder() else { return };
     let root = folder.path().join("project");
     let repository = *REPOSITORIES.choose(&mut random).expect("one");
-    make_project(&root, repository);
+    make_project(MachinePath::new(&root), repository);
     start(&folder, ["Islands Dark", "Islands Light"].choose(&mut random).expect("a theme"), cx);
     cx.update(|cx| {
-        jolt_settings::trusted_projects::set_trusted(&root, true, cx);
-        jolt_workbench::open_project(root.clone(), jolt_workbench::Showing::InFront, |_, _, _| {}, cx);
+        jolt_settings::trusted_projects::set_trusted(MachinePath::new(&root), true, cx);
+        jolt_workbench::open_project(root.clone().into(), jolt_workbench::Showing::InFront, |_, _, _| {}, cx);
     });
     cx.run_until_parked_with_frame();
     let window = *cx.windows().first().expect("the project's window");
@@ -211,7 +213,7 @@ fn any_input(cx: &mut TestAppContext, mut random: StdRng) {
     let count = random.random_range(0..4);
     let files: Vec<_> = FILES.choose_multiple(&mut random, count).copied().filter(|file| root.join(file).exists()).collect();
     for file in &files {
-        window.update(cx, |_, window, cx| jolt_workbench::open_in(window, root.join(file), cx)).expect("it is open");
+        window.update(cx, |_, window, cx| jolt_workbench::open_in(window, root.join(file).into(), cx)).expect("it is open");
         cx.run_until_parked_with_frame();
     }
     let mut actions = cx.update(|cx| actions(cx));

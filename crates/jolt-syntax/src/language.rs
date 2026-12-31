@@ -1,5 +1,6 @@
 //! The bundled languages: their grammars, the files they are for and their highlighting rules.
 
+use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -284,7 +285,9 @@ impl Language {
     }
 
     /// The language of a file, by its name or extension.
-    pub fn for_path(path: &Path) -> Option<&'static Self> {
+    pub fn for_path(path: &(impl AsRef<OsStr> + ?Sized)) -> Option<&'static Self> {
+        // Only its name counts.
+        let path = Path::new(path);
         let name = path.file_name()?.to_str()?;
         if let Some(language) = LANGUAGES.iter().find(|language| language.file_names.contains(&name)) {
             return Some(language);

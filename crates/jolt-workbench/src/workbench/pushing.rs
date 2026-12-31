@@ -195,7 +195,7 @@ mod tests {
         let (_folder, _others, repository) = diverged_project();
         let at = crate::test_support::on_worker(&repository, cx);
         let has_diverged = |progress: &Progress| crate::test_support::wait(has_diverged(&at, progress), cx);
-        let known = || git(repository.root(), &["rev-parse", "origin/work"]);
+        let known = || git(MachinePath::new(repository.root()), &["rev-parse", "origin/work"]);
         let before = known();
         // One that is stopped hasn't seen that it could go on.
         let stopped = Progress::default();
@@ -205,7 +205,7 @@ mod tests {
         // Someone else's last commit gets fetched for it.
         assert!(has_diverged(&Progress::default()));
         assert_ne!(known(), before);
-        git(repository.root(), &["rebase", "-q", "origin/work"]);
+        git(MachinePath::new(repository.root()), &["rebase", "-q", "origin/work"]);
         assert!(!has_diverged(&Progress::default()));
     }
 }

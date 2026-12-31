@@ -33,7 +33,6 @@ mod shortener;
 mod symbols;
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -58,6 +57,7 @@ use jolt_ui::table::{Table, TableColumn, TableEvent, TableLook};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::window_mouse::{WindowMouse, resize_zones};
 use jolt_ui::{ActionButton, ActionButtonWithText, ActiveTheme, FontMetrics};
+use jolt_util::machine_path::MachinePathBuf;
 use jolt_util::name_and_line;
 
 use crate::documentation_popup::{Request, SearchDocumentation};
@@ -225,9 +225,9 @@ impl DoubleShift {
 /// What the popup asks of the window it was opened from.
 pub(crate) enum Choice {
     /// Opens a file, at an offset or a line and column, in the editor or a split to its right.
-    Open { path: PathBuf, place: Place, split: bool },
+    Open { path: MachinePathBuf, place: Place, split: bool },
     /// Selects a folder in the Project tool window (`PsiDirectory.navigate`).
-    Select(PathBuf),
+    Select(MachinePathBuf),
     /// Runs an action.
     Perform(SharedString),
     /// Asks for a keyboard shortcut for an action.
@@ -789,7 +789,7 @@ impl SearchEverywhere {
         let Some(mut scan) = self.scan.take() else { return };
         let page = {
             let results = self.results.borrow();
-            let shown = |path: &std::path::Path| {
+            let shown = |path: &jolt_util::machine_path::MachinePath| {
                 let hits = results.rows.iter().filter_map(|row| if let Row::Text(hit) = row { Some(hit) } else { None });
                 hits.filter(|hit| *hit.path == path).flat_map(|hit| hit.matches()).map(|(start, end)| start..end).collect()
             };
@@ -857,7 +857,8 @@ impl SearchEverywhere {
 
     /// What tells about a result: a file for itself and the text in it, a language server for a symbol. An action has nothing.
     fn documentation_request(&self, row: Row, cx: &mut Context<Self>) -> Option<Request> {
-        let of_file = |path: &std::path::Path, cx: &mut App| crate::file_documentation::of(path, self.source.root(), cx);
+        let of_file =
+            |path: &jolt_util::machine_path::MachinePath, cx: &mut App| crate::file_documentation::of(path, self.source.root(), cx);
         let documentation = match &row {
             Row::File(file) => of_file(&file.path, cx),
             Row::Text(hit) => of_file(&hit.path, cx),
@@ -1812,7 +1813,7 @@ enum FindOption {
 
 /// `SeResultJBList`: rows `List.rowHeight` tall with the popups' selection, several of which can be
 /// selected, not focusable, its selection painted focused, no hover.
-fn results_table(results: Rc<RefCell<Results>>, root: PathBuf, cx: &mut Context<Table>) -> Table {
+fn results_table(results: Rc<RefCell<Results>>, root: MachinePathBuf, cx: &mut Context<Table>) -> Table {
     let theme = cx.theme();
     let look = TableLook {
         grid: false,

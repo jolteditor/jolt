@@ -1,7 +1,6 @@
 //! The worktrees in the list, below the repository's own folder. They are read without git: the projects may be closed, or not trusted.
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use gpui::{Context, Pixels, Point, SharedString, Window};
@@ -9,6 +8,7 @@ use jolt_protocol::ReadGitRepositories;
 use jolt_settings::AppProperties;
 use jolt_ui::popup_menu::{ContextMenu, MenuEntry, MenuItem};
 use jolt_ui::tree::TreeNode;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::ProjectSidebar;
 use super::listing::{Item, Row, name_of};
@@ -25,14 +25,14 @@ pub(super) struct Repository {
     pub branch: Option<SharedString>,
     pub has_commits: bool,
     /// The folder with what the worktrees share, by which they are trusted.
-    pub shared: PathBuf,
+    pub shared: MachinePathBuf,
     /// Those beside its own folder, the one used last first.
     pub worktrees: Vec<Worktree>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Worktree {
-    pub root: PathBuf,
+    pub root: MachinePathBuf,
     /// What its line says: its branch, or what was committed last if that has a generated name.
     pub name: SharedString,
     pub branch: Option<SharedString>,
@@ -41,14 +41,14 @@ pub(crate) struct Worktree {
 
 impl Repository {
     /// The one that was read for the project in `folder`, if that is its top folder. The worktrees of another are listed with that.
-    fn of(folder: &Path, read: jolt_protocol::GitRepository) -> Option<Self> {
-        if read.root.to_path_buf()? != folder {
+    fn of(folder: &MachinePath, read: jolt_protocol::GitRepository) -> Option<Self> {
+        if crate::workers::path(&read.root) != folder {
             return None;
         }
         Some(Self {
             branch: read.branch.map(Into::into),
             has_commits: read.has_commits,
-            shared: read.shared.to_path_buf()?,
+            shared: crate::workers::path(&read.shared),
             worktrees: if read.is_worktree { Vec::new() } else { Worktree::beside(read.worktrees) },
         })
     }
@@ -64,17 +64,17 @@ impl Worktree {
     }
 
     fn of(read: jolt_protocol::GitWorktree) -> Option<Self> {
-        let root = read.folder.to_path_buf()?;
+        let root = crate::workers::path(&read.folder);
         let head = read.branch.clone().unwrap_or_else(|| name_of(&root).to_string());
         let name = if is_generated(&head) { read.message.unwrap_or(head) } else { head };
-        Some(Self { root, name: name.into(), branch: read.branch.map(Into::into), used: read.last_used })
+        Some(Self { root: root, name: name.into(), branch: read.branch.map(Into::into), used: read.last_used })
     }
 }
 
 /// A folder of a repository, for the menu of branches.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Folder {
-    pub root: PathBuf,
+    pub root: MachinePathBuf,
     /// As in the list; the repository's own has its branch.
     pub name: SharedString,
     pub is_main: bool,
@@ -88,8 +88,8 @@ pub(crate) fn folders(repository: jolt_protocol::GitRepository) -> Vec<Folder> {
         return Vec::new();
     }
     let main = main.and_then(|main| {
-        let root = main.folder.to_path_buf()?;
-        Some(Folder { name: main.branch.map_or_else(|| name_of(&root), SharedString::from), root, is_main: true })
+        let root = crate::workers::path(&main.folder);
+        Some(Folder { name: main.branch.map_or_else(|| name_of(&root), SharedString::from), root: root, is_main: true })
     });
     main.into_iter().chain(linked.into_iter().map(|worktree| Folder { root: worktree.root, name: worktree.name, is_main: false })).collect()
 }
@@ -118,7 +118,7 @@ impl ProjectSidebar {
     /// Reads the repositories of all projects in the list again.
     pub(super) fn read_repositories(&mut self, cx: &mut Context<Self>) {
         let projects = self.members().into_iter().filter_map(|item| if let Item::Project(root) = item { Some(root) } else { None });
-        let projects: Vec<PathBuf> = projects.chain(self.closed.iter().cloned()).collect();
+        let projects: Vec<MachinePathBuf> = projects.chain(self.closed.iter().cloned()).collect();
         let read = workers::ask_local(ReadGitRepositories { folders: workers::folders(&projects), with_commits: false }, cx);
         self.reading = cx.spawn(async move |this, cx| {
             let Some(read) = read.await else { return };
@@ -135,51 +135,51 @@ impl ProjectSidebar {
     }
 
     /// The own folder of the repository that the project at `root` is a worktree of.
-    pub(super) fn main_of(&mut self, root: &Path) -> Option<PathBuf> {
+    pub(super) fn main_of(&mut self, root: &MachinePath) -> Option<MachinePathBuf> {
         let known = self.mains.entry(root.to_owned());
-        known.or_insert_with(|| jolt_git::LinkedWorktree::main_of(root)).clone()
+        known.or_insert_with(|| crate::git::main_of(root)).clone()
     }
 
     /// Whether the project is a repository's own folder.
-    pub(super) fn has_repository(&self, root: &Path) -> bool {
+    pub(super) fn has_repository(&self, root: &MachinePath) -> bool {
         self.repositories.contains_key(root)
     }
 
     /// The folder that the worktrees of the project's repository share.
-    pub(crate) fn shared_by_worktrees(&self, root: &Path) -> Option<&Path> {
+    pub(crate) fn shared_by_worktrees(&self, root: &MachinePath) -> Option<&MachinePath> {
         self.repositories.get(root).map(|repository| repository.shared.as_path())
     }
 
     /// Whether worktrees can be made of the project's repository: git may run in it, and it has a commit.
-    pub(crate) fn can_have_worktrees(&self, root: &Path) -> bool {
+    pub(crate) fn can_have_worktrees(&self, root: &MachinePath) -> bool {
         self.repositories.get(root).is_some_and(|repository| repository.has_commits) && jolt_settings::trusted_projects::is_trusted(root)
     }
 
     /// The open worktrees of the repository in `main`.
-    pub(super) fn open_worktrees<'a>(&'a self, main: &'a Path) -> impl Iterator<Item = &'a Row> {
+    pub(super) fn open_worktrees<'a>(&'a self, main: &'a MachinePath) -> impl Iterator<Item = &'a Row> {
         self.rows.iter().filter(move |row| row.main.as_deref() == Some(main))
     }
 
     /// Whether the project, or a worktree below it, is open.
-    pub(super) fn is_active(&self, root: &Path) -> bool {
+    pub(super) fn is_active(&self, root: &MachinePath) -> bool {
         self.row(root).is_some() || self.open_worktrees(root).next().is_some()
     }
 
-    pub(super) fn worktree(&self, root: &Path) -> Option<&Worktree> {
+    pub(super) fn worktree(&self, root: &MachinePath) -> Option<&Worktree> {
         self.repositories.values().flat_map(|repository| &repository.worktrees).find(|worktree| worktree.root == root)
     }
 
     /// The project that the worktree is below.
-    pub(super) fn main_of_worktree(&self, root: &Path) -> Option<&Path> {
+    pub(super) fn main_of_worktree(&self, root: &MachinePath) -> Option<&MachinePath> {
         if let Some(main) = self.row(root).and_then(|row| row.main.as_deref()) {
             return Some(main);
         }
-        let has = |(_, repository): &(&PathBuf, &Repository)| repository.worktrees.iter().any(|worktree| worktree.root == root);
+        let has = |(_, repository): &(&MachinePathBuf, &Repository)| repository.worktrees.iter().any(|worktree| worktree.root == root);
         self.repositories.iter().find(has).map(|(main, _)| main.as_path())
     }
 
     /// The worktrees of the project at `main`, the open ones first.
-    pub(super) fn all_worktrees(&self, main: &Path) -> Vec<PathBuf> {
+    pub(super) fn all_worktrees(&self, main: &MachinePath) -> Vec<MachinePathBuf> {
         let open: Vec<_> = self.open_worktrees(main).map(|row| row.root.clone()).collect();
         let known = self.repositories.get(main).map(|repository| repository.worktrees.as_slice()).unwrap_or_default();
         let closed: Vec<_> = known.iter().map(|worktree| &worktree.root).filter(|root| !open.contains(root)).cloned().collect();
@@ -193,7 +193,7 @@ impl ProjectSidebar {
     }
 
     /// The lines of a project's worktrees.
-    pub(super) fn worktree_lines(&self, main: &PathBuf) -> Below {
+    pub(super) fn worktree_lines(&self, main: &MachinePathBuf) -> Below {
         let all = self.all_worktrees(main);
         let count = all.len();
         let most = SHOWN.max(self.open_worktrees(main).count());
@@ -211,13 +211,13 @@ impl ProjectSidebar {
     }
 
     /// The line of the page with all worktrees of `main`: one below the project, or else the project's own.
-    pub(super) fn line_of_worktrees(&self, main: &Path) -> Item {
+    pub(super) fn line_of_worktrees(&self, main: &MachinePath) -> Item {
         let more = Item::MoreWorktrees(main.to_owned());
         if self.is_open && self.worktree_lines(&main.to_owned()).items.contains(&more) { more } else { Item::Project(main.to_owned()) }
     }
 
     /// Shows the worktrees below a project that isn't in the tree yet, too.
-    pub(super) fn expand_project(&mut self, main: &Path, cx: &mut Context<Self>) {
+    pub(super) fn expand_project(&mut self, main: &MachinePath, cx: &mut Context<Self>) {
         if self.expanded.insert(main.to_owned()) {
             store_expanded(&self.expanded);
         }
@@ -225,12 +225,12 @@ impl ProjectSidebar {
         self.tree.update(cx, |tree, cx| tree.expand_all_of([item], cx));
     }
 
-    pub(super) fn is_expanded(&self, main: &Path) -> bool {
+    pub(super) fn is_expanded(&self, main: &MachinePath) -> bool {
         self.expanded.contains(main)
     }
 
     /// Shows the worktrees below a project, or takes them back.
-    pub(crate) fn toggle_expanded(&mut self, main: &Path, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_expanded(&mut self, main: &MachinePath, cx: &mut Context<Self>) {
         if !self.expanded.remove(main) {
             return self.expand_project(main, cx);
         }
@@ -270,23 +270,29 @@ impl ProjectSidebar {
     }
 
     /// The branch that shows after a project's name.
-    pub(super) fn branch_of(&self, root: &Path) -> Option<SharedString> {
+    pub(super) fn branch_of(&self, root: &MachinePath) -> Option<SharedString> {
         self.row(root).and_then(|row| row.branch.clone()).or_else(|| self.read_branch(root))
     }
 
     /// The branch of a project that is closed or in safe mode, too.
-    pub(super) fn read_branch(&self, root: &Path) -> Option<SharedString> {
+    pub(super) fn read_branch(&self, root: &MachinePath) -> Option<SharedString> {
         self.repositories.get(root).map(|repository| &repository.branch).or_else(|| Some(&self.worktree(root)?.branch))?.clone()
     }
 
     /// The branch that a worktree has checked out.
-    pub(super) fn branch_of_worktree(&self, root: &Path) -> Option<SharedString> {
+    pub(super) fn branch_of_worktree(&self, root: &MachinePath) -> Option<SharedString> {
         self.row(root).and_then(|row| row.branch.clone()).or_else(|| self.read_branch(root))
     }
 
-    pub(super) fn show_worktree_menu(&mut self, root: PathBuf, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_worktree_menu(
+        &mut self,
+        root: MachinePathBuf,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let item = |id: &'static str, text: &'static str| MenuEntry::Item(MenuItem::new(id, text));
-        let main = self.main_of_worktree(&root).map(Path::to_owned);
+        let main = self.main_of_worktree(&root).map(MachinePath::to_owned);
         let mut delete = MenuItem::new("delete", "Delete Worktree\u{2026}");
         delete.set_enabled(main.as_deref().is_some_and(|main| self.can_have_worktrees(main)));
         let entries = vec![
@@ -309,13 +315,13 @@ impl ProjectSidebar {
     }
 }
 
-pub(super) fn stored_expanded() -> BTreeSet<PathBuf> {
+pub(super) fn stored_expanded() -> BTreeSet<MachinePathBuf> {
     let stored = AppProperties::get(EXPANDED);
     let roots = stored.as_ref().and_then(|stored| stored.as_array()).map(Vec::as_slice).unwrap_or_default();
-    roots.iter().filter_map(|root| Some(PathBuf::from(root.as_str()?))).collect()
+    roots.iter().filter_map(|root| Some(MachinePathBuf::from(root.as_str()?))).collect()
 }
 
-fn store_expanded(expanded: &BTreeSet<PathBuf>) {
+fn store_expanded(expanded: &BTreeSet<MachinePathBuf>) {
     AppProperties::set(EXPANDED, expanded.iter().map(|root| root.to_string_lossy()).collect());
 }
 

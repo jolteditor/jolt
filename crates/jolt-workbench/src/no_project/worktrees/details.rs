@@ -1,13 +1,13 @@
 //! What is changed in a worktree and how large it is. Both take a while to read, so only those in view are.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 
 use futures::future::BoxFuture;
 use gpui::{App, Context, Global, Task};
 use jolt_git::Pending;
 use jolt_protocol::{MeasureGitWorktree, ReadGitWorktreePending};
 use jolt_settings::trusted_projects::is_trusted;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::WorktreesPage;
 use crate::workers;
@@ -24,7 +24,7 @@ pub(super) struct Detail {
 
 /// What was read last, for the next time that a page shows.
 #[derive(Default)]
-struct Known(HashMap<PathBuf, Detail>);
+struct Known(HashMap<MachinePathBuf, Detail>);
 
 impl Global for Known {}
 
@@ -38,13 +38,13 @@ enum Kind {
 #[derive(Default)]
 pub(super) struct Details {
     /// Those that are read, or being read, since they may have changed.
-    fresh: HashSet<(Kind, PathBuf)>,
+    fresh: HashSet<(Kind, MachinePathBuf)>,
     /// It ends with the page.
-    running: HashMap<(Kind, PathBuf), Task<()>>,
+    running: HashMap<(Kind, MachinePathBuf), Task<()>>,
 }
 
 impl Details {
-    pub fn of(&self, root: &Path, cx: &App) -> Detail {
+    pub fn of(&self, root: &MachinePath, cx: &App) -> Detail {
         cx.try_global::<Known>().and_then(|known| known.0.get(root)).copied().unwrap_or_default()
     }
 
@@ -74,7 +74,7 @@ impl WorktreesPage {
         }
     }
 
-    fn read_detail(&mut self, kind: Kind, root: PathBuf, cx: &mut Context<Self>) {
+    fn read_detail(&mut self, kind: Kind, root: MachinePathBuf, cx: &mut Context<Self>) {
         let read: BoxFuture<'static, Detail> = match kind {
             Kind::Pending => {
                 let worktree = workers::folder(&root);

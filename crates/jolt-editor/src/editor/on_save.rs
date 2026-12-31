@@ -321,7 +321,7 @@ mod tests {
     #[test]
     fn only_blanks_at_the_end_of_lines_are_stripped() {
         let mut document = Document::from_text("a  \nlet b = \"  \n\"; \t\n    \n c ");
-        document.set_language(std::path::Path::new("a.rs"));
+        document.set_language(jolt_util::machine_path::MachinePath::new("a.rs"));
         document.parse(None);
         let at = |line, column| Position { line, column };
         let ranges = |carets: &[Position]| {

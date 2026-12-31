@@ -484,7 +484,7 @@ mod tests {
     fn steps(name: &str, text: &str) -> Vec<String> {
         let caret = text.find('|').unwrap();
         let mut doc = Document::from_text(&text.replacen('|', "", 1));
-        doc.set_language(std::path::Path::new(name));
+        doc.set_language(jolt_util::machine_path::MachinePath::new(name));
         doc.parse(None);
         let mut selection = caret..caret;
         let mut found = Vec::new();
@@ -502,7 +502,7 @@ mod tests {
     #[test]
     fn blanks_can_be_left_out() {
         let mut doc = Document::from_text("{\n  \"a\":    1,\n    \"bc\": [2,   3]   \n}\n");
-        doc.set_language(std::path::Path::new("a.json"));
+        doc.set_language(jolt_util::machine_path::MachinePath::new("a.json"));
         doc.parse(None);
         for (caret, blanks) in [(2, 2..4), (3, 2..4), (10, 8..12), (11, 8..12), (15, 15..19), (17, 15..19), (29, 28..31), (34, 33..36)] {
             let steps = |is_on| {
@@ -534,7 +534,7 @@ mod tests {
             (". ] !?!word", 2, "2-11 0-11"),
         ] {
             let mut doc = Document::from_text(text);
-            doc.set_language(std::path::Path::new("a.txt"));
+            doc.set_language(jolt_util::machine_path::MachinePath::new("a.txt"));
             let mut selection = caret..caret;
             let mut found = Vec::new();
             while selection != (0..doc.len_chars()) {
@@ -601,7 +601,7 @@ mod tests {
     #[test]
     fn shrinks_the_same_way() {
         let mut doc = Document::from_text("fn f() { g(ab); }\n");
-        doc.set_language(std::path::Path::new("a.rs"));
+        doc.set_language(jolt_util::machine_path::MachinePath::new("a.rs"));
         doc.parse(None);
         assert_eq!(shrunk(&doc, 12, 9..15, &humps()), Some(9..14));
         assert_eq!(shrunk(&doc, 12, 9..14, &humps()), Some(11..13));

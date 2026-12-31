@@ -20,7 +20,6 @@ pub(crate) mod menu;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -33,6 +32,7 @@ use jolt_ui::ActiveTheme as _;
 use jolt_ui::date_format::{date_time, pretty_day};
 use jolt_ui::editor_hint::GutterTooltip;
 use jolt_ui::popup_menu::ActionTexts;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::change_diff::short_hash;
 use crate::git::Repository;
@@ -51,7 +51,7 @@ const COMMIT_LINK: &str = "#git_commit/";
 pub(crate) struct ShowRevisionInLog {
     pub hash: String,
     /// The file to select among the commit's changes, from the repository's root.
-    pub path: Option<PathBuf>,
+    pub path: Option<MachinePathBuf>,
 }
 
 /// Opens the history of a file, from the current branch or from a commit, at a commit if there is one
@@ -59,7 +59,7 @@ pub(crate) struct ShowRevisionInLog {
 #[derive(Clone, PartialEq, Debug, gpui::Action)]
 #[action(namespace = jolt, no_json)]
 pub(crate) struct ShowFileHistory {
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     pub revision: Option<String>,
     pub commit: Option<String>,
 }
@@ -69,10 +69,10 @@ pub(crate) struct ShowFileHistory {
 #[action(namespace = jolt, no_json)]
 pub(crate) struct AnnotateRevision {
     /// The repository's folder.
-    pub root: PathBuf,
+    pub root: MachinePathBuf,
     pub hash: String,
     /// Where the file is in that commit.
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     pub line: usize,
     pub text: Arc<str>,
 }
@@ -80,9 +80,9 @@ pub(crate) struct AnnotateRevision {
 /// Who changed the lines of a file, and when (`GitFileAnnotation`).
 pub(crate) struct FileAnnotation {
     repository: Repository,
-    file: PathBuf,
+    file: MachinePathBuf,
     /// The file's path in the revision annotated, from the repository's root.
-    path: PathBuf,
+    path: MachinePathBuf,
     /// The commit whose text is annotated, if it isn't the file's last one.
     asked: Option<String>,
     /// That commit, or the file's last one (`getCurrentRevision`), whose lines show in a color of their own.
@@ -115,7 +115,7 @@ impl History {
 #[derive(Clone)]
 pub(crate) struct Lines {
     repository: Repository,
-    path: PathBuf,
+    path: MachinePathBuf,
     asked: Option<String>,
     revision: Option<String>,
     lines: Arc<Vec<Option<BlameLine>>>,
@@ -125,7 +125,7 @@ pub(crate) struct Lines {
 /// aren't known.
 pub(crate) async fn read(
     repository: Repository,
-    file: &Path,
+    file: &MachinePath,
     asked: Option<String>,
     options: BlameOptions,
 ) -> Option<Result<Lines, jolt_git::Error>> {
@@ -141,14 +141,14 @@ pub(crate) async fn read(
 }
 
 impl Lines {
-    fn annotation(self, file: PathBuf, history: Option<History>) -> Rc<FileAnnotation> {
+    fn annotation(self, file: MachinePathBuf, history: Option<History>) -> Rc<FileAnnotation> {
         let Self { repository, path, asked, revision, lines } = self;
         Rc::new(FileAnnotation { repository, file, path, asked, revision, lines, history })
     }
 }
 
 /// Annotates an editor with the lines of a file in a commit, or, without one, in the file's last commit, off the main thread.
-pub(crate) fn annotate(editor: &Entity<Editor>, file: PathBuf, revision: Option<String>, cx: &mut App) {
+pub(crate) fn annotate(editor: &Entity<Editor>, file: MachinePathBuf, revision: Option<String>, cx: &mut App) {
     load(editor, file, revision, None, cx);
 }
 
@@ -200,7 +200,7 @@ pub(crate) fn close_outdated(cx: &mut App) {
 }
 
 /// Reads and shows an annotation, in the place of `shown` if that is given and the editor still has it.
-fn load(editor: &Entity<Editor>, file: PathBuf, revision: Option<String>, shown: Option<Rc<FileAnnotation>>, cx: &mut App) {
+fn load(editor: &Entity<Editor>, file: MachinePathBuf, revision: Option<String>, shown: Option<Rc<FileAnnotation>>, cx: &mut App) {
     let options = AnnotationSettings::get(cx).blame;
     let Some(repository) = Repository::discover(&file, cx) else { return };
     let task = {
@@ -224,12 +224,12 @@ fn load(editor: &Entity<Editor>, file: PathBuf, revision: Option<String>, shown:
 }
 
 /// Annotates an editor with what was read of a file.
-pub(crate) fn show(editor: &Entity<Editor>, file: PathBuf, lines: Lines, cx: &mut App) {
+pub(crate) fn show(editor: &Entity<Editor>, file: MachinePathBuf, lines: Lines, cx: &mut App) {
     put(editor, file, lines, None, cx);
 }
 
 /// Shows an annotation, then with the file's history too, in the place of `shown` if that is given and the editor still has it.
-fn put(editor: &Entity<Editor>, file: PathBuf, lines: Lines, shown: Option<Rc<FileAnnotation>>, cx: &mut App) {
+fn put(editor: &Entity<Editor>, file: MachinePathBuf, lines: Lines, shown: Option<Rc<FileAnnotation>>, cx: &mut App) {
     let editor = editor.downgrade();
     cx.spawn(async move |cx| {
         let put = |annotation: Rc<FileAnnotation>, instead_of: Option<Rc<FileAnnotation>>, cx: &mut gpui::AsyncApp| {
@@ -263,12 +263,12 @@ impl FileAnnotation {
     }
 
     /// The commit that a line's commit changed the file of, and its path there (`GitPreviousFileRevisionProvider`).
-    fn previous_revision(&self, line: usize) -> Option<(String, PathBuf)> {
+    fn previous_revision(&self, line: usize) -> Option<(String, MachinePathBuf)> {
         let commit = self.commit(line)?;
-        commit.previous.clone().or_else(|| {
+        commit.previous.clone().map(|(hash, path)| (hash, path.into())).or_else(|| {
             let history = self.history.as_ref()?;
             let before = history.revisions.get(history.places.get(&commit.hash)? + 1)?;
-            Some((before.commit.hash.clone(), before.path.clone()))
+            Some((before.commit.hash.clone(), before.path.clone().into()))
         })
     }
 
@@ -342,7 +342,7 @@ impl AnnotationProvider for FileAnnotation {
     fn click(&self, line: usize, window: &mut Window, cx: &mut App) {
         if let Some(commit) = self.commit(line) {
             let (hash, path) = (commit.hash.clone(), Some(commit.path.clone()));
-            window.dispatch_action(Box::new(ShowRevisionInLog { hash, path }), cx);
+            window.dispatch_action(Box::new(ShowRevisionInLog { hash, path: path.map(Into::into) }), cx);
         }
     }
 

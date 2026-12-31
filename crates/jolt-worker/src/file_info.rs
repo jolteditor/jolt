@@ -63,11 +63,14 @@ pub fn look_around(path: &WorkerPath) -> PathSurroundings {
     let around = Surroundings::of(&path_buf(path));
     let folders = around.folders.into_iter().map(|listed| {
         let children = listed.children.into_iter();
-        let child =
-            |child: jolt_util::path_lookup::Child| FolderChild { name: child.name, is_folder: child.is_folder, is_hidden: child.is_hidden };
-        ListedFolder { folder: WorkerPath::of_this_computer(&listed.folder), children: children.map(child).collect() }
+        let child = |child: jolt_util::path_lookup::Child| FolderChild {
+            name: child.name.into_os_string().into(),
+            is_folder: child.is_folder,
+            is_hidden: child.is_hidden,
+        };
+        ListedFolder { folder: listed.folder.on_machine(), children: children.map(child).collect() }
     });
-    PathSurroundings { closest: WorkerPath::of_this_computer(&around.closest), is_folder: around.is_folder, folders: folders.collect() }
+    PathSurroundings { closest: around.closest.on_machine(), is_folder: around.is_folder, folders: folders.collect() }
 }
 
 pub fn referenced(request: &FindReferencedFiles) -> Vec<ReferencedFile> {
@@ -79,7 +82,7 @@ pub fn referenced(request: &FindReferencedFiles) -> Vec<ReferencedFile> {
     let starts = request.starts.iter().filter_map(folder);
     let files = starts.flat_map(|start| references::files_at(&start, &request.path, request.with_pictures));
     let file = |file: references::ReferencedFile| ReferencedFile {
-        path: WorkerPath::of_this_computer(&file.path),
+        path: file.path.on_machine(),
         is_folder: file.is_folder,
         picture: file.picture.map(size),
     };

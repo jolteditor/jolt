@@ -10,9 +10,9 @@
 //! Where the thing at a place is defined, implemented and used.
 
 use std::ops::Range;
-use std::path::{Path, PathBuf};
 
 use futures::FutureExt as _;
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 use lsp_types::*;
 use ropey::Rope;
 
@@ -39,7 +39,7 @@ pub enum Destination {
 /// A place in a file, which may be one that isn't open.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Target {
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     /// The name's range there.
     pub range: lsp_types::Range,
 }
@@ -116,7 +116,7 @@ struct Link {
 pub struct Links(Vec<Link>);
 
 impl Links {
-    pub(crate) fn new(response: GotoDefinitionResponse, text: &Rope) -> Self {
+    pub(crate) fn new(response: GotoDefinitionResponse, text: &Rope, machine: &Machine) -> Self {
         let links = match response {
             GotoDefinitionResponse::Scalar(location) => vec![to_link(location)],
             GotoDefinitionResponse::Array(locations) => locations.into_iter().map(to_link).collect(),
@@ -129,7 +129,11 @@ impl Links {
             };
             // Only files, so far (`findFileByUri`).
             let whole = Some(link.target_range).filter(|range| *range != link.target_selection_range);
-            Some(Link { origin, target: Target { path: uri_to_path(&link.target_uri)?, range: link.target_selection_range }, whole })
+            Some(Link {
+                origin,
+                target: Target { path: uri_to_path(&link.target_uri, machine)?, range: link.target_selection_range },
+                whole,
+            })
         });
         Self(links.collect())
     }
@@ -144,7 +148,7 @@ impl Links {
     }
 
     /// Whether the server led to the place asked about: it is on the declaration (`isSelfDefinition`).
-    fn is_self(&self, path: &Path, text: &Rope, offset: usize) -> bool {
+    fn is_self(&self, path: &MachinePath, text: &Rope, offset: usize) -> bool {
         let [Link { origin, target, .. }] = &self.0[..] else { return false };
         let Some(range) = to_range(text, target.range).filter(|_| target.path == path) else { return false };
         match origin {
@@ -162,7 +166,7 @@ fn to_link(Location { uri, range }: Location) -> LocationLink {
 
 /// Puts the servers' answers about `offset` of a file together (`createResolvedReference`). With
 /// `declarations`, a place that is the declaration itself has a reference without targets.
-pub fn resolve(answers: Vec<Links>, path: &Path, text: &Rope, offset: usize, declarations: bool) -> Option<Reference> {
+pub fn resolve(answers: Vec<Links>, path: &MachinePath, text: &Rope, offset: usize, declarations: bool) -> Option<Reference> {
     let answers = answers.into_iter().filter(|links| !links.0.is_empty());
     let (own, others): (Vec<_>, Vec<_>) = answers.partition(|links| declarations && links.is_self(path, text, offset));
     if others.is_empty() {
@@ -207,7 +211,7 @@ impl Client {
     }
 
     /// Asks where the thing at `offset` of an open file leads.
-    pub fn links(&self, destination: Destination, path: &Path, offset: usize) -> Option<impl Future<Output = Links> + Send + use<>> {
+    pub fn links(&self, destination: Destination, path: &MachinePath, offset: usize) -> Option<impl Future<Output = Links> + Send + use<>> {
         if !self.finds(destination) {
             return None;
         }
@@ -222,21 +226,23 @@ impl Client {
             Destination::TypeDefinition => self.request::<request::GotoTypeDefinition>(params).boxed(),
             Destination::Implementation => self.request::<request::GotoImplementation>(params).boxed(),
         };
+        let machine = self.machine();
         Some(async move {
             let found = response.await.inspect_err(|error| log::debug!("{destination:?}: {error}")).ok().flatten();
-            found.map(|found| Links::new(found, &text)).unwrap_or_default()
+            found.map(|found| Links::new(found, &text, &machine)).unwrap_or_default()
         })
     }
 
     /// The source file of a header, or the header of a source file, if the server knows such.
-    pub fn source_or_header(&self, path: &Path) -> Option<impl Future<Output = Option<PathBuf>> + Send + use<>> {
+    pub fn source_or_header(&self, path: &MachinePath) -> Option<impl Future<Output = Option<MachinePathBuf>> + Send + use<>> {
         if !self.config().switches_source_and_header {
             return None;
         }
         let response = self.request::<SwitchSourceHeader>(TextDocumentIdentifier::new(path_to_uri(path).ok()?));
+        let machine = self.machine();
         Some(async move {
             let found = response.await.inspect_err(|error| log::debug!("the source or header: {error}")).ok().flatten()?;
-            uri_to_path(&found)
+            uri_to_path(&found, &machine)
         })
     }
 
@@ -246,7 +252,7 @@ impl Client {
     }
 
     /// Asks for the usages of the thing at `offset` of an open file, without its declaration.
-    pub fn usages(&self, path: &Path, offset: usize) -> Option<impl Future<Output = Vec<Target>> + Send + use<>> {
+    pub fn usages(&self, path: &MachinePath, offset: usize) -> Option<impl Future<Output = Vec<Target>> + Send + use<>> {
         if !self.finds_usages() {
             return None;
         }
@@ -256,13 +262,14 @@ impl Client {
             partial_result_params: PartialResultParams::default(),
             context: ReferenceContext { include_declaration: false },
         });
+        let machine = self.machine();
         Some(async move {
             let found = response.await.inspect_err(|error| log::debug!("usages: {error}")).ok().flatten().unwrap_or_default();
             let mut targets: Vec<Target> = Vec::new();
             let mut seen = std::collections::HashSet::new();
             for Location { uri, range } in found {
                 let place = (range.start.line, range.start.character, range.end.line, range.end.character);
-                if let Some(path) = uri_to_path(&uri).filter(|path| seen.insert((path.clone(), place))) {
+                if let Some(path) = uri_to_path(&uri, &machine).filter(|path| seen.insert((path.clone(), place))) {
                     targets.push(Target { path, range });
                 }
             }
@@ -271,7 +278,7 @@ impl Client {
     }
 
     /// Asks where the thing at `offset` of an open file is used in it, and whether it is written there.
-    pub fn occurrences(&self, path: &Path, offset: usize) -> Option<impl Future<Output = Vec<(Range<usize>, bool)>> + Send + use<>> {
+    pub fn occurrences(&self, path: &MachinePath, offset: usize) -> Option<impl Future<Output = Vec<(Range<usize>, bool)>> + Send + use<>> {
         if matches!(self.capabilities().document_highlight_provider, None | Some(OneOf::Left(false))) {
             return None;
         }
@@ -288,7 +295,7 @@ impl Client {
         })
     }
 
-    pub(crate) fn place(&self, path: &Path, text: &Rope, offset: usize) -> Option<TextDocumentPositionParams> {
+    pub(crate) fn place(&self, path: &MachinePath, text: &Rope, offset: usize) -> Option<TextDocumentPositionParams> {
         Some(TextDocumentPositionParams::new(TextDocumentIdentifier::new(path_to_uri(path).ok()?), to_position(text, offset)))
     }
 }
@@ -309,11 +316,11 @@ mod tests {
     }
 
     fn links(response: serde_json::Value) -> Links {
-        Links::new(serde_json::from_value(response).unwrap(), &text())
+        Links::new(serde_json::from_value(response).unwrap(), &text(), &Machine::Local)
     }
 
     fn found(answers: Vec<Links>, offset: usize, declarations: bool) -> Option<(Range<usize>, usize)> {
-        resolve(answers, Path::new(PATH), &text(), offset, declarations).map(|found| (found.range, found.targets.len()))
+        resolve(answers, MachinePath::new(PATH), &text(), offset, declarations).map(|found| (found.range, found.targets.len()))
     }
 
     fn link(origin: serde_json::Value, target: serde_json::Value) -> serde_json::Value {

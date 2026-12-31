@@ -8,8 +8,6 @@
 //! folder, whose name follows the branch until another one is typed. It says when the worktree will open in safe mode, which IntelliJ
 //! hasn't: there every worktree that it makes is trusted.
 
-use std::path::{Path, PathBuf};
-
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement as _, Pixels, Render, Size,
     Styled as _, Window, div, px, size,
@@ -28,6 +26,7 @@ use jolt_ui::form_layout::{COMPONENT_GAP, Cell, MEDIUM_ROW_GAP, Padding, Row, la
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::validation_popup::ValidationTooltip;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::branches_popup::{RefsState, ref_icon};
 use crate::files::Inspected;
@@ -59,7 +58,7 @@ struct Start {
     kind: RefKind,
     name: String,
     /// The folder that has the branch checked out.
-    folder: Option<PathBuf>,
+    folder: Option<MachinePathBuf>,
     /// Whether a new branch that starts here has only what the user trusts already: it is the repository's default branch, or one that is
     /// open in a trusted folder.
     is_trusted: bool,
@@ -88,7 +87,7 @@ pub(crate) struct Chosen {
 
 pub(crate) struct NewWorktreeDialog {
     /// The folder that all worktrees share.
-    shared: PathBuf,
+    shared: MachinePathBuf,
     /// What the worktree's name starts with.
     base: String,
     starts: Vec<Start>,
@@ -124,8 +123,8 @@ fn starts(repository: &GitRepository, state: &RefsState, default: Option<String>
         Start {
             kind,
             name: name.to_owned(),
-            folder: checked_out().next(),
-            is_trusted: is_default(kind, name) || checked_out().any(|folder| trusted_projects::is_trusted(&folder)),
+            folder: checked_out().next().map(Into::into),
+            is_trusted: is_default(kind, name) || checked_out().any(|folder| trusted_projects::is_trusted(MachinePath::new(&folder))),
         }
     };
     let mut found = Vec::new();
@@ -184,7 +183,7 @@ impl NewWorktreeDialog {
         place.update(cx, |field, cx| field.set_text(location, cx));
         cx.on_release(|this, cx| this.tooltips.iter().for_each(|tooltip| tooltip.close(cx))).detach();
         let mut this = Self {
-            shared: repository.shared.to_path_buf().unwrap_or_default(),
+            shared: workers::path(&repository.shared),
             base: repository.name.clone(),
             starts,
             from: box_,
@@ -236,7 +235,7 @@ impl NewWorktreeDialog {
     }
 
     /// The folder that the worktree is put into, and its own.
-    fn folders(&self, cx: &App) -> Vec<PathBuf> {
+    fn folders(&self, cx: &App) -> Vec<MachinePathBuf> {
         let location = self.location_path(cx);
         vec![location.join(self.name.read(cx).text().trim()), location]
     }
@@ -266,7 +265,7 @@ impl NewWorktreeDialog {
     }
 
     /// The folder for the worktree, by the system's name for the one it is put into.
-    fn folder(&self, cx: &App) -> Option<PathBuf> {
+    fn folder(&self, cx: &App) -> Option<MachinePathBuf> {
         let (location, name) = (self.location_path(cx), self.name.read(cx).text().trim().to_owned());
         if location.as_os_str().is_empty() || name.is_empty() {
             return None;
@@ -275,8 +274,8 @@ impl NewWorktreeDialog {
         Some(real.unwrap_or(location).join(name))
     }
 
-    fn location_path(&self, cx: &App) -> PathBuf {
-        PathBuf::from(browse_field::path(&self.location, cx).trim())
+    fn location_path(&self, cx: &App) -> MachinePathBuf {
+        MachinePathBuf::from(browse_field::path(&self.location, cx).trim())
     }
 
     /// Whether what the worktree has is the user's own, for what it starts from. A branch that is there already can be anyone's.
@@ -306,7 +305,7 @@ impl NewWorktreeDialog {
             RefKind::RemoteBranch => (Some(name_at_remote(&start.name).to_owned()), whole("remotes")),
             RefKind::Tag => (None, whole("tags")),
         };
-        let worktree = NewWorktree { folder: self.folder(cx)?, from, branch, is_trusted: self.will_be_trusted(cx) };
+        let worktree = NewWorktree { folder: crate::git::plain(&self.folder(cx)?), from, branch, is_trusted: self.will_be_trusted(cx) };
         let location = self.location_path(cx).display().to_string();
         Some(Chosen { worktree, is_own: self.is_own(cx), location })
     }
@@ -518,7 +517,7 @@ fn wrapped(text: &str, width: f32, window: &Window, cx: &App) -> Vec<String> {
 }
 
 /// `validateWorktreePath`: why no worktree can be made in `location`, which `inspected` tells of if that counts.
-fn location_problem(location: &Path, name: &str, inspected: Option<&Inspected>) -> Option<String> {
+fn location_problem(location: &MachinePath, name: &str, inspected: Option<&Inspected>) -> Option<String> {
     if location.as_os_str().is_empty() {
         return Some("Provide a location for the worktree".into());
     }
@@ -558,7 +557,7 @@ impl Render for NewWorktreeDialog {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use jolt_util::machine_path::MachinePath;
 
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use jolt_git::RefKind;
@@ -567,9 +566,10 @@ mod tests {
     use super::{Field, NewWorktreeDialog};
     use crate::workers;
 
-    fn git(folder: &Path, args: &[&str]) {
+    fn git(folder: &MachinePath, args: &[&str]) {
         let identity = ["-c", "user.name=A", "-c", "user.email=a@a", "-c", "commit.gpgsign=false"];
-        let output = std::process::Command::new("git").current_dir(folder).args(identity).args(args).output().expect("git runs");
+        let output =
+            std::process::Command::new("git").current_dir(folder.as_local().unwrap()).args(identity).args(args).output().expect("git runs");
         assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
     }
 
@@ -578,18 +578,18 @@ mod tests {
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
         let folder = tempfile::tempdir().expect("a folder");
         let place = dunce::canonicalize(folder.path()).expect("its path");
-        git(&place, &["init", "-q", "-b", "main", "app"]);
+        git(MachinePath::new(&place), &["init", "-q", "-b", "main", "app"]);
         let app = place.join("app");
-        git(&app, &["commit", "-q", "--allow-empty", "-m", "One"]);
-        git(&app, &["branch", "review/42"]);
-        git(&app, &["update-ref", "refs/remotes/origin/review/42", "main"]);
-        git(&app, &["update-ref", "refs/remotes/origin/theirs", "main"]);
-        git(&app, &["tag", "--no-sign", "v1"]);
+        git(MachinePath::new(&app), &["commit", "-q", "--allow-empty", "-m", "One"]);
+        git(MachinePath::new(&app), &["branch", "review/42"]);
+        git(MachinePath::new(&app), &["update-ref", "refs/remotes/origin/review/42", "main"]);
+        git(MachinePath::new(&app), &["update-ref", "refs/remotes/origin/theirs", "main"]);
+        git(MachinePath::new(&app), &["tag", "--no-sign", "v1"]);
         let open = |kind: RefKind, name: &str, cx: &mut TestAppContext| {
             let (from, location) = ((kind, name.to_owned()), place.display().to_string());
             let read = cx.update(|cx| {
-                let refs = workers::ask(&app, |folder| ReadGitRefs { folder }, cx);
-                futures::future::join(workers::repository(&app, false, cx), refs)
+                let refs = workers::ask(MachinePath::new(&app), |folder| ReadGitRefs { folder }, cx);
+                futures::future::join(workers::repository(MachinePath::new(&app), false, cx), refs)
             });
             let (repository, refs) = cx.foreground_executor().block_on(read);
             let (repository, refs) = (repository.expect("a repository"), refs.flatten().expect("its branches"));

@@ -183,7 +183,7 @@ impl FieldPlaces {
 }
 
 pub(crate) struct RebaseDialog {
-    root: std::path::PathBuf,
+    root: jolt_util::machine_path::MachinePathBuf,
     repository: Repository,
     upstream: Entity<ComboBox>,
     onto: Entity<ComboBox>,
@@ -210,7 +210,13 @@ pub(crate) struct RebaseDialog {
 }
 
 impl RebaseDialog {
-    pub fn new(repository: &Repository, info: &GitInfo, root: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        repository: &Repository,
+        info: &GitInfo,
+        root: jolt_util::machine_path::MachinePathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let refs = &info.refs;
         let sorted = |kind: RefKind| {
             let mut names: Vec<String> = refs.iter().filter(|r| r.kind == kind).map(|r| r.name.clone()).collect();

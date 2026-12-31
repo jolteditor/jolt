@@ -182,10 +182,9 @@ mod workbench;
 mod workers;
 mod worktree_operations;
 
-use std::path::PathBuf;
-
 use anyhow::Context as _;
 use gpui::{App, AppContext as _, Bounds, Task, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size};
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 
 pub use app_update::AppUpdate;
 pub use bookmarks::BookmarkType;
@@ -282,7 +281,9 @@ pub fn init(cx: &mut App) {
     jolt_settings::trusted_projects::init(cx);
     cx.set_global(jolt_settings::ProjectFrame(open_projects::project_frame));
     // Scratch files are in no repository, even if the user keeps the settings in one.
-    jolt_git::set_trust_check(|path| jolt_settings::trusted_projects::is_trusted(path) && !scratches::is_scratch(path));
+    jolt_git::set_trust_check(|path| {
+        jolt_settings::trusted_projects::is_trusted(MachinePath::new(path)) && !scratches::is_scratch(MachinePath::new(path))
+    });
 }
 
 /// `OpenFileAction` on macOS: the native chooser of a folder, whose project then opens (or
@@ -300,7 +301,7 @@ pub fn open_project_with_chooser(cx: &mut App) {
         if let Ok(Ok(Some(paths))) = paths.await
             && let Some(path) = paths.into_iter().next()
         {
-            cx.update(|cx| open_or_activate(path, cx));
+            cx.update(|cx| open_or_activate(path.into(), cx));
         }
     })
     .detach();
@@ -308,14 +309,14 @@ pub fn open_project_with_chooser(cx: &mut App) {
 
 /// Brings the project at `root` to the front, after opening it if it isn't open (`ProjectUtil.openOrImport`,
 /// `focusProjectWindow`).
-pub fn open_or_activate(root: PathBuf, cx: &mut App) {
+pub fn open_or_activate(root: MachinePathBuf, cx: &mut App) {
     if !projects_window::activate(&root, cx) {
         open_project(root, Showing::Active, |_, _, _| {}, cx);
     }
 }
 
 /// `ReopenProjectAction`: opens a recent project, or says over `frame` that its folder is gone and offers to forget it.
-pub(crate) fn reopen_project(path: PathBuf, frame: gpui::AnyWindowHandle, cx: &mut App) {
+pub(crate) fn reopen_project(path: MachinePathBuf, frame: gpui::AnyWindowHandle, cx: &mut App) {
     cx.defer(move |cx| {
         if files::exists(&path, cx) {
             return open_or_activate(path, cx);
@@ -352,7 +353,7 @@ pub(crate) fn reopen_project(path: PathBuf, frame: gpui::AnyWindowHandle, cx: &m
 }
 
 /// Takes the project at `path` off the recent ones.
-pub(crate) fn forget_project(path: &std::path::Path, cx: &mut App) {
+pub(crate) fn forget_project(path: &jolt_util::machine_path::MachinePath, cx: &mut App) {
     jolt_settings::recent_projects::remove(path);
     main_menu::refresh_recent_projects(cx);
     // The list of projects counts it.
@@ -414,7 +415,7 @@ pub fn is_opening(cx: &App) -> bool {
 /// other projects, where IntelliJ has a window for each. IntelliJ first asks whether the user trusts it (`checkTrustedState`); here it
 /// opens in safe mode, and the user is asked in its window.
 pub fn open_project(
-    root: PathBuf,
+    root: MachinePathBuf,
     showing: Showing,
     opened: impl FnOnce(&mut Workbench, &mut gpui::Window, &mut gpui::Context<Workbench>) + 'static,
     cx: &mut App,
@@ -465,7 +466,11 @@ struct Turn(std::rc::Rc<futures::lock::Mutex<()>>);
 impl gpui::Global for Turn {}
 
 /// Opens the project at `root` in the window with projects, or in a new one if there is none yet.
-fn place(root: PathBuf, showing: Showing, cx: &mut App) -> Task<anyhow::Result<(WindowHandle<ProjectsWindow>, gpui::Entity<Workbench>)>> {
+fn place(
+    root: MachinePathBuf,
+    showing: Showing,
+    cx: &mut App,
+) -> Task<anyhow::Result<(WindowHandle<ProjectsWindow>, gpui::Entity<Workbench>)>> {
     let turn = cx.default_global::<Turn>().0.clone();
     cx.spawn(async move |cx| {
         let _turn = turn.lock().await;
@@ -488,7 +493,7 @@ fn place(root: PathBuf, showing: Showing, cx: &mut App) -> Task<anyhow::Result<(
 pub(crate) const MIN_FRAME_SIZE: (f32, f32) = (340., 28.);
 
 /// The window for projects, with the one at `root` if there is one to show.
-fn open_window(root: Option<PathBuf>, focus: bool, cx: &mut App) -> Task<anyhow::Result<WindowHandle<ProjectsWindow>>> {
+fn open_window(root: Option<MachinePathBuf>, focus: bool, cx: &mut App) -> Task<anyhow::Result<WindowHandle<ProjectsWindow>>> {
     let title = match &root {
         Some(root) => root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
         None => jolt_settings::product_name().to_owned(),
@@ -542,19 +547,19 @@ pub fn log_selection(window: &gpui::Window, cx: &App) -> Option<String> {
 
 /// The files with unsaved changes in a window's workbench, and those whose staged text is unsaved, for development tools; none
 /// when the window holds no workbench.
-pub fn unsaved_files(window: &gpui::Window, cx: &App) -> Option<Vec<PathBuf>> {
+pub fn unsaved_files(window: &gpui::Window, cx: &App) -> Option<Vec<MachinePathBuf>> {
     let workbench = front_workbench(window, cx)?;
     Some(workbench.read(cx).unsaved_files(cx))
 }
 
 /// The same of all open projects, in front or not.
-pub fn all_unsaved_files(cx: &App) -> Vec<PathBuf> {
+pub fn all_unsaved_files(cx: &App) -> Vec<MachinePathBuf> {
     let projects = cx.try_global::<OpenProjects>().map(|open| open.0.as_slice()).unwrap_or_default();
     projects.iter().filter_map(|project| project.workbench.upgrade()).flat_map(|workbench| workbench.read(cx).unsaved_files(cx)).collect()
 }
 
 /// For the debug port: opens the file at `path` in `window`. False without a project in it.
-pub fn open_in(window: &mut gpui::Window, path: PathBuf, cx: &mut App) -> bool {
+pub fn open_in(window: &mut gpui::Window, path: MachinePathBuf, cx: &mut App) -> bool {
     let Some(workbench) = front_workbench(window, cx) else { return false };
     workbench.update(cx, |workbench, cx| workbench.open_file(path, window, cx));
     true
@@ -564,7 +569,7 @@ pub fn open_in(window: &mut gpui::Window, path: PathBuf, cx: &mut App) -> bool {
 pub fn debug_diagnose(window: &gpui::Window, spec: &str, cx: &mut App) -> Result<String, String> {
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
-    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let path = area.read(cx).active_tab().map(jolt_util::machine_path::MachinePath::to_path_buf).ok_or("no editor")?;
     let diagnostics = diagnostics::parse(spec)?;
     for editor in area.read(cx).editors_of(&path) {
         editor.update(cx, |editor, cx| editor.set_diagnostics(diagnostics.clone(), cx));
@@ -629,7 +634,7 @@ pub fn debug_fixes(window: &gpui::Window, spec: &str, cx: &mut App) -> Result<St
     use jolt_editor::{ActionProvider, ActionRequest, ContextAction, Severity};
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
-    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let path = area.read(cx).active_tab().map(jolt_util::machine_path::MachinePath::to_path_buf).ok_or("no editor")?;
     let editors = area.read(cx).editors_of(&path);
     let mut actions = Vec::new();
     for item in spec.split(" ;; ").filter(|item| !item.trim().is_empty() && *item != "loading") {
@@ -683,7 +688,7 @@ pub fn debug_breadcrumbs(window: &mut gpui::Window, cx: &mut App) -> Result<Stri
 pub fn debug_view(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
-    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let path = area.read(cx).active_tab().map(jolt_util::machine_path::MachinePath::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
     Ok(format!("{} sticky: {}", editor.read(cx).view_state(cx), editor.read(cx).debug_sticky_lines()))
 }
@@ -703,7 +708,7 @@ pub fn debug_comparison_view(window: &mut gpui::Window, at: gpui::Point<gpui::Pi
 pub fn debug_shown_carets(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
-    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let path = area.read(cx).active_tab().map(jolt_util::machine_path::MachinePath::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
     Ok(editor.read(cx).shown_carets(cx))
 }
@@ -712,7 +717,7 @@ pub fn debug_shown_carets(window: &mut gpui::Window, cx: &mut App) -> Result<Str
 pub fn debug_folding(window: &mut gpui::Window, found: &str, cx: &mut App) -> Result<String, String> {
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
-    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let path = area.read(cx).active_tab().map(jolt_util::machine_path::MachinePath::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
     Ok(editor.update(cx, |editor, cx| editor.debug_folding(found, cx)))
 }
@@ -721,7 +726,7 @@ pub fn debug_folding(window: &mut gpui::Window, found: &str, cx: &mut App) -> Re
 pub fn debug_code_lenses(window: &mut gpui::Window, lenses: &str, cx: &mut App) -> Result<String, String> {
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
-    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let path = area.read(cx).active_tab().map(jolt_util::machine_path::MachinePath::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
     Ok(editor.update(cx, |editor, cx| editor.debug_code_lenses(lenses, cx)))
 }
@@ -730,7 +735,7 @@ pub fn debug_code_lenses(window: &mut gpui::Window, lenses: &str, cx: &mut App) 
 pub fn debug_inlay_hints(window: &mut gpui::Window, hints: &str, cx: &mut App) -> Result<String, String> {
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
-    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let path = area.read(cx).active_tab().map(jolt_util::machine_path::MachinePath::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
     Ok(editor.update(cx, |editor, cx| editor.debug_inlay_hints(hints, cx)))
 }
@@ -747,7 +752,7 @@ pub fn debug_menu_bar(window: &mut gpui::Window, cx: &mut App) -> Result<String,
 pub fn debug_carets(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
-    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let path = area.read(cx).active_tab().map(jolt_util::machine_path::MachinePath::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
     Ok(text_and_carets(&editor, window, cx))
 }
@@ -777,7 +782,7 @@ pub fn debug_bookmarks(window: &mut gpui::Window, lines: Option<&str>, cx: &mut 
         let lists = serde_json::from_str(lists).map_err(|error| error.to_string())?;
         manager.update(cx, |manager, cx| manager.change(cx, |model| model.replace(&lists)));
     } else if let Some(lines) = lines {
-        let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no file")?;
+        let path = area.read(cx).active_tab().map(jolt_util::machine_path::MachinePath::to_path_buf).ok_or("no file")?;
         let lines: Vec<(usize, String, Option<String>)> = serde_json::from_str(lines).map_err(|error| error.to_string())?;
         manager.update(cx, |manager, cx| manager.change(cx, |model| model.set_only("t", &path, lines)));
     }
@@ -788,7 +793,7 @@ pub fn debug_bookmarks(window: &mut gpui::Window, lines: Option<&str>, cx: &mut 
 pub fn debug_put_caret(window: &gpui::Window, text: &str, cx: &mut App) -> Result<String, String> {
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
-    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let path = area.read(cx).active_tab().map(jolt_util::machine_path::MachinePath::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
     editor.update(cx, |editor, cx| {
         let (before, after) = text.split_once('|').unwrap_or((text, ""));
@@ -811,7 +816,7 @@ pub fn debug_typing(
 ) -> Result<String, String> {
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
-    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let path = area.read(cx).active_tab().map(jolt_util::machine_path::MachinePath::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
     // Two bars are a selection, with the caret at the second.
     let bars: Vec<_> = text.chars().enumerate().filter(|(_, c)| *c == mark).map(|(at, _)| at).collect();
@@ -880,7 +885,7 @@ pub fn debug_tool_window(window: &mut gpui::Window, id: &str, hides: bool, cx: &
 pub fn debug_occurrences(window: &mut gpui::Window, made_up: &str, cx: &mut App) -> Result<String, String> {
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
-    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let path = area.read(cx).active_tab().map(jolt_util::machine_path::MachinePath::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
     if made_up.is_empty() {
         let editor = editor.read(cx);
@@ -905,7 +910,7 @@ pub fn debug_parameters(window: &mut gpui::Window, made_up: &str, cx: &mut App) 
     use jolt_ui::parameter_info::{ParameterInfo, Signature};
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
-    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let path = area.read(cx).active_tab().map(jolt_util::machine_path::MachinePath::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
     if made_up.is_empty() {
         return Ok(editor.read(cx).parameter_info().map_or("none".into(), |info| format!("{info:?}")));
@@ -927,7 +932,7 @@ pub fn debug_parameters(window: &mut gpui::Window, made_up: &str, cx: &mut App) 
 pub fn debug_completion(window: &gpui::Window, file: Option<&str>, delay: u64, cx: &mut App) -> Result<String, String> {
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
-    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let path = area.read(cx).active_tab().map(jolt_util::machine_path::MachinePath::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
     let Some(file) = file else {
         let Some((items, selected)) = editor.read(cx).completion_state() else { return Ok("none".into()) };
@@ -956,7 +961,7 @@ pub fn debug_completion(window: &gpui::Window, file: Option<&str>, delay: u64, c
 pub fn debug_changes(window: &mut gpui::Window, name: &str, edit: &str, cx: &mut App) -> Result<String, String> {
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let edit = serde_json::from_str(edit).map_err(|error| error.to_string())?;
-    let (area, changes) = (workbench.read(cx).editors.clone(), jolt_lsp::file_changes(edit)?);
+    let (area, changes) = (workbench.read(cx).editors.clone(), jolt_lsp::file_changes(edit, &Machine::Local)?);
     let edited = read_only_status::edited_files(&changes);
     let name = name.to_owned();
     area.update(cx, |area, cx| {
@@ -983,7 +988,7 @@ pub fn debug_targets(window: &mut gpui::Window, file: Option<&str>, implementati
     use target_popup::{TargetPresentation, TargetRows};
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
-    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let path = area.read(cx).active_tab().map(jolt_util::machine_path::MachinePath::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
     let Some(file) = file else {
         let editor = editor.read(cx);
@@ -1012,7 +1017,7 @@ pub fn debug_usages(window: &mut gpui::Window, file: &str, cx: &mut App) -> Resu
     use jolt_lsp::types::{Position, Range};
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let (area, servers) = (workbench.read(cx).editors.clone(), workbench.read(cx).language_servers.downgrade());
-    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let path = area.read(cx).active_tab().map(jolt_util::machine_path::MachinePath::to_path_buf).ok_or("no editor")?;
     let editor = area.read(cx).editors_of(&path).into_iter().next().ok_or("no editor")?;
     let lines = std::fs::read_to_string(file).map_err(|error| error.to_string())?;
     let place = |line: &str| {
@@ -1035,7 +1040,7 @@ pub fn debug_docs(window: &gpui::Window, file: Option<&str>, cx: &mut App) -> Re
     use jolt_lsp::types::{HoverContents, MarkupContent, MarkupKind};
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;
     let area = workbench.read(cx).editors.clone();
-    let path = area.read(cx).active_tab().map(std::path::Path::to_path_buf).ok_or("no editor")?;
+    let path = area.read(cx).active_tab().map(jolt_util::machine_path::MachinePath::to_path_buf).ok_or("no editor")?;
     let provider = match file {
         None => None,
         Some(file) => {
@@ -1149,7 +1154,7 @@ pub fn debug_vcs_console(window: &mut gpui::Window, spec: &str, cx: &mut App) ->
         _ => return Err("expected system, normal or error".into()),
     };
     let root = workbench.read(cx).root().to_owned();
-    jolt_git::print_to_console(&root, kind, &text.replace("\\e", "\u{1b}"));
+    jolt_git::print_to_console(&git::plain(&root), kind, &text.replace("\\e", "\u{1b}"));
     Ok("ok".into())
 }
 

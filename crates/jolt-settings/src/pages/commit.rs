@@ -11,7 +11,6 @@
 
 //! Version Control | Commit: what checks a commit message, and what is done before and after a commit.
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
@@ -33,6 +32,7 @@ use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::text_metrics::centered;
 use jolt_ui::tree::{CellPainter, TreeLayout, TreeNode, TreeRow};
 use jolt_ui::tree_table::{TREE_COLUMN, TreeTable, TreeTableEvent};
+use jolt_util::machine_path::MachinePathBuf;
 
 use super::editor_general::field;
 use crate::commit_message_inspections::{CommitMessageSettings, InspectionProfile, MessageInspection};
@@ -94,7 +94,7 @@ struct Values {
 }
 
 impl Values {
-    fn read(root: Option<&std::path::Path>) -> Self {
+    fn read(root: Option<&jolt_util::machine_path::MachinePath>) -> Self {
         Self {
             options: OPTIONS.map(|(option, ..)| root.map_or_else(|| option.default(), |root| is_on(root, option))),
             profile: root.map(InspectionProfile::read).unwrap_or_default(),
@@ -119,7 +119,7 @@ type InspectionTable = TreeTable<MessageInspection>;
 
 /// `CommitDialogConfigurable`.
 pub struct CommitPage {
-    root: Option<PathBuf>,
+    root: Option<MachinePathBuf>,
     shown: Values,
     saved: Values,
     table: Entity<InspectionTable>,

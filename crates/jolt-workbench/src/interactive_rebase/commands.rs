@@ -3,7 +3,6 @@
 
 //! The list of a rebase as git reads it.
 
-use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Focusable as _, Render, Size, Window};
@@ -13,6 +12,7 @@ use jolt_ui::dialog::{DialogButton, DialogOptions, DialogWrapper};
 use jolt_ui::scrollbar;
 use jolt_ui::table::{CELL_INSET, CellState, Table, TableColumn, TableLook, framed_cell};
 use jolt_ui::text_metrics::java_string_width;
+use jolt_util::machine_path::MachinePath;
 
 use super::cells;
 use crate::main_menu::git_message;
@@ -33,7 +33,7 @@ impl Render for Commands {
 }
 
 /// `GitRebaseCommandsDialog`.
-pub(super) fn show(model: &TodoModel, root: &Path, window: &mut Window, cx: &mut App) {
+pub(super) fn show(model: &TodoModel, root: &MachinePath, window: &mut Window, cx: &mut App) {
     let rows: Rc<Vec<[String; 3]>> = Rc::new(
         model
             .entries()

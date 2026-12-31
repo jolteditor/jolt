@@ -7,7 +7,6 @@
 
 //! All files of a commit in the Changes tool window, with the commit's details under them.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
@@ -18,6 +17,7 @@ use jolt_git::CommitHash;
 use jolt_ui::action_toolbar::{self, ActionToolbar};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts, MenuEntry, MenuItem};
 use jolt_ui::{ActionButton, ActiveTheme as _, scrollbar};
+use jolt_util::machine_path::MachinePathBuf;
 use jolt_vcs_log::LogRefs;
 
 use crate::change_diff::{ChangeRequest, short_hash};
@@ -41,7 +41,7 @@ pub(crate) struct AffectedFilesOf {
     pub repository: Repository,
     pub commit: CommitHash,
     /// From the repository's root.
-    pub file: Option<PathBuf>,
+    pub file: Option<MachinePathBuf>,
 }
 
 impl AffectedFilesOf {
@@ -52,7 +52,7 @@ impl AffectedFilesOf {
 
 pub(crate) struct AffectedFiles {
     of: AffectedFilesOf,
-    project: PathBuf,
+    project: MachinePathBuf,
     /// Those the commit changed itself.
     changes: CommitChanges,
     tree: Entity<ChangesTree>,
@@ -74,7 +74,7 @@ impl AffectedFiles {
         &self.tree
     }
 
-    pub fn new(of: AffectedFilesOf, refs: &Arc<LogRefs>, project: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn new(of: AffectedFilesOf, refs: &Arc<LogRefs>, project: MachinePathBuf, cx: &mut Context<Self>) -> Self {
         let options = ChangesTreeOptions {
             kind: TreeKind::Browser,
             project: project.clone(),
@@ -122,7 +122,7 @@ impl AffectedFiles {
         self.changes = CommitChanges { to_parents: Vec::new(), ..read.unwrap_or_default() };
         let changes: Vec<_> = self.changes.own.iter().map(LogChange::as_change).collect();
         // `ChangesTree.selectFile`.
-        let selected: Vec<PathBuf> =
+        let selected: Vec<MachinePathBuf> =
             self.of.file.iter().filter(|file| changes.iter().any(|change| change.path == **file)).cloned().collect();
         let build = move |place: &Place, grouping| stage_tree::commit_changes(&changes, place, grouping);
         let place = Place::new(self.of.repository.root(), &self.project);
@@ -201,6 +201,7 @@ impl Render for AffectedFiles {
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
+    use jolt_util::machine_path::MachinePath;
 
     use super::*;
     use crate::commit_files::FilesRequest;
@@ -241,12 +242,12 @@ mod tests {
         let (folder, repository) = repository(&[("a", "one\n"), ("gone", "g\n"), ("old", "1\n2\n3\n4\n5\n6\n")]);
         let root = repository.root().to_path_buf();
         let at = crate::test_support::on_worker(&repository, cx);
-        jolt_settings::ProjectProperties::keep_in_memory(&root);
+        jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(&root));
         std::fs::remove_file(root.join("gone")).unwrap();
         std::fs::create_dir(root.join("in")).unwrap();
         std::fs::rename(root.join("old"), root.join("in/new")).unwrap();
-        commit(folder.path(), &[("a", "two\n")], "second");
-        let _files = crate::test_support::know(&root, &["", "in"], cx);
+        commit(MachinePath::new(folder.path()), &[("a", "two\n")], "second");
+        let _files = crate::test_support::know(MachinePath::new(&root), &["", "in"], cx);
         let hash = repository.head().unwrap();
         let last = CommitHash::parse(&hash).unwrap();
         let of = |file: Option<&str>| AffectedFilesOf { repository: at.clone(), commit: last, file: file.map(Into::into) };
@@ -278,7 +279,7 @@ mod tests {
         assert_eq!(cx.read(|cx| paths(view.read(cx).files(cx).selected(cx))), ["in/new"]);
         assert!(menu(&view, cx).iter().any(|id| id == HISTORY));
         let Some(FilesRequest::ShowHistory(path, revision)) = request(&view, HISTORY, cx) else { panic!("a history") };
-        assert_eq!((path, &revision), (root.join("in/new"), &hash));
+        assert_eq!((path, &revision), (root.join("in/new").into(), &hash));
         let Some(FilesRequest::Apply { changes, reverse: true }) = request(&view, REVERT, cx) else { panic!("reverting") };
         assert_eq!(paths(changes), ["in/new"]);
         let Some(FilesRequest::Edit(files)) = request(&view, "EditSource", cx) else { panic!("files to edit") };
@@ -286,18 +287,19 @@ mod tests {
         let on_disk = |view: &Entity<AffectedFiles>, cx: &TestAppContext| {
             cx.read(|cx| (view.read(cx).tree.read(cx).files_on_disk(cx), view.read(cx).tree.read(cx).lead_on_disk(cx)))
         };
-        assert_eq!(on_disk(&view, cx), (vec![root.join("in/new")], Some(root.join("in/new"))));
+        assert_eq!(on_disk(&view, cx), (vec![root.join("in/new").into()], Some(root.join("in/new").into())));
 
         // A deleted file has its history in the commit that deleted it, and no version to open there.
         let view = shown(of(Some("gone")), cx);
         assert_eq!(on_disk(&view, cx), (Vec::new(), None));
         let Some(FilesRequest::ShowHistory(path, revision)) = request(&view, HISTORY, cx) else { panic!("a history") };
-        assert_eq!((path, &revision), (root.join("gone"), &hash));
+        assert_eq!((path, &revision), (root.join("gone").into(), &hash));
         assert!(menu(&view, cx).iter().any(|id| id == "(Vcs.OpenRepositoryVersion)"));
 
         // The comparison went on to another file.
-        let another =
-            cx.read(|cx| view.read(cx).files(cx).chain(cx).unwrap().0.into_iter().find(|file| file.path() == Some(&root.join("a"))));
+        let another = cx.read(|cx| {
+            view.read(cx).files(cx).chain(cx).unwrap().0.into_iter().find(|file| file.path() == Some(MachinePath::new(&root.join("a"))))
+        });
         view.update(cx, |view, cx| view.select_shown(&another.unwrap(), cx));
         assert_eq!(cx.read(|cx| paths(view.read(cx).files(cx).selected(cx))), ["a"]);
     }
@@ -309,8 +311,8 @@ mod tests {
             load_texts(cx);
         });
         let folder = tempfile::tempdir().unwrap();
-        let (repository, hash, _) = crate::log_changes::tests::merge(folder.path());
-        jolt_settings::ProjectProperties::keep_in_memory(repository.root());
+        let (repository, hash, _) = crate::log_changes::tests::merge(MachinePath::new(folder.path()));
+        jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(repository.root()));
         // A file that the merge took over from one side isn't among them.
         let of = AffectedFilesOf {
             repository: crate::test_support::on_worker(&repository, cx),
@@ -332,7 +334,7 @@ mod tests {
             load_texts(cx);
         });
         let (_folder, repository) = repository(&[("a", "one\n")]);
-        jolt_settings::ProjectProperties::keep_in_memory(repository.root());
+        jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(repository.root()));
         let gone = CommitHash::parse(&"0123456789".repeat(4)).unwrap();
         let view = shown(AffectedFilesOf { repository: crate::test_support::on_worker(&repository, cx), commit: gone, file: None }, cx);
         cx.read(|cx| assert!(view.read(cx).loading.error().is_some() && view.read(cx).changes.own.is_empty()));

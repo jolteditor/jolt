@@ -3,13 +3,13 @@
 
 //! The Changes tool window: a comparison's files, or those of a commit.
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels, Point, Render, SharedString, Window,
     div, prelude::*,
 };
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 use jolt_vcs_log::LogRefs;
 
 use crate::affected_files::{AffectedFiles, AffectedFilesOf};
@@ -102,14 +102,14 @@ pub(crate) enum ChangesWindowEvent {
 
 /// The tool window, which has one content at a time.
 pub(crate) struct ChangesWindow {
-    project: PathBuf,
+    project: MachinePathBuf,
     contents: Contents<ChangesContent>,
 }
 
 impl EventEmitter<ChangesWindowEvent> for ChangesWindow {}
 
 impl ChangesWindow {
-    pub fn new(project: &Path, cx: &mut App) -> Self {
+    pub fn new(project: &MachinePath, cx: &mut App) -> Self {
         Self { project: project.to_path_buf(), contents: Contents::new(cx) }
     }
 

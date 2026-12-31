@@ -18,10 +18,10 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use jolt_ui::tree::TreeNode;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::settings::ViewSettings;
 use super::snippet::Snippet;
@@ -32,7 +32,7 @@ pub(crate) use jolt_text::usages::UsageKind;
 pub(crate) struct Usage {
     /// Given by [`UsageModel::add`]; it stays while the tree is made again.
     pub id: usize,
-    pub path: Arc<PathBuf>,
+    pub path: Arc<MachinePathBuf>,
     /// The file's name among the project's (`UniqueVFilePathBuilder`).
     pub name: Arc<str>,
     pub line: usize,
@@ -66,8 +66,8 @@ pub(crate) enum Group {
     Production,
     Kind(UsageKind),
     Module,
-    Directory(PathBuf),
-    File(Arc<PathBuf>),
+    Directory(MachinePathBuf),
+    File(Arc<MachinePathBuf>),
 }
 
 #[derive(Debug)]
@@ -86,7 +86,7 @@ pub(crate) struct GroupNode {
 /// Something found that has no text to be a usage (`PsiElement2UsageTargetAdapter`).
 #[derive(Clone, Debug)]
 pub(crate) struct Target {
-    pub path: Arc<PathBuf>,
+    pub path: Arc<MachinePathBuf>,
     /// Where in the file going to it leads.
     pub offset: usize,
     pub name: String,
@@ -108,7 +108,7 @@ pub(crate) enum Targets {
 /// The usages and their tree.
 #[derive(Default)]
 pub(crate) struct UsageModel {
-    root: PathBuf,
+    root: MachinePathBuf,
     /// "Found occurrences in {scope}".
     found_text: String,
     targets: Targets,
@@ -124,7 +124,7 @@ pub(crate) struct UsageModel {
 }
 
 impl UsageModel {
-    pub fn new(root: PathBuf, found_text: String, targets: Targets) -> Self {
+    pub fn new(root: MachinePathBuf, found_text: String, targets: Targets) -> Self {
         Self { root, found_text, targets, ..Self::default() }
     }
 
@@ -195,7 +195,7 @@ impl UsageModel {
         if settings.usage_type {
             path.push(Group::Kind(usage.kind));
         }
-        let folder = usage.path.parent().unwrap_or(Path::new(""));
+        let folder = usage.path.parent().unwrap_or(MachinePath::new(""));
         let inside = folder.starts_with(&self.root);
         // The project is its only module.
         if settings.module && inside {
@@ -214,7 +214,8 @@ impl UsageModel {
     }
 
     fn text_of(&self, group: &Group, usage: &Usage, settings: &ViewSettings) -> String {
-        let name = |path: &Path| path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
+        let name =
+            |path: &MachinePath| path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
         match group {
             Group::Found => self.found_text.clone(),
             // UsageViewBundle `list.item.production`.
@@ -444,7 +445,7 @@ impl UsageModel {
 
     /// The document of `path` changed: `update` moves the file's usages, all at once; those it
     /// gives no place are gone.
-    pub fn update_file(&mut self, path: &Path, update: impl FnOnce(&mut Vec<Usage>)) {
+    pub fn update_file(&mut self, path: &MachinePath, update: impl FnOnce(&mut Vec<Usage>)) {
         let start = self.usages.partition_point(|usage| usage.path.as_path() < path);
         let count = self.usages[start..].iter().take_while(|usage| usage.path.as_path() == path).count();
         let mut usages: Vec<_> = self.usages.drain(start..start + count).collect();
@@ -465,7 +466,7 @@ mod tests {
     use super::*;
 
     fn usage(path: &str, line: usize, start: usize, kind: UsageKind) -> Usage {
-        let path = PathBuf::from("/p").join(path);
+        let path = MachinePathBuf::from("/p").join(path);
         Usage {
             id: 0,
             name: path.file_name().unwrap().to_string_lossy().into(),

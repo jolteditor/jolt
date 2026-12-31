@@ -22,7 +22,6 @@ mod pulling;
 pub(crate) use lending::Loans;
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -40,6 +39,7 @@ use jolt_protocol::{
 };
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationType, escape_html};
 use jolt_ui::parameter_info::{ParameterInfo, Signature};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::background_processes::{BackgroundProcesses, ProcessId, Status};
 use crate::editor_area::{EditorArea, disk};
@@ -81,7 +81,7 @@ impl Server {
         self.installed_as.as_deref().unwrap_or(&self.name)
     }
 
-    fn supports(&self, path: &Path) -> bool {
+    fn supports(&self, path: &MachinePath) -> bool {
         let Some(name) = path.file_name().map(|name| name.to_string_lossy()) else { return false };
         self.file_patterns.iter().any(|pattern| matches_pattern(pattern, &name))
     }
@@ -109,7 +109,7 @@ struct Running {
     run: usize,
     server: Server,
     client: Client,
-    open: HashSet<PathBuf>,
+    open: HashSet<MachinePathBuf>,
     progress: HashMap<String, ProcessId>,
     questions: pulling::Questions,
     /// Hears what the server says. The worker ends the server when this is dropped.
@@ -122,7 +122,7 @@ pub(crate) struct ProblemsChanged;
 impl gpui::EventEmitter<ProblemsChanged> for LanguageServers {}
 
 pub(crate) struct LanguageServers {
-    root: PathBuf,
+    root: MachinePathBuf,
     window: AnyWindowHandle,
     editors: Entity<EditorArea>,
     processes: Entity<BackgroundProcesses>,
@@ -132,7 +132,7 @@ pub(crate) struct LanguageServers {
     /// Those that stopped unexpectedly, until they start again.
     terminated: Vec<(usize, Server, Client)>,
     /// Stopped by the user while these files were open: one starts again when another opens.
-    halted: HashMap<LanguageServerId, HashSet<PathBuf>>,
+    halted: HashMap<LanguageServerId, HashSet<MachinePathBuf>>,
     /// Being looked for, or about to be restarted.
     pending: HashSet<LanguageServerId>,
     /// Not there, or crashed too often: these don't start by themselves.
@@ -142,7 +142,7 @@ pub(crate) struct LanguageServers {
     crashes: HashMap<LanguageServerId, Vec<Instant>>,
     last_run: usize,
     /// The files that are open in servers for a while ([`Self::lend`]), each with the runs that opened it for that.
-    lent: HashMap<PathBuf, lending::Lent>,
+    lent: HashMap<MachinePathBuf, lending::Lent>,
     /// The editors that have shown the servers' diagnostics.
     shown: HashSet<gpui::EntityId>,
     /// The files' levels that aren't the default, by their paths from the project's folder.
@@ -154,8 +154,8 @@ pub(crate) struct LanguageServers {
 /// can say now.
 pub(crate) fn answers_of<T, F>(
     servers: &gpui::WeakEntity<LanguageServers>,
-    path: &Path,
-    ask: impl Fn(&Client, &Path) -> Option<F>,
+    path: &MachinePath,
+    ask: impl Fn(&Client, &MachinePath) -> Option<F>,
     cx: &App,
 ) -> Option<Task<Option<Vec<(Client, T)>>>>
 where
@@ -179,7 +179,7 @@ where
 
 impl LanguageServers {
     pub fn new(
-        root: PathBuf,
+        root: MachinePathBuf,
         window: AnyWindowHandle,
         editors: Entity<EditorArea>,
         processes: Entity<BackgroundProcesses>,
@@ -237,12 +237,13 @@ impl LanguageServers {
         }
         let editors = self.editors.clone();
         let editors = editors.read(cx);
-        let wanted: Vec<PathBuf> = editors.open_text_files(cx).into_iter().filter(|path| self.is_supported(path, editors, cx)).collect();
+        let wanted: Vec<MachinePathBuf> =
+            editors.open_text_files(cx).into_iter().filter(|path| self.is_supported(path, editors, cx)).collect();
         let unsaved = editors.unsaved_paths();
         let mut closed_files = Vec::new();
         for running in &mut self.running {
-            let is_wanted = |path: &PathBuf| wanted.contains(path) || unsaved.contains(path) || self.lent.contains_key(path);
-            let closed: Vec<PathBuf> = running.open.iter().filter(|path| !is_wanted(path)).cloned().collect();
+            let is_wanted = |path: &MachinePathBuf| wanted.contains(path) || unsaved.contains(path) || self.lent.contains_key(path);
+            let closed: Vec<MachinePathBuf> = running.open.iter().filter(|path| !is_wanted(path)).cloned().collect();
             for path in closed {
                 running.client.close(&path);
                 running.open.remove(&path);
@@ -251,7 +252,7 @@ impl LanguageServers {
         }
         // An editor that is new shows what the servers have found so far.
         let shown: Vec<_> = wanted.iter().flat_map(|path| editors.editors_of(path).into_iter().map(move |editor| (path, editor))).collect();
-        let fresh: HashSet<PathBuf> =
+        let fresh: HashSet<MachinePathBuf> =
             shown.iter().filter(|(_, editor)| !self.shown.contains(&editor.entity_id())).map(|(path, _)| (*path).clone()).collect();
         let new_editors = shown.iter().filter(|(_, editor)| !self.shown.contains(&editor.entity_id()));
         let new_editors: Vec<_> = new_editors.map(|(path, editor)| ((*path).clone(), editor.clone())).collect();
@@ -381,7 +382,7 @@ impl LanguageServers {
     }
 
     /// Tells the servers what files with changes that aren't saved have on the disk.
-    fn tell_saved_texts(&self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn tell_saved_texts(&self, paths: Vec<MachinePathBuf>, cx: &mut Context<Self>) {
         let texts = disk::texts(&self.root, paths, cx);
         cx.spawn(async move |this, cx| {
             let texts = texts.await;
@@ -399,7 +400,7 @@ impl LanguageServers {
 
     /// The servers that run or crashed, for the status bar (`LspWidgetItemsProvider`): those for
     /// `file` come before the others.
-    pub(crate) fn services(&self, file: Option<&Path>) -> Vec<Service> {
+    pub(crate) fn services(&self, file: Option<&MachinePath>) -> Vec<Service> {
         let running = self.running.iter().map(|running| (running.run, &running.server, &running.client));
         let terminated = self.terminated.iter().map(|(run, server, client)| (*run, server, client));
         let mut services: Vec<_> = running.chain(terminated).collect();
@@ -479,7 +480,7 @@ impl LanguageServers {
         self.running.iter().map(|running| &running.client)
     }
 
-    pub(crate) fn root(&self) -> &Path {
+    pub(crate) fn root(&self) -> &MachinePath {
         &self.root
     }
 
@@ -489,14 +490,14 @@ impl LanguageServers {
 
     /// Whether a server for files of a type can do something, or may be able to: one that isn't running can't be asked.
     pub(crate) fn may_serve(&self, file_type: &crate::file_type::FileType, can: impl Fn(&Client) -> bool) -> bool {
-        self.servers.iter().filter(|server| file_type.sample_names().any(|name| server.supports(Path::new(&name)))).any(|server| {
+        self.servers.iter().filter(|server| file_type.sample_names().any(|name| server.supports(MachinePath::new(&name)))).any(|server| {
             let running = self.running.iter().find(|running| running.server.id == server.id);
             running.is_none_or(|running| running.client.state() != State::Running || can(&running.client))
         })
     }
 
     /// The servers a file is open in.
-    pub(crate) fn clients_of(&self, path: &Path) -> impl Iterator<Item = &Client> {
+    pub(crate) fn clients_of(&self, path: &MachinePath) -> impl Iterator<Item = &Client> {
         self.running.iter().filter(move |running| running.open.contains(path)).map(|running| &running.client)
     }
 
@@ -527,7 +528,7 @@ impl LanguageServers {
     /// (`sendWillRenameFilesRequests`); none if they don't want to know of it.
     pub(crate) fn will_rename(
         &self,
-        files: &[(PathBuf, PathBuf)],
+        files: &[(MachinePathBuf, MachinePathBuf)],
         cx: &App,
     ) -> Option<impl Future<Output = Vec<FileChange>> + Send + use<>> {
         /// `WILL_RENAME_FILES_TIMEOUT`.
@@ -563,20 +564,20 @@ impl LanguageServers {
     }
 
     /// The servers a file is open in, each with its run.
-    pub(crate) fn runs_of(&self, path: &Path) -> impl Iterator<Item = (usize, &Client)> {
+    pub(crate) fn runs_of(&self, path: &MachinePath) -> impl Iterator<Item = (usize, &Client)> {
         self.running.iter().filter(move |running| running.open.contains(path)).map(|running| (running.run, &running.client))
     }
 
-    fn level_key(&self, path: &Path) -> String {
+    fn level_key(&self, path: &MachinePath) -> String {
         path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().into_owned()
     }
 
     /// Which problems a file shows (`HighlightingSettingsPerFile`).
-    fn highlight_level(&self, path: &Path) -> HighlightLevel {
+    fn highlight_level(&self, path: &MachinePath) -> HighlightLevel {
         self.levels.get(&self.level_key(path)).and_then(|level| HighlightLevel::of_id(level.as_str()?)).unwrap_or_default()
     }
 
-    fn set_highlight_level(&mut self, path: &Path, level: HighlightLevel, cx: &mut Context<Self>) {
+    fn set_highlight_level(&mut self, path: &MachinePath, level: HighlightLevel, cx: &mut Context<Self>) {
         let key = self.level_key(path);
         if level == HighlightLevel::default() {
             self.levels.remove(&key);
@@ -591,7 +592,7 @@ impl LanguageServers {
     }
 
     /// Shows what all the servers found in a file in its editors (`collectHighlightInfos`).
-    fn show_diagnostics(&self, path: &Path, cx: &mut Context<Self>) {
+    fn show_diagnostics(&self, path: &MachinePath, cx: &mut Context<Self>) {
         let found = self.running.iter().filter(|running| running.open.contains(path)).flat_map(|running| running.client.diagnostics(path));
         let level = self.highlight_level(path);
         let diagnostics: Vec<_> =
@@ -606,7 +607,7 @@ impl LanguageServers {
 
     /// Asks the servers a file is open in for the documentation of what is at `offset`
     /// (`LspDocumentationTargetProvider`): the first with any has it.
-    fn documentation(&self, path: &Path, offset: usize, cx: &mut Context<Self>) -> Option<Task<Option<HoverDocumentation>>> {
+    fn documentation(&self, path: &MachinePath, offset: usize, cx: &mut Context<Self>) -> Option<Task<Option<HoverDocumentation>>> {
         let running = self.running.iter().filter(|running| running.open.contains(path));
         let asked: Vec<_> = running.filter_map(|running| running.client.hover(path, offset)).collect();
         (!asked.is_empty()).then(|| {
@@ -624,7 +625,7 @@ impl LanguageServers {
     /// Asks the servers for files like `path` for the documentation of what is at a place in it, open or not.
     pub(crate) fn documentation_at(
         &self,
-        path: &Path,
+        path: &MachinePath,
         position: jolt_lsp::types::Position,
         cx: &App,
     ) -> Task<Option<jolt_ui::documentation_pane::Documentation>> {
@@ -641,7 +642,7 @@ impl LanguageServers {
     }
 
     /// Asks the servers a file is open in for what they can do there (`getActionsToShow`).
-    fn actions(&self, path: &Path, request: ActionRequest, cx: &mut Context<Self>) -> Option<Task<Vec<ContextAction>>> {
+    fn actions(&self, path: &MachinePath, request: ActionRequest, cx: &mut Context<Self>) -> Option<Task<Vec<ContextAction>>> {
         let mut fixes = Vec::new();
         let mut others = Vec::new();
         let clients: HashMap<usize, Client> = self.running.iter().map(|running| (running.run, running.client.clone())).collect();
@@ -715,8 +716,8 @@ impl LanguageServers {
 
     /// The errors in the project's files, whether they are open or not, by file (`ProblemsCollector`):
     /// at the servers' positions.
-    pub(crate) fn project_errors(&self) -> std::collections::BTreeMap<PathBuf, Vec<jolt_lsp::types::Diagnostic>> {
-        let mut errors: std::collections::BTreeMap<PathBuf, Vec<_>> = Default::default();
+    pub(crate) fn project_errors(&self) -> std::collections::BTreeMap<MachinePathBuf, Vec<jolt_lsp::types::Diagnostic>> {
+        let mut errors: std::collections::BTreeMap<MachinePathBuf, Vec<_>> = Default::default();
         for (path, found) in self.running.iter().flat_map(|running| running.client.published()) {
             let of_file = found.into_iter().filter(|info| info.severity == Some(jolt_lsp::types::DiagnosticSeverity::ERROR));
             let of_file: Vec<_> = of_file.collect();
@@ -728,12 +729,12 @@ impl LanguageServers {
     }
 
     /// Whether a server that has the file open is at work, so that more problems may come.
-    pub(crate) fn is_analyzing(&self, path: &Path) -> bool {
+    pub(crate) fn is_analyzing(&self, path: &MachinePath) -> bool {
         self.running.iter().any(|running| running.open.contains(path) && !running.progress.is_empty())
     }
 
     /// The version of a file's text, which its edits must be for.
-    fn version(&self, path: &Path) -> Option<i32> {
+    fn version(&self, path: &MachinePath) -> Option<i32> {
         self.running.iter().find_map(|running| running.client.version(path))
     }
 
@@ -743,7 +744,7 @@ impl LanguageServers {
         &mut self,
         run: usize,
         action: Action,
-        path: &Path,
+        path: &MachinePath,
         version: Option<i32>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -806,7 +807,7 @@ impl LanguageServers {
         .detach();
     }
 
-    fn cannot_do(&self, client: &Client, title: &str, path: &Path, error: String, cx: &mut Context<Self>) {
+    fn cannot_do(&self, client: &Client, title: &str, path: &MachinePath, error: String, cx: &mut Context<Self>) {
         log::warn!("{client}: cannot do \"{title}\": {error}");
         if let Some(editor) = self.editors.read(cx).cached_editor(path) {
             editor.update(cx, |editor, cx| editor.information_hint(format!("Cannot do this: {error}"), cx));
@@ -858,7 +859,7 @@ impl LanguageServers {
     }
 
     /// `isSupportedFile`, for any server: a file of the project that isn't excluded, nor too large.
-    fn is_supported(&self, path: &Path, editors: &EditorArea, cx: &App) -> bool {
+    fn is_supported(&self, path: &MachinePath, editors: &EditorArea, cx: &App) -> bool {
         path.starts_with(&self.root)
             && self.servers.iter().any(|server| server.supports(path))
             && !editors.is_excluded(path)
@@ -1159,7 +1160,7 @@ impl LanguageServers {
     }
 
     /// A file's text changed.
-    pub fn document_changed(&mut self, path: &Path, change: &jolt_editor::DocumentChange, cx: &mut Context<Self>) {
+    pub fn document_changed(&mut self, path: &MachinePath, change: &jolt_editor::DocumentChange, cx: &mut Context<Self>) {
         for running in self.running.iter().filter(|running| running.open.contains(path)) {
             running.client.change(path, change.range.clone(), &change.text);
         }
@@ -1167,7 +1168,7 @@ impl LanguageServers {
     }
 
     /// A file's document was replaced.
-    pub fn document_reloaded(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub fn document_reloaded(&mut self, path: &MachinePath, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.read(cx).cached_editor(path) else { return };
         let text = editor.read(cx).text();
         let unsaved = self.editors.read(cx).unsaved_paths().iter().any(|unsaved| unsaved == path);
@@ -1182,14 +1183,14 @@ impl LanguageServers {
     }
 
     /// The document has the text that is on the disk, and the servers know its changes.
-    pub fn document_refreshed(&self, path: &Path, cx: &App) {
+    pub fn document_refreshed(&self, path: &MachinePath, cx: &App) {
         let Some(editor) = self.editors.read(cx).cached_editor(path) else { return };
         for running in self.running.iter().filter(|running| running.open.contains(path)) {
             running.client.set_saved_text(path, editor.read(cx).document().rope().clone());
         }
     }
 
-    pub fn document_saved(&self, path: &Path) {
+    pub fn document_saved(&self, path: &MachinePath) {
         for running in self.running.iter().filter(|running| running.open.contains(path)) {
             running.client.save(path);
         }
@@ -1199,7 +1200,7 @@ impl LanguageServers {
 /// The servers' suggestions in a file.
 struct Suggestions {
     servers: gpui::WeakEntity<LanguageServers>,
-    path: PathBuf,
+    path: MachinePathBuf,
 }
 
 impl CompletionProvider for Suggestions {
@@ -1362,7 +1363,7 @@ const CALLABLE: [CompletionItemKind; 6] = [
 ];
 
 /// `LspCompletionSupport.createLookupElement`.
-fn completion_item(client: &Client, path: &Path, suggestion: jolt_lsp::Suggestion) -> CompletionItem {
+fn completion_item(client: &Client, path: &MachinePath, suggestion: jolt_lsp::Suggestion) -> CompletionItem {
     let text = |text: Option<&str>| gpui::SharedString::from(text.unwrap_or_default().to_owned());
     let kind = suggestion.kind();
     let (client, path, label) = (client.clone(), path.to_owned(), text(Some(suggestion.label())));
@@ -1465,7 +1466,7 @@ const COMMENTED_JSON: &[&str] =
     &["api-extractor.json", "babel.config.json", "devcontainer.json", ".devcontainer.json", "language-configuration.json", "tslint.json"];
 
 /// `LspClientDescriptor.getLanguageId`.
-fn language_id(path: &Path) -> String {
+fn language_id(path: &MachinePath) -> String {
     let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
     if name.ends_with(".blade.php") {
         return "blade".into();
@@ -1539,7 +1540,7 @@ mod tests {
 
     #[test]
     fn language_ids() {
-        let id = |path| language_id(Path::new(path));
+        let id = |path| language_id(MachinePath::new(path));
         assert_eq!(id("/a/Main.RS"), "rust");
         assert_eq!(id("/a/x.blade.php"), "blade");
         assert_eq!(id("/a/x.tsx"), "typescriptreact");

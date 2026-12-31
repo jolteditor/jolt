@@ -377,7 +377,7 @@ mod tests {
     use crate::{MachinePath, ReadGitChanges, ReadGitCheckedOut, pipe};
 
     fn request(folder: &str) -> ReadGitCheckedOut {
-        ReadGitCheckedOut { folder: MachinePath::local(folder.as_ref()).on_machine().clone() }
+        ReadGitCheckedOut { folder: MachinePath::new(folder).on_machine() }
     }
 
     fn checked_out(branch: &str) -> Option<CheckedOut> {
@@ -494,7 +494,7 @@ mod tests {
     fn what_changes_something_is_stopped_on_purpose_only() {
         let (here, there) = pipe();
         let (client, read_answers) = Client::over(here);
-        let folder = MachinePath::local("/a".as_ref()).on_machine().clone();
+        let folder = MachinePath::new("/a").on_machine();
         let delete = crate::DeleteGitWorktree { folder: folder.clone(), worktree: folder, files_first: false };
         let sent = || std::iter::from_fn(|| there.incoming.try_recv().ok()).map(|message| wire::decoded(&message).unwrap().unwrap());
         drop(client.ask(delete.clone()));
@@ -517,7 +517,7 @@ mod tests {
     fn what_is_watched_is_told_until_nobody_watches() {
         let (here, there) = pipe();
         let (client, read_answers) = Client::over(here);
-        let folder = MachinePath::local("/a".as_ref()).on_machine().clone();
+        let folder = MachinePath::new("/a").on_machine();
         let mut watching = client.watch(crate::WatchGitLog { folder: folder.clone() });
         let mut unknown = client.watch(crate::WatchGitLog { folder });
         let state = |reading| Some(crate::GitLogState { reading, ..Default::default() });

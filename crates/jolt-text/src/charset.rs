@@ -17,9 +17,9 @@ mod tables;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::Path;
 use std::sync::{LazyLock, OnceLock};
 
+use jolt_util::machine_path::MachinePath;
 use regex::Regex;
 
 /// An encoding, named as Java names it.
@@ -310,7 +310,7 @@ pub struct Expected {
     pub is_text: bool,
 }
 
-type Source = fn(&Path) -> Expected;
+type Source = fn(&MachinePath) -> Expected;
 
 static SOURCE: OnceLock<Source> = OnceLock::new();
 
@@ -320,7 +320,7 @@ pub fn set_source(source: Source) {
 }
 
 /// What is expected of the file at `path`.
-pub fn expected(path: &Path) -> Expected {
+pub fn expected(path: &MachinePath) -> Expected {
     SOURCE.get().map(|source| source(path)).unwrap_or_default()
 }
 

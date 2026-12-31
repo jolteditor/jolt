@@ -19,11 +19,10 @@
 //! store; Jolt has none, so it stashes them (`STASH`, the other policy). Conflicts end the update
 //! as IntelliJ's Conflicts dialog does when closed with conflicts left, as Jolt has no such dialog.
 
-use std::path::Path;
-
 use jolt_git::{FetchTagsMode, StashPopFailure, UpdateFailure};
 use jolt_protocol::{GitRange, GitRemoteBranch, GitStashedChanges, GitUpdate, GitUpdateMethod, GitUpdateOutcome};
 use jolt_ui::notification_balloon::{Notification, NotificationType, escape_html};
+use jolt_util::machine_path::MachinePath;
 
 use crate::git::Repository;
 use crate::workbench::{NotificationTarget, notify, offer_details};
@@ -286,7 +285,7 @@ pub(crate) fn saved_as(title: &str) -> String {
 }
 
 /// What there is to tell about local changes that `title` had stashed.
-pub(crate) fn stashed_notice(stashed: GitStashedChanges, title: &str, root: &Path) -> Option<Notice> {
+pub(crate) fn stashed_notice(stashed: GitStashedChanges, title: &str, root: &MachinePath) -> Option<Notice> {
     match stashed {
         GitStashedChanges::None | GitStashedChanges::Restored => None,
         GitStashedChanges::NotRestored(failure) => Some(not_unstashed(failure)),

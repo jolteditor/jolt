@@ -15,11 +15,10 @@
 
 //! The main menu's actions on files and on the editor's tabs.
 
-use std::path::PathBuf;
-
 use gpui::App;
 use jolt_editor::document::{Endings, FileFormat};
 use jolt_ui::popup_menu::{MenuEntry, MenuItem};
+use jolt_util::machine_path::MachinePathBuf;
 
 use super::{MainMenuContext, MenuPresentation, message};
 use crate::layout_code::Step;
@@ -29,7 +28,7 @@ use crate::tab_navigation::TabStep;
 /// editor's (`VIRTUAL_FILE_ARRAY`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct FileState {
-    pub paths: Vec<PathBuf>,
+    pub paths: Vec<MachinePathBuf>,
     /// How many of them are folders, and read-only.
     pub folders: usize,
     pub read_only: usize,
@@ -42,7 +41,7 @@ pub(crate) struct FileState {
     /// A single file's, once it is open.
     pub format: Option<FileFormat>,
     /// The selected editor's file.
-    pub editor: Option<PathBuf>,
+    pub editor: Option<MachinePathBuf>,
     pub annotated: bool,
     /// The bookmark that actions are on, the actions that have one to go to, and the bookmarks' signs.
     pub bookmark: crate::bookmarks::BookmarkState,
@@ -111,7 +110,7 @@ pub(crate) const NEEDS_EDITOR: [&str; 14] = [
 
 impl FileState {
     /// The file whose state in version control the actions are on: the first of them, or the editor's.
-    pub(super) fn subject(&self) -> Option<&PathBuf> {
+    pub(super) fn subject(&self) -> Option<&MachinePathBuf> {
         self.paths.first().or(self.editor.as_ref())
     }
 }

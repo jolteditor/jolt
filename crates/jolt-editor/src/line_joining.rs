@@ -215,7 +215,7 @@ mod tests {
 
     fn joined(name: &str, text: &str, margin: usize) -> String {
         let mut doc = Document::from_text(text);
-        doc.set_language(std::path::Path::new(name));
+        doc.set_language(jolt_util::machine_path::MachinePath::new(name));
         doc.parse(None);
         let last = doc.line_count() - 1;
         let joined = join(&doc, 0, last, margin);

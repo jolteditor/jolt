@@ -20,21 +20,21 @@ use std::sync::Arc;
 
 impl EditorArea {
     /// The file's document and its state on disk, of its tab or its own.
-    pub(super) fn entry(&self, path: &Path) -> Option<&EditorTab> {
+    pub(super) fn entry(&self, path: &MachinePath) -> Option<&EditorTab> {
         self.tabs.iter().chain(&self.documents).find(|tab| tab.path == path)
     }
 
-    pub(super) fn entry_mut(&mut self, path: &Path) -> Option<&mut EditorTab> {
+    pub(super) fn entry_mut(&mut self, path: &MachinePath) -> Option<&mut EditorTab> {
         self.tabs.iter_mut().chain(&mut self.documents).find(|tab| tab.path == path)
     }
 
     /// The files with a document (comparisons have none of their own).
-    pub(crate) fn document_paths(&self) -> Vec<PathBuf> {
+    pub(crate) fn document_paths(&self) -> Vec<MachinePathBuf> {
         self.tabs.iter().chain(&self.documents).filter(|tab| tab.is_file()).map(|tab| tab.path.clone()).collect()
     }
 
     /// The editor whose document and history are the file's (`getCachedDocument`), if it has any.
-    pub(crate) fn cached_editor(&self, path: &Path) -> Option<Entity<Editor>> {
+    pub(crate) fn cached_editor(&self, path: &MachinePath) -> Option<Entity<Editor>> {
         match &self.entry(path)?.content {
             TabContent::Editor(editor) => Some(editor.clone()),
             _ => None,
@@ -73,23 +73,23 @@ impl EditorArea {
     /// Whether the project is in a Git repository that Git may look at.
     pub(crate) fn has_repository(&self, cx: &App) -> bool {
         let repository = ProjectFiles::find(cx, |folders| folders.repository(&self.root));
-        repository.flatten().is_some() && jolt_git::is_trusted(&self.root)
+        repository.flatten().is_some() && crate::git::is_trusted(&self.root)
     }
 
     /// The text files open in tabs, in the tabs' order, which a search goes through first.
-    pub(crate) fn open_text_files(&self, _: &App) -> Vec<PathBuf> {
+    pub(crate) fn open_text_files(&self, _: &App) -> Vec<MachinePathBuf> {
         self.tabs.iter().filter(|tab| tab.is_file() && matches!(tab.content, TabContent::Editor(_))).map(|tab| tab.path.clone()).collect()
     }
 
     /// The files whose tabs are selected, in every split and window.
-    pub(crate) fn shown_paths(&self) -> Vec<PathBuf> {
-        let active = self.active_tab().map(Path::to_path_buf);
+    pub(crate) fn shown_paths(&self) -> Vec<MachinePathBuf> {
+        let active = self.active_tab().map(MachinePath::to_path_buf);
         active.into_iter().chain(self.groups.selected.values().cloned()).collect()
     }
 
     /// Opens the file at `path` with the caret at `offset` (`OpenFileDescriptor.navigate`); without
     /// `focus` its editor doesn't take the focus.
-    pub(crate) fn navigate_to(&mut self, path: PathBuf, offset: usize, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn navigate_to(&mut self, path: MachinePathBuf, offset: usize, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.remember(cx);
         self.open_at_path(path.clone(), if focus { OpenMode::Focus } else { OpenMode::Select }, window, cx);
         self.once_open(&path, window, cx, move |editor, cx| editor.move_caret_and_center(offset, cx));
@@ -98,7 +98,7 @@ impl EditorArea {
     /// Does something to the editor of a file that was just opened, once its text is there.
     fn once_open(
         &mut self,
-        path: &Path,
+        path: &MachinePath,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Editor, &mut Context<Editor>) + 'static,
@@ -112,7 +112,14 @@ impl EditorArea {
 
     /// Shows a place of a file as a selection in a tree does (`requestNavigate` without the focus and
     /// `recordAsBackHistory`), in the preview tab when asked.
-    pub(crate) fn show_place(&mut self, path: PathBuf, offset: Option<usize>, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_place(
+        &mut self,
+        path: MachinePathBuf,
+        offset: Option<usize>,
+        preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_at_path(path.clone(), if preview { OpenMode::Preview } else { OpenMode::Select }, window, cx);
         if let Some(offset) = offset {
             self.once_open(&path, window, cx, move |editor, cx| editor.move_caret_and_center(offset, cx));
@@ -120,7 +127,14 @@ impl EditorArea {
     }
 
     /// The same for a line, whose start the caret goes to.
-    pub(crate) fn show_line(&mut self, path: PathBuf, line: Option<usize>, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_line(
+        &mut self,
+        path: MachinePathBuf,
+        line: Option<usize>,
+        preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.show_place(path.clone(), None, preview, window, cx);
         if let Some(line) = line {
             self.go_to_line(&path, line, 0, window, cx);
@@ -128,7 +142,7 @@ impl EditorArea {
     }
 
     /// Puts the caret of the open file at `path` at a line and a column, or as near to them as the text goes.
-    pub(crate) fn go_to_line(&mut self, path: &Path, line: usize, column: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn go_to_line(&mut self, path: &MachinePath, line: usize, column: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.once_open(path, window, cx, move |editor, cx| {
             let document = editor.document();
             let offset = document.char_index(line.min(document.line_count() - 1), column);
@@ -156,7 +170,7 @@ impl EditorArea {
     /// Whether an editor has it then.
     pub(crate) fn show_document(
         &mut self,
-        path: PathBuf,
+        path: MachinePathBuf,
         selection: Option<jolt_lsp::types::Range>,
         focus: bool,
         window: &mut Window,
@@ -182,7 +196,14 @@ impl EditorArea {
     }
 
     /// Opens a file that was searched for, at a place in it if there is one.
-    pub(crate) fn open_found(&mut self, path: PathBuf, offset: Option<usize>, split: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_found(
+        &mut self,
+        path: MachinePathBuf,
+        offset: Option<usize>,
+        split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match offset {
             _ if split => self.open_in_right_split(path, offset, window, cx),
             Some(offset) => self.navigate_to(path, offset, true, window, cx),
@@ -191,7 +212,7 @@ impl EditorArea {
     }
 
     /// Whether a file is open with a text, or is being read.
-    fn has_text(&self, path: &Path) -> bool {
+    fn has_text(&self, path: &MachinePath) -> bool {
         self.entry(path).is_some_and(|tab| matches!(tab.content, TabContent::Editor(_) | TabContent::Loading(_)))
     }
 
@@ -200,7 +221,7 @@ impl EditorArea {
     /// disk for the conflict it is.
     pub(crate) fn document_editor(
         &mut self,
-        path: &Path,
+        path: &MachinePath,
         read: Read,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -235,7 +256,7 @@ impl EditorArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Task<Result<[SideContent; 2], String>> {
-        let path = request.local_path().map(Path::to_path_buf);
+        let path = request.local_path().map(MachinePath::to_path_buf);
         let repository = crate::git::Repository::discover(&request.root, cx);
         let cached = path.as_ref().and_then(|path| self.cached_editor(path));
         let text = cached.as_ref().map(|editor| editor.read(cx).text());
@@ -283,7 +304,7 @@ impl EditorArea {
             });
             let (made, staged) = made.unwrap_or_default();
             let local = cached.or(made);
-            let content = |side: &Option<(Revision, PathBuf)>, text: Option<(String, Option<FileFormat>)>| {
+            let content = |side: &Option<(Revision, MachinePathBuf)>, text: Option<(String, Option<FileFormat>)>| {
                 let editor = match side {
                     Some((Revision::Local, _)) => local.clone().map(SideContent::Document),
                     Some((Revision::Staged, _)) => staged.clone().map(SideContent::Staged),
@@ -319,7 +340,7 @@ impl EditorArea {
     pub(crate) fn release_compared(&mut self, shown: Option<&ChangeRequest>, window: &mut Window, cx: &mut Context<Self>) {
         self.release_staged(shown, window, cx);
         let shown = shown.and_then(ChangeRequest::local_path);
-        let in_tabs: std::collections::HashSet<PathBuf> = self
+        let in_tabs: std::collections::HashSet<MachinePathBuf> = self
             .tabs
             .iter()
             .filter_map(|tab| match &tab.content {
@@ -338,7 +359,7 @@ impl EditorArea {
     /// its undo history. `before` is the text the preview had read.
     pub(crate) fn preview_edited(
         &mut self,
-        path: &Path,
+        path: &MachinePath,
         before: Arc<Document>,
         preview: &Entity<Editor>,
         change: DocumentChange,
@@ -358,7 +379,7 @@ impl EditorArea {
         &mut self,
         side: usize,
         active: Option<usize>,
-        path: PathBuf,
+        path: MachinePathBuf,
         preview: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -430,7 +451,7 @@ impl EditorArea {
     }
 
     /// The file's document changed in memory: Find in Files' usages and preview follow it.
-    pub(super) fn notify_find(&mut self, path: &Path, editor: &Entity<Editor>, change: &DocumentChange, cx: &mut Context<Self>) {
+    pub(super) fn notify_find(&mut self, path: &MachinePath, editor: &Entity<Editor>, change: &DocumentChange, cx: &mut Context<Self>) {
         cx.emit(super::EditorAreaEvent::DocumentChanged(path.to_path_buf(), editor.clone(), change.clone()));
         if let Some((popup, _)) = &self.find_files {
             let (popup, path, editor, change) = (popup.clone(), path.to_path_buf(), editor.clone(), change.clone());
@@ -439,7 +460,7 @@ impl EditorArea {
     }
 
     /// The file's document is read again from disk: so is Find in Files' copy of it.
-    pub(super) fn reload_find(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub(super) fn reload_find(&mut self, path: &MachinePath, cx: &mut Context<Self>) {
         if let Some((popup, _)) = &self.find_files {
             let (popup, path) = (popup.clone(), path.to_path_buf());
             cx.defer(move |cx| popup.update(cx, |popup, cx| popup.document_reloaded(&path, cx)));
@@ -450,7 +471,7 @@ impl EditorArea {
     /// document if it has one, saved at once. The second value of `text` is handed back.
     pub(crate) fn rewrite(
         &mut self,
-        path: &Path,
+        path: &MachinePath,
         text: impl FnOnce(Option<&str>) -> (String, bool) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -508,7 +529,7 @@ impl EditorArea {
     }
 
     /// `showLine`: opens the file with its line of `source` selected.
-    pub(crate) fn show_exclusion(&mut self, file: &Path, source: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_exclusion(&mut self, file: &MachinePath, source: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.navigate_to(file.to_owned(), 0, true, window, cx);
         let source = source.to_owned();
         self.once_open(file, window, cx, move |editor, cx| {

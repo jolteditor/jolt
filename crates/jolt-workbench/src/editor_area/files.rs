@@ -13,6 +13,7 @@ use jolt_editor::document::{CONTENT_LOAD_LIMIT, Document, FileFormat};
 use jolt_protocol::{ContentHash, FileOnDisk, FileSaved, FileStamp, FileToSave, ReadFile, SaveFiles};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::popup_menu::ActionTexts;
+use std::path::Path;
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
@@ -28,13 +29,13 @@ use crate::read_only_status::ReadonlyStatusHandler;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Stored {
     /// In the file.
-    Disk(PathBuf),
+    Disk(MachinePathBuf),
     /// In git's index, as the file's staged text.
-    Index(PathBuf),
+    Index(MachinePathBuf),
 }
 
 impl Stored {
-    pub fn path(&self) -> &Path {
+    pub fn path(&self) -> &MachinePath {
         match self {
             Self::Disk(path) | Self::Index(path) => path,
         }
@@ -53,7 +54,7 @@ impl Stored {
     }
 }
 
-pub(super) fn recovery_dir(root: &Path) -> Option<PathBuf> {
+pub(super) fn recovery_dir(root: &MachinePath) -> Option<std::path::PathBuf> {
     let mut hash = DefaultHasher::new();
     root.hash(&mut hash);
     Some(jolt_settings::config_dir()?.join("recovery").join(format!("{:016x}", hash.finish())))
@@ -178,7 +179,7 @@ impl EditorArea {
 
     fn recover_file(
         &mut self,
-        path: PathBuf,
+        path: MachinePathBuf,
         doc: Arc<Document>,
         journal: Journal,
         read: Option<Read>,
@@ -219,7 +220,7 @@ impl EditorArea {
     }
 
     /// The files whose editors have unsaved changes.
-    pub(crate) fn unsaved_paths(&self) -> Vec<PathBuf> {
+    pub(crate) fn unsaved_paths(&self) -> Vec<MachinePathBuf> {
         self.tabs.iter().chain(&self.documents).filter(|tab| tab.dirty()).map(|tab| tab.path.clone()).collect()
     }
 
@@ -347,7 +348,7 @@ impl EditorArea {
     }
 
     /// Reads the file's document again (`reloadFromDisk`).
-    pub(super) fn replace(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn replace(&mut self, path: &MachinePath, window: &mut Window, cx: &mut Context<Self>) {
         // The encoding it is read in is told by the settings, which this may change.
         let reloading = self.before_reload(path, cx);
         let read = disk::read(&self.root, path, cx);
@@ -361,7 +362,7 @@ impl EditorArea {
 
     fn replace_with(
         &mut self,
-        path: &Path,
+        path: &MachinePath,
         read: Read,
         reloading: Option<encodings::Reloading>,
         window: &mut Window,
@@ -420,7 +421,7 @@ impl EditorArea {
         self.refresh_files(&[], true, window, cx);
     }
 
-    pub(crate) fn reload(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn reload(&mut self, paths: &[MachinePathBuf], window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_files(paths, false, window, cx);
     }
 
@@ -431,7 +432,7 @@ impl EditorArea {
         }
         crate::file_type::forget_detected(|path| changes.concern(path));
         self.bookmarks.update(cx, |bookmarks, cx| bookmarks.files_changed(|path| changes.concern(path), cx));
-        let changed: Vec<PathBuf> = self.document_paths().into_iter().filter(|path| changes.concern(path)).collect();
+        let changed: Vec<MachinePathBuf> = self.document_paths().into_iter().filter(|path| changes.concern(path)).collect();
         if !changed.is_empty() {
             self.refresh_files(&changed, false, window, cx);
         }
@@ -443,7 +444,7 @@ impl EditorArea {
     /// file's editors close (`FileEditorManagerImpl`'s `beforeFileDeletion`). `force` (Synchronize)
     /// also reads the files whose stamp stayed, which a change within the stamp's resolution
     /// leaves the same.
-    fn refresh_files(&mut self, paths: &[PathBuf], force: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn refresh_files(&mut self, paths: &[MachinePathBuf], force: bool, window: &mut Window, cx: &mut Context<Self>) {
         if paths.is_empty() {
             crate::file_type::forget_detected(|_| true);
             crate::editor_config::refresh(cx);
@@ -515,7 +516,7 @@ impl EditorArea {
     }
 
     /// Closes the editors of a file that is gone.
-    pub(super) fn deleted(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub(super) fn deleted(&mut self, path: &MachinePath, cx: &mut Context<Self>) {
         self.documents.retain(|document| document.path != path);
         while let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
             self.close(index, cx);
@@ -526,7 +527,7 @@ impl EditorArea {
 /// Gives a file that isn't open another format. None if it isn't text or can't be written.
 async fn change_format_of(
     worker: &crate::workers::ProjectWorker,
-    path: &Path,
+    path: &MachinePath,
     change: &impl Fn(FileFormat) -> FileFormat,
 ) -> Option<FileFormat> {
     let read = ReadFile { path: crate::workers::folder(path), most: CONTENT_LOAD_LIMIT };
@@ -551,7 +552,7 @@ async fn change_format_of(
 
 impl EditorArea {
     /// The format of an open file.
-    pub(crate) fn format_of(&self, path: &Path) -> Option<FileFormat> {
+    pub(crate) fn format_of(&self, path: &MachinePath) -> Option<FileFormat> {
         self.entry(path)?.file.as_ref().map(|state| state.format)
     }
 
@@ -568,7 +569,7 @@ impl EditorArea {
     }
 
     /// Files have become writable, or not, by Jolt itself.
-    pub(crate) fn writability_changed(&mut self, files: &[(PathBuf, FileStamp)], cx: &mut Context<Self>) {
+    pub(crate) fn writability_changed(&mut self, files: &[(MachinePathBuf, FileStamp)], cx: &mut Context<Self>) {
         for (path, stamp) in files {
             if let Some(tab) = self.entry_mut(path) {
                 tab.stamp = Some(*stamp);
@@ -579,7 +580,7 @@ impl EditorArea {
     }
 
     /// Whether an open file is read-only.
-    pub(crate) fn is_read_only(&self, path: &Path) -> Option<bool> {
+    pub(crate) fn is_read_only(&self, path: &MachinePath) -> Option<bool> {
         self.entry(path)?.stamp.map(|stamp| stamp.is_read_only)
     }
 
@@ -588,11 +589,11 @@ impl EditorArea {
     /// written.
     pub(crate) fn change_formats(
         &mut self,
-        paths: Vec<PathBuf>,
+        paths: Vec<MachinePathBuf>,
         change: impl Fn(FileFormat) -> FileFormat + Send + Sync + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Vec<(PathBuf, FileFormat)>, &mut Window, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, Vec<(MachinePathBuf, FileFormat)>, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let dir = self.recovery_dir.clone();
         let (mut formats, mut changed, mut others) = (Vec::new(), Vec::new(), Vec::new());
@@ -631,7 +632,7 @@ impl EditorArea {
     /// what is wrong with the first that can't be.
     pub(crate) fn toggle_read_only_files(
         &mut self,
-        paths: Vec<PathBuf>,
+        paths: Vec<MachinePathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(Option<String>, &mut Window, &mut Context<Self>) + 'static,

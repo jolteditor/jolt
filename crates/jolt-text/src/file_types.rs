@@ -7,9 +7,9 @@
 //! The file types Jolt knows (`FileTypeManager`), by the names of their files. The names are IntelliJ's for the types its plugins
 //! register; the languages it leaves to TextMate bundles are types of their own here.
 
-use std::path::Path;
-
 /// `FileType`.
+use jolt_util::machine_path::MachinePath;
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct FileType {
     /// `getName`, which settings store.
@@ -137,21 +137,21 @@ pub fn of_name(name: &str) -> Option<&'static FileType> {
 }
 
 /// Whether the name alone says that a file has a text.
-pub fn is_known_text(path: &Path) -> bool {
+pub fn is_known_text(path: &MachinePath) -> bool {
     let name = path.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
     let has_type = TYPES.iter().any(|file_type| file_type.file_names.contains(&name.as_str())) || name.contains('.');
     has_type && of_name(&name).is_some_and(|file_type| !file_type.binary)
 }
 
 /// Whether a file's type is the one of properties files.
-pub fn is_properties(path: &Path) -> bool {
+pub fn is_properties(path: &MachinePath) -> bool {
     path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("properties"))
 }
 
 /// `ProjectCoreUtil.isProjectOrWorkspaceFile`: whether a file or folder is a part of the project's
 /// configuration, `.idea`, what is in it, and the files of an `InternalFileType` (modules,
 /// projects and workspaces).
-pub fn is_project_or_workspace_file(path: &Path) -> bool {
+pub fn is_project_or_workspace_file(path: &MachinePath) -> bool {
     let internal = path.extension().is_some_and(|extension| ["iml", "ipr", "iws"].iter().any(|kind| extension.eq_ignore_ascii_case(kind)));
     internal || path.components().any(|part| part.as_os_str() == ".idea")
 }
@@ -190,14 +190,14 @@ mod tests {
         for file_type in TYPES.iter().filter(|file_type| file_type.is_language() && !PLAIN.contains(&file_type.name)) {
             for extension in file_type.extensions {
                 let file = format!("a.{extension}");
-                assert!(jolt_syntax::Language::for_path(Path::new(&file)).is_some(), "{file}");
+                assert!(jolt_syntax::Language::for_path(MachinePath::new(&file)).is_some(), "{file}");
             }
         }
     }
 
     #[test]
     fn finds_project_files() {
-        let is = |path: &str| is_project_or_workspace_file(Path::new(path));
+        let is = |path: &str| is_project_or_workspace_file(MachinePath::new(path));
         assert!(is("/p/.idea") && is("/p/.idea/misc.xml") && is("/p/a/b.iml") && is("/p/a.IWS"));
         assert!(!is("/p/idea/misc.xml") && !is("/p/src/iml.rs") && !is("/p/.ideas/a.xml"));
     }

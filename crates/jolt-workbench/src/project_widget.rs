@@ -9,7 +9,6 @@
 //! branch (`ProjectWidgetRenderer`).
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{App, AppContext as _, Bounds, FontWeight, IntoElement, ParentElement, Pixels, Point, SharedString, Styled, Window, div, px};
@@ -17,6 +16,7 @@ use jolt_ui::list_popup::{CustomRow, ListEntry, ListItem, ListPopup, PopupWindow
 use jolt_ui::popup_menu::{ActionGroups, MenuEntry};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActiveTheme, FontMetrics, icon};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::main_toolbar::{ToolbarSubject, ToolbarWidget};
 use crate::project_sidebar;
@@ -39,7 +39,7 @@ const PROJECT_ROW: &str = "project:";
 
 /// A project the popup lists.
 struct Project {
-    path: PathBuf,
+    path: MachinePathBuf,
     name: String,
     branch: Option<String>,
     opened: bool,
@@ -91,7 +91,7 @@ pub(crate) fn open_projects(origin: Point<Pixels>, listed: Listed, window: &mut 
         if id.as_ref() == "OpenFile" {
             crate::open_project_with_chooser(cx);
         } else if let Some(path) = id.strip_prefix(PROJECT_ROW) {
-            crate::reopen_project(PathBuf::from(path), frame, cx);
+            crate::reopen_project(MachinePathBuf::from(path), frame, cx);
         }
     };
     let popup = cx.new(|cx| {
@@ -102,8 +102,8 @@ pub(crate) fn open_projects(origin: Point<Pixels>, listed: Listed, window: &mut 
 }
 
 /// The color of the project at `path`, 1 to 9, as its toolbar has it: a worktree has that of the repository's own folder.
-pub(crate) fn color_of(path: &Path) -> usize {
-    let main = jolt_git::LinkedWorktree::main_of(path);
+pub(crate) fn color_of(path: &MachinePath) -> usize {
+    let main = crate::git::main_of(path);
     let path = main.as_deref().unwrap_or(path);
     let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     crate::main_toolbar::MainToolbarModel {
@@ -120,7 +120,7 @@ pub(crate) fn color_of(path: &Path) -> usize {
 }
 
 impl Project {
-    fn at(path: PathBuf, open: &[PathBuf], branches: &HashMap<PathBuf, String>) -> Self {
+    fn at(path: MachinePathBuf, open: &[MachinePathBuf], branches: &HashMap<MachinePathBuf, String>) -> Self {
         Self {
             name: path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
             branch: branches.get(&path).cloned(),
@@ -132,7 +132,7 @@ impl Project {
 
 /// The popup's entries: `ProjectWidget.Actions` (Open), then the open projects and the recent
 /// ones under their captions (`addProjectSwitchingActions`). `open` are the open projects' roots.
-fn entries(open: &[PathBuf], window: &Window, cx: &mut App) -> Vec<ListEntry> {
+fn entries(open: &[MachinePathBuf], window: &Window, cx: &mut App) -> Vec<ListEntry> {
     let mut actions = ActionGroups::entries("ProjectWidget.Actions", cx);
     for entry in &mut actions {
         if let MenuEntry::Item(item) = entry {
@@ -147,10 +147,11 @@ fn entries(open: &[PathBuf], window: &Window, cx: &mut App) -> Vec<ListEntry> {
 }
 
 /// The open projects and the recent ones under their captions.
-fn project_entries(open: &[PathBuf], window: &Window, cx: &mut App) -> Vec<ListEntry> {
+fn project_entries(open: &[MachinePathBuf], window: &Window, cx: &mut App) -> Vec<ListEntry> {
     let mut entries = Vec::new();
     // `RecentProjectListActionProvider.getActions`: the recent paths, the open projects among them.
-    let mut paths: Vec<PathBuf> = jolt_settings::recent_projects::recent_projects().into_iter().map(|project| project.path).collect();
+    let mut paths: Vec<MachinePathBuf> =
+        jolt_settings::recent_projects::recent_projects().into_iter().map(|project| project.path).collect();
     for root in open {
         if !paths.contains(root) {
             paths.insert(0, root.clone());
@@ -171,8 +172,8 @@ fn project_entries(open: &[PathBuf], window: &Window, cx: &mut App) -> Vec<ListE
 }
 
 /// `FileUtil.getLocationRelativeToUserHome`: the path with the home folder as `~`.
-pub(crate) fn path_to_display(path: &Path) -> String {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+pub(crate) fn path_to_display(path: &MachinePath) -> String {
+    let home = std::env::var_os("HOME").map(MachinePathBuf::from);
     match home.as_deref().and_then(|home| path.strip_prefix(home).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
         Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),

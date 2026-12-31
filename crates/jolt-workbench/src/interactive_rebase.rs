@@ -15,7 +15,6 @@ mod message_editor;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
@@ -34,6 +33,7 @@ use jolt_ui::table::{Table, TableColumn, TableEvent, TableLook};
 use jolt_ui::text_metrics::centered;
 use jolt_ui::toolbar_decorator::{DecoratorButton, ExtraAction, ToolbarDecorator, presses};
 use jolt_ui::{ActiveTheme as _, current_theme};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::commit_message::CommitMessage;
 use crate::full_commit_details::FullCommitDetails;
@@ -144,7 +144,7 @@ struct State {
 }
 
 pub(crate) struct InteractiveRebaseDialog {
-    root: PathBuf,
+    root: MachinePathBuf,
     state: Rc<RefCell<State>>,
     table: Entity<Table>,
     commits: HashMap<String, Commit>,
@@ -162,7 +162,14 @@ pub(crate) struct InteractiveRebaseDialog {
 }
 
 impl InteractiveRebaseDialog {
-    fn new(repository: Repository, root: &Path, commits: Vec<Commit>, model: TodoModel, window: &Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        repository: Repository,
+        root: &MachinePath,
+        commits: Vec<Commit>,
+        model: TodoModel,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let height = ProjectProperties::get(root, MESSAGE_HEIGHT).and_then(|value| value.as_f64()).map_or(0., |value| value as f32);
         let height = height.max(message_editor::LEAST_HEIGHT);
         let state = Rc::new(RefCell::new(State { list: TodoList::new(model), editing: None, height, heights: HashMap::new() }));
@@ -196,7 +203,7 @@ impl InteractiveRebaseDialog {
     /// Shows the list that `model` makes of `commits`, the oldest first, and gives what is to be done to `done` once that is confirmed.
     pub fn show(
         repository: Repository,
-        root: &Path,
+        root: &MachinePath,
         commits: Vec<Commit>,
         model: TodoModel,
         window: &mut Window,
@@ -694,10 +701,10 @@ mod tests {
             });
             let (folder, repository) = repository(&[("a", "0\n")]);
             for (index, message) in ["one", "two", "three", "four"].into_iter().enumerate() {
-                commit(folder.path(), &[("a", &format!("{index} {message}\n"))], message);
+                commit(MachinePath::new(folder.path()), &[("a", &format!("{index} {message}\n"))], message);
             }
             let root = repository.root().to_owned();
-            ProjectProperties::keep_in_memory(&root);
+            ProjectProperties::keep_in_memory(MachinePath::new(&root));
             let commits = repository.commits_to_rebase(repository.resolve("HEAD~4").as_deref()).expect("the commits");
             let subjects = commits.iter().map(|commit| (commit.hash.clone(), commit.subject.clone())).collect();
             let done: Rc<RefCell<Option<Vec<RebaseEntry>>>> = Default::default();
@@ -706,8 +713,8 @@ mod tests {
             cx.update(|window, cx| {
                 let model = TodoModel::new(&commits, false, &[]);
                 let done = move |entries, _: &mut App| *given.borrow_mut() = Some(entries);
-                let repository = crate::git::Repository::in_folder(&root, cx);
-                InteractiveRebaseDialog::show(repository, &root, commits, model, window, done, cx);
+                let repository = crate::git::Repository::in_folder(MachinePath::new(&root), cx);
+                InteractiveRebaseDialog::show(repository, MachinePath::new(&root), commits, model, window, done, cx);
             });
             cx.run_until_parked();
             let dialog = *cx.windows().last().expect("the dialog");

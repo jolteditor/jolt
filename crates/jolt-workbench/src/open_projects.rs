@@ -1,9 +1,8 @@
 //! The projects that are open and the windows they are in. A window can hold several and shows one of them, the one in front;
 //! the others go on in the background.
 
-use std::path::{Path, PathBuf};
-
 use gpui::{AnyWindowHandle, App, Context, Entity, EntityId, SharedString, WeakEntity, Window, WindowId};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::Workbench;
 use crate::editor_area::EditorArea;
@@ -26,9 +25,9 @@ impl gpui::Global for WorktreesChanged {}
 pub struct OpenProject {
     pub window: WindowId,
     pub name: SharedString,
-    pub root: PathBuf,
+    pub root: MachinePathBuf,
     /// The repository's own folder, if this is another worktree of it.
-    pub(crate) main: Option<PathBuf>,
+    pub(crate) main: Option<MachinePathBuf>,
     /// Whether its window shows it.
     pub in_front: bool,
     pub(crate) workbench: WeakEntity<Workbench>,
@@ -43,11 +42,11 @@ pub struct OpenProject {
 }
 
 impl OpenProject {
-    fn new(window: WindowId, root: PathBuf, workbench: Option<WeakEntity<Workbench>>) -> Self {
+    fn new(window: WindowId, root: MachinePathBuf, workbench: Option<WeakEntity<Workbench>>) -> Self {
         Self {
             window,
             name: crate::project_sidebar::name_of(&root),
-            main: jolt_git::LinkedWorktree::main_of(&root),
+            main: crate::git::main_of(&root),
             root,
             in_front: false,
             is_waiting: workbench.is_none(),
@@ -73,17 +72,17 @@ impl OpenProjects {
     }
 
     /// The project at `root`, unless it is waiting.
-    pub(crate) fn at<'a>(root: &Path, cx: &'a App) -> Option<&'a OpenProject> {
+    pub(crate) fn at<'a>(root: &MachinePath, cx: &'a App) -> Option<&'a OpenProject> {
         cx.try_global::<Self>()?.0.iter().find(|project| project.root == root && !project.is_waiting)
     }
 
     /// Whether the project at `root` is open, also if it is waiting.
-    pub(crate) fn has(root: &Path, cx: &App) -> bool {
+    pub(crate) fn has(root: &MachinePath, cx: &App) -> bool {
         cx.try_global::<Self>().is_some_and(|projects| projects.0.iter().any(|project| project.root == root))
     }
 
     /// A project was opened in `window`, not in front yet. One that was waiting keeps its place.
-    pub(crate) fn opened(window: WindowId, root: PathBuf, workbench: WeakEntity<Workbench>, cx: &mut App) {
+    pub(crate) fn opened(window: WindowId, root: MachinePathBuf, workbench: WeakEntity<Workbench>, cx: &mut App) {
         let projects = &mut cx.default_global::<Self>().0;
         let waiting = projects.iter().position(|project| project.is_waiting && project.root == root);
         let project = OpenProject::new(window, root, Some(workbench));
@@ -94,29 +93,29 @@ impl OpenProjects {
     }
 
     /// The projects at `roots` wait in `window` until they are selected.
-    pub(crate) fn wait(window: WindowId, roots: &[PathBuf], cx: &mut App) {
+    pub(crate) fn wait(window: WindowId, roots: &[MachinePathBuf], cx: &mut App) {
         cx.default_global::<Self>().0.extend(roots.iter().map(|root| OpenProject::new(window, root.clone(), None)));
     }
 
     /// The one at `root` waits no longer: it was closed.
-    pub(crate) fn stopped_waiting(root: &Path, cx: &mut App) {
+    pub(crate) fn stopped_waiting(root: &MachinePath, cx: &mut App) {
         cx.default_global::<Self>().0.retain(|project| !project.is_waiting || project.root != root);
     }
 
     /// Puts the projects in this order.
-    pub(crate) fn arrange<'a>(order: impl Iterator<Item = &'a Path>, cx: &mut App) {
+    pub(crate) fn arrange<'a>(order: impl Iterator<Item = &'a MachinePath>, cx: &mut App) {
         let places: std::collections::HashMap<_, _> = order.enumerate().map(|(place, root)| (root, place)).collect();
         cx.default_global::<Self>().0.sort_by_key(|project| places.get(project.root.as_path()).copied());
     }
 
-    pub(crate) fn is_waiting(root: &Path, cx: &App) -> bool {
+    pub(crate) fn is_waiting(root: &MachinePath, cx: &App) -> bool {
         cx.try_global::<Self>().is_some_and(|projects| projects.0.iter().any(|project| project.is_waiting && project.root == root))
     }
 
     /// Takes the branches of projects that are waiting.
-    pub(crate) fn have_branches(branches: Vec<(PathBuf, Option<SharedString>)>, cx: &mut App) {
+    pub(crate) fn have_branches(branches: Vec<(MachinePathBuf, Option<SharedString>)>, cx: &mut App) {
         let known = cx.try_global::<Self>().map(|projects| projects.0.as_slice()).unwrap_or_default();
-        let is_new = |(root, branch): &(PathBuf, Option<SharedString>)| {
+        let is_new = |(root, branch): &(MachinePathBuf, Option<SharedString>)| {
             known.iter().any(|project| project.is_waiting && project.root == *root && project.branch != *branch)
         };
         let changed: Vec<_> = branches.into_iter().filter(is_new).collect();
@@ -187,13 +186,13 @@ pub(crate) fn is_in_front(workbench: EntityId, cx: &App) -> bool {
 }
 
 /// The folders of the open projects, those that are waiting too, in the order of the list. The scratch files' isn't one.
-pub fn open_project_folders(cx: &App) -> Vec<PathBuf> {
+pub fn open_project_folders(cx: &App) -> Vec<MachinePathBuf> {
     let projects = cx.try_global::<OpenProjects>().map(|projects| projects.0.as_slice()).unwrap_or_default();
     projects.iter().map(|project| project.root.clone()).filter(|root| !crate::scratches::is_place(root)).collect()
 }
 
 /// The open project after or, unless `forward`, before the one at `root` in the list. The first or the last one if that isn't in it.
-pub(crate) fn project_beside(root: Option<&Path>, forward: bool, cx: &App) -> Option<PathBuf> {
+pub(crate) fn project_beside(root: Option<&MachinePath>, forward: bool, cx: &App) -> Option<MachinePathBuf> {
     let projects = open_project_folders(cx);
     let at = root.and_then(|root| projects.iter().position(|other| other == root));
     let next = match (at, forward) {
@@ -206,20 +205,20 @@ pub(crate) fn project_beside(root: Option<&Path>, forward: bool, cx: &App) -> Op
 }
 
 /// The same for the Jolt that opens them again: it shows the first one.
-pub fn projects_to_reopen(cx: &App) -> Vec<PathBuf> {
+pub fn projects_to_reopen(cx: &App) -> Vec<MachinePathBuf> {
     let projects = cx.try_global::<OpenProjects>().map(|projects| projects.0.as_slice()).unwrap_or_default();
     let (front, behind): (Vec<_>, Vec<_>) = projects.iter().partition(|project| project.in_front);
     front.into_iter().chain(behind).map(|project| project.root.clone()).collect()
 }
 
 /// The window of the open project at `root`, unless it is waiting.
-pub(crate) fn project_window(root: &Path, cx: &App) -> Option<AnyWindowHandle> {
+pub(crate) fn project_window(root: &MachinePath, cx: &App) -> Option<AnyWindowHandle> {
     let project = OpenProjects::at(root, cx)?.window;
     cx.windows().into_iter().find(|window| window.window_id() == project)
 }
 
 /// The window of a project, or else the frontmost of all projects.
-pub(crate) fn project_frame(root: Option<&Path>, cx: &mut App) -> Option<AnyWindowHandle> {
+pub(crate) fn project_frame(root: Option<&MachinePath>, cx: &mut App) -> Option<AnyWindowHandle> {
     root.and_then(|root| project_window(root, cx)).or_else(|| {
         let frames = project_windows(cx);
         let front = cx.window_stack().unwrap_or_default().into_iter().find(|window| frames.contains(window));
@@ -241,7 +240,7 @@ pub(crate) fn project_windows(cx: &App) -> Vec<AnyWindowHandle> {
 
 /// Runs `run` for the open project at `root`, in front or not. None when it isn't open, or its window is being updated.
 pub(crate) fn update_project<R>(
-    root: &Path,
+    root: &MachinePath,
     cx: &mut App,
     run: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) -> R,
 ) -> Option<R> {

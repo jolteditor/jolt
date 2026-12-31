@@ -10,12 +10,12 @@
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll};
 
 use futures::channel::oneshot;
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 use lsp_types::notification::{self, Notification};
 use lsp_types::request::{self, Request};
 use lsp_types::*;
@@ -57,7 +57,7 @@ pub struct ClientConfig {
     /// The server's name for the user.
     pub name: String,
     /// The folders it serves.
-    pub roots: Vec<PathBuf>,
+    pub roots: Vec<MachinePathBuf>,
     pub documentation_layout: DocumentationLayout,
     /// The `source`s of diagnostics that come from a check of the saved files: their places, and those
     /// of their fixes, are of the text last saved.
@@ -96,7 +96,7 @@ pub enum Event {
     /// Once it is [`State::Running`], open the files to sync.
     StateChanged(State),
     /// A file's diagnostics have changed.
-    Diagnostics(PathBuf),
+    Diagnostics(MachinePathBuf),
     /// Those that the server was asked for may be others now in any file (`workspace/diagnostic/refresh`).
     DiagnosticsOutdated,
     /// The progress with this token has changed, or ended.
@@ -126,7 +126,7 @@ pub enum ShownDocument {
     /// A web page, for the browser.
     Page(String),
     File {
-        path: PathBuf,
+        path: MachinePathBuf,
         takes_focus: bool,
         selection: Option<lsp_types::Range>,
     },
@@ -182,12 +182,12 @@ pub(crate) struct Shared {
     type_hierarchy: bool,
     /// `serverInfo.version`.
     version: Option<String>,
-    pub documents: HashMap<PathBuf, OpenDocument>,
+    pub documents: HashMap<MachinePathBuf, OpenDocument>,
     /// The text that the server has for now in place of one of them.
     pub supposed: Option<Supposed>,
     pub last_supposed: i32,
     /// The diagnostics last sent of each file that has any, open or not.
-    published: HashMap<PathBuf, Vec<Diagnostic>>,
+    published: HashMap<MachinePathBuf, Vec<Diagnostic>>,
     /// By the token as text, with the token as the server sent it.
     progress: HashMap<String, (NumberOrString, Progress)>,
     error_output: String,
@@ -217,6 +217,11 @@ impl Client {
             error_output: String::new(),
         };
         Self(Arc::new(Inner { config, handler, shared: Mutex::new(shared) }), None)
+    }
+
+    /// Where the server runs.
+    pub fn machine(&self) -> Machine {
+        self.0.config.roots.first().map_or(Machine::Local, |root| root.machine())
     }
 
     pub fn config(&self) -> &ClientConfig {
@@ -281,7 +286,7 @@ impl Client {
 
     /// Opens a file in the server (`didOpen`). Does nothing before the server runs: open the files
     /// again then.
-    pub fn open(&self, path: &Path, language_id: &str, text: &Rope) {
+    pub fn open(&self, path: &MachinePath, language_id: &str, text: &Rope) {
         let Some(uri) = uri_of(path) else { return };
         let mut shared = self.lock();
         if shared.state != State::Running || shared.documents.contains_key(path) {
@@ -294,13 +299,13 @@ impl Client {
         shared.notify::<notification::DidOpenTextDocument>(DidOpenTextDocumentParams { text_document: item });
     }
 
-    pub fn is_open(&self, path: &Path) -> bool {
+    pub fn is_open(&self, path: &MachinePath) -> bool {
         self.lock().documents.contains_key(path)
     }
 
     /// Replaces the characters `range` of an open file with `text` (`didChange`). Call it for every
     /// change, in order.
-    pub fn change(&self, path: &Path, range: Range<usize>, text: &str) {
+    pub fn change(&self, path: &MachinePath, range: Range<usize>, text: &str) {
         let mut shared = self.lock();
         self.use_text(&mut shared);
         let Some(document) = shared.documents.get_mut(path) else { return };
@@ -313,7 +318,7 @@ impl Client {
     }
 
     /// Tells the server that an open file was saved (`didSave`), if it asked for that.
-    pub fn save(&self, path: &Path) {
+    pub fn save(&self, path: &MachinePath) {
         let Some(uri) = uri_of(path) else { return };
         let mut shared = self.lock();
         self.use_text(&mut shared);
@@ -326,7 +331,7 @@ impl Client {
         shared.notify::<notification::DidSaveTextDocument>(params);
     }
 
-    pub fn close(&self, path: &Path) {
+    pub fn close(&self, path: &MachinePath) {
         let Some(uri) = uri_of(path) else { return };
         let mut shared = self.lock();
         self.use_text(&mut shared);
@@ -337,15 +342,15 @@ impl Client {
     }
 
     /// An open file's diagnostics, at offsets in its current text.
-    pub fn diagnostics(&self, path: &Path) -> Vec<Highlighting<Diagnostic>> {
+    pub fn diagnostics(&self, path: &MachinePath) -> Vec<Highlighting<Diagnostic>> {
         self.document(&self.lock(), path).map(OpenDocument::unsolved).unwrap_or_default()
     }
 
     /// The diagnostics of every file that has any, open or not: an open file's at places in its
     /// current text.
-    pub fn published(&self) -> Vec<(PathBuf, Vec<Diagnostic>)> {
+    pub fn published(&self) -> Vec<(MachinePathBuf, Vec<Diagnostic>)> {
         let shared = self.lock();
-        let of = |(path, sent): (&PathBuf, &Vec<Diagnostic>)| {
+        let of = |(path, sent): (&MachinePathBuf, &Vec<Diagnostic>)| {
             let found = match shared.documents.get(path) {
                 Some(document) => document.unsolved().into_iter().map(|found| document.at_its_place(found)).collect(),
                 None => sent.clone(),
@@ -365,7 +370,7 @@ impl Client {
     }
 
     /// Asks for what the server tells of a place (`textDocument/hover`), if it has any to give (`supportsHover`).
-    fn hover_at(&self, path: &Path, position: Position) -> Option<impl Future<Output = Option<lsp_types::Hover>> + Send + use<>> {
+    fn hover_at(&self, path: &MachinePath, position: Position) -> Option<impl Future<Output = Option<lsp_types::Hover>> + Send + use<>> {
         let uri = uri_of(path)?;
         if matches!(self.lock().capabilities.hover_provider.as_ref()?, HoverProviderCapability::Simple(false)) {
             return None;
@@ -378,13 +383,17 @@ impl Client {
     }
 
     /// The documentation of what is at a place in a file, which needn't be open.
-    pub fn documentation_at(&self, path: &Path, position: Position) -> Option<impl Future<Output = Option<Documentation>> + Send + use<>> {
+    pub fn documentation_at(
+        &self,
+        path: &MachinePath,
+        position: Position,
+    ) -> Option<impl Future<Output = Option<Documentation>> + Send + use<>> {
         let (response, layout) = (self.hover_at(path, position)?, self.0.config.documentation_layout);
         Some(async move { Some(Documentation::new(response.await?.contents, layout)).filter(|found| !found.is_empty()) })
     }
 
     /// Asks for the documentation of what is at `offset` in an open file.
-    pub fn hover(&self, path: &Path, offset: usize) -> Option<impl Future<Output = Option<Hover>> + Send + use<>> {
+    pub fn hover(&self, path: &MachinePath, offset: usize) -> Option<impl Future<Output = Option<Hover>> + Send + use<>> {
         let position = {
             let shared = self.lock();
             let text = &self.document(&shared, path)?.text;
@@ -405,18 +414,18 @@ impl Client {
     }
 
     /// An open file's text as the server knows it.
-    pub fn text(&self, path: &Path) -> Option<Rope> {
+    pub fn text(&self, path: &MachinePath) -> Option<Rope> {
         self.document(&self.lock(), path).map(|document| document.text.clone())
     }
 
     /// The version of an open file's text (`getDocumentVersion`).
-    pub fn version(&self, path: &Path) -> Option<i32> {
+    pub fn version(&self, path: &MachinePath) -> Option<i32> {
         self.document(&self.lock(), path).map(|document| document.version)
     }
 
     /// A fix has changed files, of which `path` had the text `before`. If its problem is of a check of the saved files, it
     /// is gone with that, or else it would stay until the next save.
-    pub fn problem_solved(&self, path: &Path, problem: Diagnostic, before: Rope) {
+    pub fn problem_solved(&self, path: &MachinePath, problem: Diagnostic, before: Rope) {
         if let Some(document) = self.lock().documents.get_mut(path) {
             document.solved(problem, before);
         }
@@ -424,13 +433,13 @@ impl Client {
     }
 
     /// Tells what an open file has on the disk, where it isn't what was opened or last saved.
-    pub fn set_saved_text(&self, path: &Path, text: Rope) {
+    pub fn set_saved_text(&self, path: &MachinePath, text: Rope) {
         if let Some(document) = self.lock().documents.get_mut(path) {
             document.set_saved_text(text);
         }
     }
 
-    pub(crate) fn with_document<T>(&self, path: &Path, read: impl FnOnce(&OpenDocument) -> T) -> Option<T> {
+    pub(crate) fn with_document<T>(&self, path: &MachinePath, read: impl FnOnce(&OpenDocument) -> T) -> Option<T> {
         self.document(&self.lock(), path).map(read)
     }
 
@@ -543,7 +552,7 @@ impl Client {
             (Some(method), Some(id)) if method == request::ApplyWorkspaceEdit::METHOD => {
                 let request = ServerRequest(id);
                 let label = params.get("label").and_then(Value::as_str).map(str::to_string);
-                match file_changes(params.get_mut("edit").map(Value::take).unwrap_or_default()) {
+                match file_changes(params.get_mut("edit").map(Value::take).unwrap_or_default(), &self.machine()) {
                     Ok(changes) => self.emit(Event::ApplyEdit(request, ServerEdit { label, changes })),
                     Err(error) => self.edit_applied(request, Err(error)),
                 }
@@ -561,7 +570,7 @@ impl Client {
                     if let Some(address) = uri.strip_prefix("json-schema://").and_then(|address| address.split('#').next()) {
                         return Some(ShownDocument::Page(format!("https://{address}")));
                     }
-                    let path = crate::uri_to_path(&params.uri)?;
+                    let path = crate::uri_to_path(&params.uri, &self.machine())?;
                     Some(ShownDocument::File { path, takes_focus: params.take_focus != Some(false), selection: params.selection })
                 });
                 match shown {
@@ -626,7 +635,7 @@ impl Client {
     fn notified(&self, method: &str, params: Value) {
         match method {
             notification::PublishDiagnostics::METHOD => self.parsed(params, |params: PublishDiagnosticsParams| {
-                let Some(path) = uri_to_path(&params.uri) else { return };
+                let Some(path) = uri_to_path(&params.uri, &self.machine()) else { return };
                 let mut shared = self.lock();
                 if shared.is_supposed(&path, params.version) {
                     return;
@@ -868,7 +877,7 @@ mod tests {
     #[test]
     fn a_supposed_text_lasts_until_something_else_is_sent() {
         let (client, mut server) = started(json!(2));
-        let path = Path::new("/project/a.rs");
+        let path = MachinePath::new("/project/a.rs");
         client.open(path, "rust", &Rope::from_str("ab..\nc"));
         server.read();
         client.change(path, 0..0, "x");
@@ -935,7 +944,7 @@ mod tests {
     fn hover_tells_the_documentation_and_its_range() {
         let (client, mut server) = start();
         server.initialize(json!({"textDocumentSync": 2, "hoverProvider": true}));
-        let path = Path::new("/project/a.rs");
+        let path = MachinePath::new("/project/a.rs");
         client.open(path, "rust", &Rope::from_str("\u{1F600}\nlet abc = 1;"));
         server.read();
         let hover = client.hover(path, 7).unwrap();
@@ -960,7 +969,7 @@ mod tests {
     fn fixes_for_the_saved_text_follow_edits() {
         let (client, mut server) = start();
         server.initialize(json!({"textDocumentSync": 2, "codeActionProvider": {"codeActionKinds": ["quickfix"], "resolveProvider": true}}));
-        let path = Path::new("/project/a.rs");
+        let path = MachinePath::new("/project/a.rs");
         client.open(path, "rust", &Rope::from_str("ab cd"));
         server.read();
         assert!(client.intentions(path, 0..0).is_none());
@@ -1054,7 +1063,7 @@ mod tests {
     #[test]
     fn a_server_without_hover_is_not_asked() {
         let (client, mut server) = started(json!(2));
-        let path = Path::new("/project/a.rs");
+        let path = MachinePath::new("/project/a.rs");
         client.open(path, "rust", &Rope::from_str("abc"));
         server.read();
         assert!(client.hover(path, 1).is_none());
@@ -1063,7 +1072,7 @@ mod tests {
     #[test]
     fn documents_sync_incrementally() {
         let (client, mut server) = started(json!({"change": 2, "save": true}));
-        let path = Path::new("/project/a b.rs");
+        let path = MachinePath::new("/project/a b.rs");
         client.open(path, "rust", &Rope::from_str("fn a() {}\n"));
         let open = server.read();
         assert_eq!(open["method"], "textDocument/didOpen");
@@ -1086,7 +1095,7 @@ mod tests {
     #[test]
     fn documents_sync_in_full() {
         let (client, mut server) = started(json!(1));
-        let path = Path::new("/project/a");
+        let path = MachinePath::new("/project/a");
         client.open(path, "", &Rope::from_str("ab"));
         server.read();
         client.change(path, 1..1, "x");
@@ -1104,7 +1113,7 @@ mod tests {
         let provider = json!({"identifier": "x", "interFileDependencies": true, "workspaceDiagnostics": false});
         server.initialize(json!({"textDocumentSync": 2, "diagnosticProvider": provider}));
         assert!(client.is_asked_for_diagnostics() && client.diagnostics_depend_on_other_files());
-        let path = Path::new("/project/a");
+        let path = MachinePath::new("/project/a");
         assert!(client.pull_diagnostics(path).is_none());
         client.open(path, "rust", &Rope::from_str("abc def"));
         server.read();
@@ -1176,7 +1185,7 @@ mod tests {
     #[test]
     fn diagnostics_follow_the_text() {
         let (client, mut server) = started(json!(2));
-        let path = Path::new("/project/a");
+        let path = MachinePath::new("/project/a");
         client.open(path, "", &Rope::from_str("ab cd"));
         server.read();
         let publish = |version: i32| {
@@ -1261,7 +1270,7 @@ mod tests {
     #[test]
     fn a_save_is_told_if_the_server_asked_for_it() {
         let (client, mut server) = started(json!({"change": 2}));
-        let path = Path::new("/project/a");
+        let path = MachinePath::new("/project/a");
         client.open(path, "", &Rope::new());
         server.read();
         client.save(path);
@@ -1276,8 +1285,8 @@ mod tests {
         assert_eq!(server.event(), Event::StateChanged(State::ShutdownUnexpectedly));
         assert_eq!(client.error_output(), "one\nclosed");
         assert_eq!(block_on(client.request::<request::Shutdown>(())), Err(Failure::NotRunning));
-        client.open(Path::new("/project/a"), "", &Rope::new());
-        assert!(!client.is_open(Path::new("/project/a")));
+        client.open(MachinePath::new("/project/a"), "", &Rope::new());
+        assert!(!client.is_open(MachinePath::new("/project/a")));
     }
 
     #[test]

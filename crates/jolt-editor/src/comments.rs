@@ -542,7 +542,7 @@ pub(crate) fn toggle_blocks(document: &Document, selections: &[Range<usize>]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use jolt_util::machine_path::MachinePath;
 
     /// Applies an action to a text with one `|` for a caret or two around a selection; the same comes back, `v` before
     /// where the caret goes down from.
@@ -553,7 +553,7 @@ mod tests {
         }
         let selection = bars[0]..*bars.last().unwrap();
         let mut document = Document::from_text(&text.replace('|', ""));
-        document.set_language(Path::new(name));
+        document.set_language(MachinePath::new(name));
         document.parse(None);
         let selections = [selection];
         let done = if lines { toggle_lines(&document, &selections, false) } else { toggle_blocks(&document, &selections) };

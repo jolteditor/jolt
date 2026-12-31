@@ -6,7 +6,6 @@
 //! The box an action's icon is chosen in: a few general icons, the user's own and those of all actions.
 
 use std::collections::HashSet;
-use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{
@@ -20,6 +19,7 @@ use jolt_ui::field_extensions::Extension;
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::user_icon::{self, Fault};
 use jolt_ui::validation_popup::ValidationTooltip;
+use jolt_util::machine_path::MachinePath;
 
 use super::ide_message;
 use crate::customization::{action_icon, icon_by_reference, own_icon};
@@ -82,7 +82,7 @@ fn icon_list(schema: &CustomActionsSchema, system: &ActionSystem, cx: &App) -> V
 }
 
 fn file_name(path: &str) -> SharedString {
-    let name = Path::new(path).file_name().and_then(|name| name.to_str());
+    let name = MachinePath::new(path).file_name().and_then(|name| name.to_str());
     name.unwrap_or(path).to_owned().into()
 }
 
@@ -182,21 +182,27 @@ impl IconChooser {
         if !self.combo.read(cx).is_enabled() {
             return;
         }
-        let current = self.selected(cx).map(|info| Path::new(info.reference.as_ref()).to_owned()).filter(|path| path.is_absolute());
-        let directory = current.and_then(|path| path.parent().map(Path::to_owned));
+        let current = self.selected(cx).map(|info| MachinePath::new(info.reference.as_ref()).to_owned()).filter(|path| path.is_absolute());
+        let directory = current.and_then(|path| path.parent().map(MachinePath::to_owned));
         let prompt = Some(ide_message("title.browse.icon", &[], cx));
-        let options = gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt, directory };
+        let options = gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt,
+            directory: directory.and_then(|folder| folder.as_local().map(Into::into)),
+        };
         let chosen = cx.prompt_for_paths(options);
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = chosen.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            this.update(cx, |this, cx| this.add_file(&path, cx)).ok();
+            this.update(cx, |this, cx| this.add_file(MachinePath::new(&path), cx)).ok();
         })
         .detach();
     }
 
     /// Adds the icon in a file before the other ones after the line, and selects it.
-    pub fn add_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub fn add_file(&mut self, path: &MachinePath, cx: &mut Context<Self>) {
         let Some(path) = path.to_str() else { return };
         let icon = match user_icon::check(path) {
             Ok(()) => path.to_owned().into(),
@@ -215,7 +221,7 @@ impl IconChooser {
 
     /// `ComponentValidator.revalidate`: whether the file of the user's that is selected is an icon.
     pub fn validate(&mut self, cx: &mut Context<Self>) -> bool {
-        let path = self.selected(cx).map(|info| info.reference.clone()).filter(|path| Path::new(path.as_ref()).is_absolute());
+        let path = self.selected(cx).map(|info| info.reference.clone()).filter(|path| MachinePath::new(path.as_ref()).is_absolute());
         let key = match path.map(|path| user_icon::check(&path)) {
             Some(Err(Fault::NotFound)) => Some("icon.validation.message.not.found"),
             Some(Err(Fault::Format)) => Some("icon.validation.message.format"),

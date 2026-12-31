@@ -7,11 +7,11 @@
 //! What can be done with the files of a commit that a tree shows: their menu, and what its actions ask of the workbench.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 
 use gpui::App;
 use jolt_settings::LogOption;
 use jolt_ui::popup_menu::{ActionGroups, MenuEntry, MenuIcon, present};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::change_diff::{ChangeRequest, Revision};
 use crate::changes_tree::ChangesTree;
@@ -35,9 +35,9 @@ pub enum FilesRequest {
     /// `OpenRepositoryVersionAction`: files as commits have them.
     OpenVersions(Vec<ChangeRequest>),
     /// `TabbedShowHistoryForRevisionAction`: the history of a file up to a commit.
-    ShowHistory(PathBuf, String),
+    ShowHistory(MachinePathBuf, String),
     /// Files to edit.
-    Edit(Vec<PathBuf>),
+    Edit(Vec<MachinePathBuf>),
     /// `CreatePatchFromChangesAction`: a patch of the changes, right into the clipboard or not.
     CreatePatch { changes: Vec<ChangeRequest>, copies: bool },
     /// `RevertCommittedStuffAbstractAction`: files' changes to make here too, or to take back.
@@ -49,7 +49,7 @@ pub enum FilesRequest {
 /// The files that `tree` shows of one or more commits.
 pub(crate) struct CommitFiles<'a> {
     /// The repository's root.
-    pub root: &'a Path,
+    pub root: &'a MachinePath,
     pub changes: &'a CommitChanges,
     pub tree: &'a ChangesTree,
     /// The commit, or the first of them.
@@ -65,7 +65,7 @@ pub(crate) fn tag_of(kind: Kind) -> usize {
 }
 
 /// The files of changes that are there now (`ChangesUtil.iterateFiles`).
-pub(crate) fn existing_files(changes: Vec<ChangeRequest>, cx: &App) -> Vec<PathBuf> {
+pub(crate) fn existing_files(changes: Vec<ChangeRequest>, cx: &App) -> Vec<MachinePathBuf> {
     let mut found = Vec::new();
     for (_, path) in changes.into_iter().flat_map(|change| [change.before, change.after]).flatten() {
         if files::is_file(&path, cx) && !found.contains(&path) {
@@ -88,8 +88,8 @@ impl<'a> CommitFiles<'a> {
         let (files, index) = self.tree.selection_or_all(cx);
         let selected = self.tree.selected_files(cx);
         let all = everywhere || selected.len() > 1 || selected.first().is_some_and(|file| !file.kind.expands_by_default());
-        let changes: HashMap<(Kind, PathBuf), &LogChange> =
-            self.by_kind().map(|(kind, change)| ((kind, change.as_change().path), change)).collect();
+        let changes: HashMap<(Kind, MachinePathBuf), &LogChange> =
+            self.by_kind().map(|(kind, change)| ((kind, change.as_change().path.into()), change)).collect();
         let files = files.into_iter().filter(|file| all || file.kind.expands_by_default());
         (files.filter_map(|file| Some((file.kind, *changes.get(&(file.kind, file.path.clone()))?))).collect(), index)
     }
@@ -112,17 +112,17 @@ impl<'a> CommitFiles<'a> {
     }
 
     /// The file whose change is `request`, with the kind of its node.
-    pub fn shown_by(&self, request: &ChangeRequest) -> Option<(Kind, PathBuf)> {
+    pub fn shown_by(&self, request: &ChangeRequest) -> Option<(Kind, MachinePathBuf)> {
         let is_shown = |(kind, change): &(Kind, &LogChange)| {
             tag_of(*kind) == request.tag && ChangeRequest::compared(self.root, change).is_same_change(request)
         };
-        self.by_kind().find(is_shown).map(|(kind, change)| (kind, change.as_change().path))
+        self.by_kind().find(is_shown).map(|(kind, change)| (kind, change.as_change().path.into()))
     }
 
     /// The selected changes.
     pub fn selected(&self, cx: &App) -> Vec<ChangeRequest> {
         let selected: HashSet<_> = self.tree.selected_files(cx).into_iter().map(|file| (file.kind, file.path.clone())).collect();
-        let changes = self.by_kind().filter(|(kind, change)| selected.contains(&(*kind, change.as_change().path)));
+        let changes = self.by_kind().filter(|(kind, change)| selected.contains(&(*kind, change.as_change().path.into())));
         changes.map(|(_, change)| ChangeRequest::revisions(self.root, change)).collect()
     }
 
@@ -145,7 +145,7 @@ impl<'a> CommitFiles<'a> {
 
     /// The file and the commit whose history `TabbedShowHistoryForRevisionAction` shows (`getFileAndRevision`): those of the one
     /// selected change; of a deleted file, where it was, in the commit.
-    fn file_and_revision(&self, cx: &App) -> Option<(PathBuf, String)> {
+    fn file_and_revision(&self, cx: &App) -> Option<(MachinePathBuf, String)> {
         let [change] = <[_; 1]>::try_from(self.selected(cx)).ok()?;
         let of = |(revision, path)| match revision {
             Revision::Commit(hash) => Some((path, hash)),
@@ -161,7 +161,7 @@ impl<'a> CommitFiles<'a> {
     }
 
     /// The selected changes' files that are there now.
-    pub fn to_edit(&self, cx: &App) -> Vec<PathBuf> {
+    pub fn to_edit(&self, cx: &App) -> Vec<MachinePathBuf> {
         existing_files(self.selected(cx), cx)
     }
 

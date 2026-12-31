@@ -6,7 +6,8 @@
 //! Code that shows what something in the settings does, with places that blink.
 
 use std::ops::Range;
-use std::path::Path;
+
+use jolt_util::machine_path::MachinePath;
 
 use super::*;
 use crate::postfix::Example;
@@ -28,7 +29,7 @@ impl Editor {
     /// `ActionUsagePanel`.
     pub fn usage_example(example: &Example, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut document = Document::from_text(&example.text);
-        document.set_language(Path::new(&example.name));
+        document.set_language(MachinePath::new(&example.name));
         let mut editor = Self::new(Arc::new(document), window, cx);
         editor.set_kind(EditorKind::Example, cx);
         editor.set_viewer(true, cx);

@@ -7,6 +7,7 @@ use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use jolt_lsp::{Client, ClientConfig, DocumentationLayout, Event, FileChange, Output, RunningServer, ServerCommand, ServerConfig, State};
+use jolt_util::machine_path::MachinePath;
 use ropey::Rope;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -33,7 +34,7 @@ fn errors_come_and_go() {
     };
     let config = ClientConfig {
         name: "rust-analyzer".into(),
-        roots: vec![root],
+        roots: vec![root.into()],
         documentation_layout: DocumentationLayout::PathAndSignature,
         saved_text_sources: vec!["rustc".into()],
         check_progress: Some("rust-analyzer/flycheck/".into()),
@@ -69,79 +70,82 @@ fn errors_come_and_go() {
     };
 
     wait_for("the start", &|event| *event == Event::StateChanged(State::Running));
-    client.open(&path, "rust", &Rope::from_str(source));
-    let mismatch = || client.diagnostics(&path).into_iter().find(|diagnostic| diagnostic.info.message.contains("expected `u32`"));
+    client.open(MachinePath::new(&path), "rust", &Rope::from_str(source));
+    let mismatch =
+        || client.diagnostics(MachinePath::new(&path)).into_iter().find(|diagnostic| diagnostic.info.message.contains("expected `u32`"));
     wait_for("the error", &|_| mismatch().is_some());
     let range = mismatch().unwrap().range;
     let text: Vec<char> = source.chars().collect();
     assert_eq!(text[range.clone()].iter().collect::<String>(), "name");
 
     let offset = source.chars().take_while(|ch| *ch != ':').count() - 1;
-    let hover = futures::executor::block_on(client.hover(&path, offset).unwrap()).unwrap();
+    let hover = futures::executor::block_on(client.hover(MachinePath::new(&path), offset).unwrap()).unwrap();
     println!("{hover:?}");
     assert_eq!(text[hover.range].iter().collect::<String>(), "count");
     assert_eq!(hover.documentation.definition.as_deref(), Some("let count: u32"));
 
     let name = text.windows(4).position(|word| *word == ['n', 'a', 'm', 'e']).unwrap();
-    let mut found = futures::executor::block_on(client.occurrences(&path, name).unwrap());
+    let mut found = futures::executor::block_on(client.occurrences(MachinePath::new(&path), name).unwrap());
     found.sort_by_key(|(range, _)| range.start);
     assert_eq!(found, [(name..name + 4, false), (range.clone(), false)]);
 
-    let (range_to_rename, placeholder) = futures::executor::block_on(client.prepare_rename(&path, name).unwrap()).unwrap().unwrap();
+    let (range_to_rename, placeholder) =
+        futures::executor::block_on(client.prepare_rename(MachinePath::new(&path), name).unwrap()).unwrap().unwrap();
     assert_eq!((range_to_rename, placeholder), (name..name + 4, None));
-    let renamed = futures::executor::block_on(client.rename(&path, name, "title".into()).unwrap()).unwrap();
+    let renamed = futures::executor::block_on(client.rename(MachinePath::new(&path), name, "title".into()).unwrap()).unwrap();
     println!("{renamed:?}");
     let [FileChange::Edit { path: of, edits, .. }] = &renamed[..] else { panic!("one file's edits") };
-    assert_eq!((of, edits.len()), (&path, 2));
-    let refused = futures::executor::block_on(client.rename(&path, name, "1 2".into()).unwrap());
+    assert_eq!((of.as_local().unwrap(), edits.len()), (path.as_path(), 2));
+    let refused = futures::executor::block_on(client.rename(MachinePath::new(&path), name, "1 2".into()).unwrap());
     println!("{:?}", refused.map_err(jolt_lsp::message).unwrap_err());
-    let formatted = futures::executor::block_on(client.format(&path, None, (4, false)).unwrap()).unwrap();
+    let formatted = futures::executor::block_on(client.format(MachinePath::new(&path), None, (4, false)).unwrap()).unwrap();
     println!("{formatted:?}");
     assert!(!formatted.is_empty());
-    assert!(client.format(&path, Some(0..5), (4, false)).is_none());
+    assert!(client.format(MachinePath::new(&path), Some(0..5), (4, false)).is_none());
 
     // `count: u32 = name` without its `;`, as if the `=` was typed last.
     let semicolon = range.end;
-    client.change(&path, semicolon..semicolon + 1, "");
+    client.change(MachinePath::new(&path), semicolon..semicolon + 1, "");
     assert!(client.formats_after('=') && !client.formats_after('a'));
     let equals = range.start - 1;
-    let typed = futures::executor::block_on(client.format_after(&path, equals, '=', (4, false)).unwrap()).unwrap();
+    let typed = futures::executor::block_on(client.format_after(MachinePath::new(&path), equals, '=', (4, false)).unwrap()).unwrap();
     println!("{typed:?}");
     assert_eq!(typed.iter().map(|edit| edit.new_text.as_str()).collect::<Vec<_>>(), [";"]);
-    client.change(&path, semicolon..semicolon, ";");
+    client.change(MachinePath::new(&path), semicolon..semicolon, ";");
 
     // It gives all it takes out one kind, and they are told apart.
     assert!(client.has_actions_of("refactor.extract.variable") && !client.has_actions_of("refactor.extract.constant"));
     let place = source.chars().take_while(|ch| *ch != '"').count();
-    let asked = client.actions_of(&path, place..place, &["refactor.extract.variable"]).unwrap();
+    let asked = client.actions_of(MachinePath::new(&path), place..place, &["refactor.extract.variable"]).unwrap();
     let found = futures::executor::block_on(asked).unwrap();
     assert_eq!(found.actions.iter().map(|action| action.title.as_str()).collect::<Vec<_>>(), ["Extract into variable"], "{found:?}");
 
     // As if what is typed after `name` wasn't there, and then as it is.
-    client.change(&path, range.end..range.end, "..na");
-    let version = client.version(&path);
-    let supposed = std::iter::repeat_with(|| client.suppose(&path, range.end..range.end + 4)).take(500).find_map(|supposed| {
-        std::thread::sleep(Duration::from_millis(10));
-        supposed
-    });
+    client.change(MachinePath::new(&path), range.end..range.end, "..na");
+    let version = client.version(MachinePath::new(&path));
+    let supposed =
+        std::iter::repeat_with(|| client.suppose(MachinePath::new(&path), range.end..range.end + 4)).take(500).find_map(|supposed| {
+            std::thread::sleep(Duration::from_millis(10));
+            supposed
+        });
     let supposed = supposed.expect("it answers what it was asked");
-    let asked = supposed.client().actions_of(&path, range.clone(), &["refactor.inline"]).unwrap();
+    let asked = supposed.client().actions_of(MachinePath::new(&path), range.clone(), &["refactor.inline"]).unwrap();
     let found = futures::executor::block_on(asked).unwrap();
     assert_eq!(found.actions.iter().map(|action| action.title.as_str()).collect::<Vec<_>>(), ["Inline variable"], "{found:?}");
-    let inlined = supposed.client().changed_text(found.actions[0].clone(), &path, str::to_owned);
+    let inlined = supposed.client().changed_text(found.actions[0].clone(), MachinePath::new(&path), str::to_owned);
     assert_eq!(futures::executor::block_on(inlined).unwrap(), "fn main() {\n    let count: u32 = \"é𝄞\";\n}\n");
     assert!(supposed.holds());
     drop(supposed);
-    assert_eq!(client.version(&path), version);
-    client.change(&path, range.end..range.end + 4, "");
-    let hover = futures::executor::block_on(client.hover(&path, offset).unwrap()).unwrap();
+    assert_eq!(client.version(MachinePath::new(&path)), version);
+    client.change(MachinePath::new(&path), range.end..range.end + 4, "");
+    let hover = futures::executor::block_on(client.hover(MachinePath::new(&path), offset).unwrap()).unwrap();
     assert_eq!(hover.documentation.definition.as_deref(), Some("let count: u32"));
 
     // This error is from `cargo check`, which reads the file and runs again once it is saved.
-    client.change(&path, range.clone(), "7");
+    client.change(MachinePath::new(&path), range.clone(), "7");
     let bytes = |offset| source.char_indices().nth(offset).unwrap().0;
     fs::write(&path, [&source[..bytes(range.start)], "7", &source[bytes(range.end)..]].concat()).unwrap();
-    client.save(&path);
+    client.save(MachinePath::new(&path));
     wait_for("the error to go", &|event| matches!(event, Event::Diagnostics(_)) && mismatch().is_none());
 
     client.stop();

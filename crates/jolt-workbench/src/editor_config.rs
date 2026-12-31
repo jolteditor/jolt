@@ -14,7 +14,6 @@ mod file;
 mod glob;
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use gpui::App;
@@ -23,6 +22,7 @@ use jolt_editor::code_style::{CodeStyle, CodeStylesChanged};
 use jolt_editor::document::Endings;
 use jolt_protocol::{FileAbove, ReadFilesAbove};
 use jolt_settings::ProjectProperties;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use file::ConfigFile;
 
@@ -40,7 +40,7 @@ const MAX_INDENT_SIZE: usize = 32;
 const MAX_TAB_SIZE: usize = 16;
 
 struct Project {
-    root: PathBuf,
+    root: MachinePathBuf,
     enabled: bool,
     detects_indents: bool,
 }
@@ -64,10 +64,10 @@ enum Config {
 struct State {
     projects: Vec<Project>,
     /// The files whose own indentation was rejected (`myDiscardedOptions`).
-    rejected: HashSet<PathBuf>,
-    folders: HashMap<PathBuf, Folder>,
+    rejected: HashSet<MachinePathBuf>,
+    folders: HashMap<MachinePathBuf, Folder>,
     /// The folders for which the worker hasn't answered.
-    asked: HashSet<PathBuf>,
+    asked: HashSet<MachinePathBuf>,
 }
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
@@ -76,12 +76,12 @@ fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-fn asked_for(folder: &Path) -> ReadFilesAbove {
+fn asked_for(folder: &MachinePath) -> ReadFilesAbove {
     ReadFilesAbove { path: workers::folder(&folder.join(FILE_NAME)), name: FILE_NAME.to_owned() }
 }
 
 /// Has the files read that are for the one at `path`, unless they are known. Without an answer in time they count once it is there.
-fn learn(path: &Path) {
+fn learn(path: &MachinePath) {
     let Some(folder) = path.parent().filter(|folder| folder.is_absolute()) else { return };
     let is_new = {
         let mut state = state();
@@ -104,18 +104,18 @@ fn learn(path: &Path) {
 
 impl State {
     /// The project that a file is in, the innermost one.
-    fn project_of(&self, path: &Path) -> Option<&Project> {
+    fn project_of(&self, path: &MachinePath) -> Option<&Project> {
         self.projects.iter().filter(|project| path.starts_with(&project.root)).max_by_key(|project| project.root.as_os_str().len())
     }
 
-    fn config_of(&self, folder: &Path) -> Config {
+    fn config_of(&self, folder: &MachinePath) -> Config {
         self.folders.get(folder).map_or(Config::Missing, |folder| folder.config.clone())
     }
 
     /// Takes what was read in `folder` and in those that it is in. Whether something counts that didn't, or the other way round.
-    fn take(&mut self, folder: &Path, files: Vec<FileAbove>) -> bool {
+    fn take(&mut self, folder: &MachinePath, files: Vec<FileAbove>) -> bool {
         self.asked.remove(folder);
-        let mut files: HashMap<PathBuf, _> = files.into_iter().map(|file| (workers::path(&file.folder), file.content)).collect();
+        let mut files: HashMap<MachinePathBuf, _> = files.into_iter().map(|file| (workers::path(&file.folder), file.content)).collect();
         let mut has_changed = false;
         for folder in folder.ancestors() {
             let content = files.remove(folder);
@@ -140,7 +140,7 @@ impl State {
     }
 
     /// The files that are for the one at `path`, with their folders, the closest first (`relevantEditorConfigsFor`).
-    fn files_for(&self, path: &Path) -> Vec<(PathBuf, Arc<ConfigFile>)> {
+    fn files_for(&self, path: &MachinePath) -> Vec<(MachinePathBuf, Arc<ConfigFile>)> {
         let mut files = Vec::new();
         for folder in path.ancestors().skip(1) {
             match self.config_of(folder) {
@@ -159,22 +159,22 @@ impl State {
     }
 
     /// Those that count (`Utils.isEnabled`).
-    fn active_files_for(&self, path: &Path) -> Vec<(PathBuf, Arc<ConfigFile>)> {
+    fn active_files_for(&self, path: &MachinePath) -> Vec<(MachinePathBuf, Arc<ConfigFile>)> {
         if self.project_of(path).is_none_or(|project| project.enabled) { self.files_for(path) } else { Vec::new() }
     }
 
     /// Never in plain text: `IndentOptionsDetectorImpl.calcLineIndentInfo` needs the language's formatter.
-    fn detects_indents(&self, path: &Path) -> bool {
+    fn detects_indents(&self, path: &MachinePath) -> bool {
         let project_detects = self.project_of(path).is_none_or(|project| project.detects_indents);
         project_detects && !self.rejected.contains(path) && jolt_syntax::Language::for_path(path).is_some()
     }
 }
 
 /// `mergeEditorConfigs`: what is closer to the file, and later in a file, counts.
-fn merged(path: &Path, files: &[(PathBuf, Arc<ConfigFile>)]) -> HashMap<String, String> {
+fn merged(path: &MachinePath, files: &[(MachinePathBuf, Arc<ConfigFile>)]) -> HashMap<String, String> {
     let mut merged = HashMap::new();
     for (folder, file) in files.iter().rev() {
-        let Some(path) = path.strip_prefix(folder).ok().and_then(Path::to_str) else { continue };
+        let Some(path) = path.strip_prefix(folder).ok().and_then(MachinePath::to_str) else { continue };
         let path = if cfg!(windows) { path.replace('\\', "/") } else { path.to_owned() };
         merged.extend(file.properties(&path).cloned());
     }
@@ -239,7 +239,7 @@ fn apply(properties: &HashMap<String, String>, language: Option<&str>, style: &m
 /// `CodeStyleDefaults.DEFAULT_TAB_SIZE`.
 const DEFAULT_TAB_SIZE: usize = 4;
 
-fn style_of(path: &Path) -> Arc<CodeStyle> {
+fn style_of(path: &MachinePath) -> Arc<CodeStyle> {
     learn(path);
     let state = state();
     let mut style = CodeStyle { detects_indents: state.detects_indents(path), ..CodeStyle::default() };
@@ -257,7 +257,7 @@ pub(crate) fn install() {
 }
 
 /// Before the files of the project in `root` are opened.
-pub(crate) fn project_opened(root: &Path) {
+pub(crate) fn project_opened(root: &MachinePath) {
     let is_on = |key| ProjectProperties::get(root, key).and_then(|value| value.as_bool()).unwrap_or(true);
     let project = Project { root: root.to_owned(), enabled: is_on(ENABLED), detects_indents: is_on(DETECTS_INDENTS) };
     let projects = &mut state().projects;
@@ -270,24 +270,24 @@ fn changed(cx: &mut App) {
     cx.set_global(CodeStylesChanged);
 }
 
-fn change_project(root: &Path, key: &str, value: bool, change: impl Fn(&mut Project), cx: &mut App) {
+fn change_project(root: &MachinePath, key: &str, value: bool, change: impl Fn(&mut Project), cx: &mut App) {
     ProjectProperties::set(root, key, value.into());
     state().projects.iter_mut().filter(|project| project.root == root).for_each(change);
     changed(cx);
 }
 
 /// Whether a project uses the files (`Utils.isEnabled`).
-pub(crate) fn is_enabled(root: &Path) -> bool {
+pub(crate) fn is_enabled(root: &MachinePath) -> bool {
     state().projects.iter().find(|project| project.root == root).is_none_or(|project| project.enabled)
 }
 
 /// `EditorConfigActionUtil.setEditorConfigEnabled`.
-pub(crate) fn set_enabled(root: &Path, enabled: bool, cx: &mut App) {
+pub(crate) fn set_enabled(root: &MachinePath, enabled: bool, cx: &mut App) {
     change_project(root, ENABLED, enabled, |project| project.enabled = enabled, cx);
 }
 
 /// `setIndentDetectionEnabled`.
-pub(crate) fn set_detects_indents(root: &Path, detects: bool, cx: &mut App) {
+pub(crate) fn set_detects_indents(root: &MachinePath, detects: bool, cx: &mut App) {
     if !detects {
         state().rejected.clear();
     }
@@ -295,7 +295,7 @@ pub(crate) fn set_detects_indents(root: &Path, detects: bool, cx: &mut App) {
 }
 
 /// Whether the indentation that a file's text has counts for new lines (`disableForFile`).
-pub(crate) fn set_rejected(path: &Path, rejected: bool, cx: &mut App) {
+pub(crate) fn set_rejected(path: &MachinePath, rejected: bool, cx: &mut App) {
     if rejected {
         state().rejected.insert(path.to_owned());
     } else {
@@ -306,7 +306,7 @@ pub(crate) fn set_rejected(path: &Path, rejected: bool, cx: &mut App) {
 
 /// Reads again the files that were changed, made or deleted since they were read.
 pub(crate) fn refresh(cx: &mut App) {
-    let folders: Vec<PathBuf> = {
+    let folders: Vec<MachinePathBuf> = {
         let state = state();
         let above: HashSet<_> = state.folders.keys().filter_map(|folder| folder.parent()).collect();
         // Each is read with those that it is in.
@@ -337,14 +337,14 @@ pub(crate) fn refresh(cx: &mut App) {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum IndentSource {
     /// These files, the closest first (`EditorConfigCodeStyleStatusBarUIContributor`).
-    EditorConfig(Vec<PathBuf>),
+    EditorConfig(Vec<MachinePathBuf>),
     /// Its text (`DetectableIndentOptionsProvider`), unless that was rejected.
     Text { rejected: bool },
     /// Its language.
     Language,
 }
 
-pub(crate) fn indent_source(path: &Path) -> IndentSource {
+pub(crate) fn indent_source(path: &MachinePath) -> IndentSource {
     learn(path);
     let state = state();
     let files = state.active_files_for(path);
@@ -356,12 +356,12 @@ pub(crate) fn indent_source(path: &Path) -> IndentSource {
 }
 
 /// Whether the file at `path` is in a project that uses the files, or in none (`Utils.isEnabledFor`).
-pub(crate) fn is_active_for(path: &Path) -> bool {
+pub(crate) fn is_active_for(path: &MachinePath) -> bool {
     state().project_of(path).is_none_or(|project| project.enabled)
 }
 
 /// Whether there are files for one at `path` that don't count because the project doesn't use them.
-pub(crate) fn is_disabled_for(path: &Path) -> bool {
+pub(crate) fn is_disabled_for(path: &MachinePath) -> bool {
     learn(path);
     let state = state();
     state.project_of(path).is_some_and(|project| !project.enabled) && !state.files_for(path).is_empty()
@@ -372,8 +372,8 @@ mod tests {
     use super::*;
 
     fn style(text: &str, name: &str) -> CodeStyle {
-        let files = [(PathBuf::from("/p"), Arc::new(ConfigFile::parse(text).unwrap()))];
-        let path = Path::new("/p/x").join(name);
+        let files = [(MachinePathBuf::from("/p"), Arc::new(ConfigFile::parse(text).unwrap()))];
+        let path = MachinePath::new("/p/x").join(name);
         let mut style = CodeStyle::default();
         apply(&merged(&path, &files), jolt_syntax::Language::for_path(&path).map(|language| language.name), &mut style);
         style
@@ -417,9 +417,13 @@ mod tests {
     }
 
     /// As the worker reads them.
-    fn files_above(folder: &Path) -> Vec<FileAbove> {
-        let file =
-            |folder: &Path| Some(FileAbove { folder: workers::folder(folder), content: Some(std::fs::read(folder.join(FILE_NAME)).ok()?) });
+    fn files_above(folder: &MachinePath) -> Vec<FileAbove> {
+        let file = |folder: &MachinePath| {
+            Some(FileAbove {
+                folder: workers::folder(folder),
+                content: Some(std::fs::read(folder.join(FILE_NAME).as_local().unwrap()).ok()?),
+            })
+        };
         folder.ancestors().filter_map(file).collect()
     }
 
@@ -440,10 +444,10 @@ mod tests {
         let mut found = |name: &str| {
             let path = root.join(name);
             let folder = path.parent().unwrap();
-            state.take(folder, files_above(folder));
-            let files = state.active_files_for(&path);
+            state.take(MachinePath::new(folder), files_above(MachinePath::new(folder)));
+            let files = state.active_files_for(MachinePath::new(&path));
             let mut style = CodeStyle::default();
-            apply(&merged(&path, &files), None, &mut style);
+            apply(&merged(MachinePath::new(&path), &files), None, &mut style);
             (files.len(), style.indent_size, style.right_margin)
         };
         assert_eq!(found("x.c"), (1, Some(2), Some(90)));
@@ -455,11 +459,13 @@ mod tests {
         // They are for themselves too.
         assert_eq!(found("a/.editorconfig"), (2, Some(2), Some(90)));
         // A project that doesn't use them.
-        state.projects.push(Project { root: root.join("a"), enabled: false, detects_indents: true });
-        assert_eq!(state.active_files_for(&root.join("a/x.c")).len(), 0);
-        assert_eq!(state.files_for(&root.join("a/x.c")).len(), 2);
-        assert_eq!(state.active_files_for(&root.join("x.c")).len(), 1);
+        state.projects.push(Project { root: root.join("a").into(), enabled: false, detects_indents: true });
+        assert_eq!(state.active_files_for(MachinePath::new(&root.join("a/x.c"))).len(), 0);
+        assert_eq!(state.files_for(MachinePath::new(&root.join("a/x.c"))).len(), 2);
+        assert_eq!(state.active_files_for(MachinePath::new(&root.join("x.c"))).len(), 1);
         // Indents are found in code only.
-        assert!(state.detects_indents(&root.join("x.c")) && !state.detects_indents(&root.join("x.txt")));
+        assert!(
+            state.detects_indents(MachinePath::new(&root.join("x.c"))) && !state.detects_indents(MachinePath::new(&root.join("x.txt")))
+        );
     }
 }

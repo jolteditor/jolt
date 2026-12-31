@@ -16,7 +16,6 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
@@ -33,6 +32,7 @@ use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts, ActionTexts};
 use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow};
 use jolt_ui::{ActiveTheme as _, PerformAction, current_theme};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::contents::{Content, ContentManager, Contents};
 
@@ -58,13 +58,13 @@ fn relations(types: bool) -> [Relation; 2] {
 pub(crate) struct Base {
     pub client: Client,
     pub types: bool,
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     pub position: Position,
     pub name: String,
 }
 
 /// What stays the same of an item when the hierarchy is asked for again: it and those it is under, from the top.
-type Key = Vec<(PathBuf, String)>;
+type Key = Vec<(MachinePathBuf, String)>;
 
 struct Node {
     item: HierarchyItem,
@@ -202,7 +202,7 @@ pub(crate) enum HierarchyEvent {
 }
 
 pub(crate) struct HierarchyView {
-    root: PathBuf,
+    root: MachinePathBuf,
     base: Base,
     manager: WeakEntity<HierarchyViews>,
     sheets: [Sheet; 2],
@@ -213,7 +213,7 @@ impl EventEmitter<HierarchyEvent> for HierarchyView {}
 
 impl HierarchyView {
     fn new(
-        root: PathBuf,
+        root: MachinePathBuf,
         base: Base,
         relation: Relation,
         manager: WeakEntity<HierarchyViews>,
@@ -451,7 +451,7 @@ impl HierarchyView {
 
     /// The file and name of what is selected, and whether a hierarchy of it would be another one
     /// (`BaseOnThisElementAction.isEnabled`).
-    pub fn selected(&self, cx: &App) -> Option<(PathBuf, String, bool)> {
+    pub fn selected(&self, cx: &App) -> Option<(MachinePathBuf, String, bool)> {
         let id = *self.tree().read(cx).selected()?;
         let nodes = self.sheets[self.shown].nodes.borrow();
         let item = &nodes.0.get(id)?.item;
@@ -694,14 +694,14 @@ pub(crate) enum HierarchyViewsEvent {
 
 /// The Hierarchy tool window's tabs.
 pub(crate) struct HierarchyViews {
-    root: PathBuf,
+    root: MachinePathBuf,
     contents: Contents<HierarchyView>,
 }
 
 impl EventEmitter<HierarchyViewsEvent> for HierarchyViews {}
 
 impl HierarchyViews {
-    pub fn new(root: &Path, cx: &mut App) -> Self {
+    pub fn new(root: &MachinePath, cx: &mut App) -> Self {
         Self { root: root.to_path_buf(), contents: Contents::new(cx) }
     }
 

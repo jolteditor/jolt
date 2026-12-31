@@ -122,10 +122,9 @@ impl Field<String> for Charset {
 impl Field<wire::SearchedTexts> for SearchedTexts {
     fn into_wire(self) -> wire::SearchedTexts {
         let ProjectEncodings { files, usual, properties } = self.encodings;
-        let encodings = files.into_iter().map(|(path, charset)| wire::ChosenEncoding {
-            path: WorkerPath::of_this_computer(&path).into_wire(),
-            charset: charset.into_wire(),
-        });
+        let encodings = files
+            .into_iter()
+            .map(|(path, charset)| wire::ChosenEncoding { path: path.on_machine().into_wire(), charset: charset.into_wire() });
         wire::SearchedTexts {
             encodings: encodings.collect(),
             usual_encoding: usual.into_wire(),
@@ -140,7 +139,7 @@ impl Field<wire::SearchedTexts> for SearchedTexts {
             let path: WorkerPath = read(chosen.path, "path")?;
             // One of another system is none here.
             if let Some(path) = path.to_path_buf() {
-                files.insert(path, read(chosen.charset, "charset")?);
+                files.insert(path.into(), read(chosen.charset, "charset")?);
             }
         }
         let encodings = ProjectEncodings {

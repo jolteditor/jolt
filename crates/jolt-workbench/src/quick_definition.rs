@@ -14,7 +14,6 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -38,6 +37,7 @@ use jolt_ui::popup_window::{self, PopupCornerType};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::window_mouse::{WindowMouse, resize_zones};
 use jolt_ui::{ActionButton, ActiveTheme as _, FontMetrics, fonts};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 use ropey::Rope;
 
 use crate::documentation_popup::{self, Place as CaretPlace};
@@ -129,9 +129,9 @@ async fn declarations(
         let found = clients.iter().find_map(|client| client.symbols_of(path, text.clone()))?;
         Some(async move { (path.clone(), found.await.unwrap_or_default()) })
     });
-    let symbols: HashMap<PathBuf, Vec<FileSymbol>> = futures::future::join_all(asked).await.into_iter().collect();
+    let symbols: HashMap<MachinePathBuf, Vec<FileSymbol>> = futures::future::join_all(asked).await.into_iter().collect();
     let found = cx.background_spawn(async move {
-        let mut documents: HashMap<PathBuf, (Document, Vec<Range<usize>>)> = HashMap::new();
+        let mut documents: HashMap<MachinePathBuf, (Document, Vec<Range<usize>>)> = HashMap::new();
         let mut found = Vec::new();
         for (target, whole) in targets {
             let Some(text) = texts.get(&target.path) else { continue };
@@ -194,7 +194,7 @@ async fn declarations(
 }
 
 /// Adds the places not known yet, those of the project at `root` first. Servers have no order of their own.
-fn add(found: &mut Vec<(Target, Option<Place>)>, more: impl IntoIterator<Item = (Target, Option<Place>)>, root: &Path) {
+fn add(found: &mut Vec<(Target, Option<Place>)>, more: impl IntoIterator<Item = (Target, Option<Place>)>, root: &MachinePath) {
     let mut more: Vec<_> = more.into_iter().collect();
     more.sort_by_cached_key(|(target, _)| {
         (!target.path.starts_with(root), target.path.clone(), target.range.start.line, target.range.start.character)
@@ -207,7 +207,7 @@ fn add(found: &mut Vec<(Target, Option<Place>)>, more: impl IntoIterator<Item = 
 }
 
 /// Which one shows first: not the one the caret is in the file of, if the next is in another one.
-fn first_shown(paths: &[&Path], own: &Path) -> usize {
+fn first_shown(paths: &[&MachinePath], own: &MachinePath) -> usize {
     match paths {
         [first, second, ..] if *first == own && second != first => 1,
         _ => 0,
@@ -219,8 +219,8 @@ fn first_shown(paths: &[&Path], own: &Path) -> usize {
 pub(crate) fn show(
     action: &str,
     editor: &Entity<Editor>,
-    path: PathBuf,
-    root: PathBuf,
+    path: MachinePathBuf,
+    root: MachinePathBuf,
     servers: &Entity<LanguageServers>,
     editors: WeakEntity<EditorArea>,
     window: &mut Window,
@@ -288,7 +288,7 @@ pub(crate) struct QuickDefinition {
     /// What the declarations are of, for the Find tool window.
     usages: Option<LanguageUsages>,
     bounds: Bounds<Pixels>,
-    root: PathBuf,
+    root: MachinePathBuf,
     frame: AnyWindowHandle,
     window: Option<AnyWindowHandle>,
     focus: FocusHandle,
@@ -336,7 +336,7 @@ impl QuickDefinition {
         declarations: Vec<Declaration>,
         index: usize,
         place: CaretPlace,
-        root: PathBuf,
+        root: MachinePathBuf,
         editors: WeakEntity<EditorArea>,
         usages: Option<LanguageUsages>,
         frame: &mut Window,
@@ -413,7 +413,7 @@ impl QuickDefinition {
     }
 
     /// The module the file is in (`getLocationText`), here the project.
-    fn location(&self, path: &Path) -> ItemEnd {
+    fn location(&self, path: &MachinePath) -> ItemEnd {
         let name = path.starts_with(&self.root).then(|| self.root.file_name()).flatten();
         ItemEnd {
             icon: name.map(|_| "expui/nodes/module.svg".into()),
@@ -618,7 +618,7 @@ impl QuickDefinition {
     }
 }
 
-fn file_name(path: &Path) -> String {
+fn file_name(path: &MachinePath) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
@@ -685,7 +685,7 @@ mod tests {
 
     fn declared(text: &str, wanted: &str) -> String {
         let mut document = Document::from_text(text);
-        document.set_language(Path::new("a.rs"));
+        document.set_language(MachinePath::new("a.rs"));
         document.parse(None);
         let start = text.find(wanted).unwrap();
         let start = text[..start].chars().count();
@@ -725,7 +725,7 @@ mod tests {
 
     #[test]
     fn a_declaration_elsewhere_shows_first() {
-        let (a, b) = (Path::new("/a"), Path::new("/b"));
+        let (a, b) = (MachinePath::new("/a"), MachinePath::new("/b"));
         assert_eq!(first_shown(&[a, b], a), 1);
         assert_eq!(first_shown(&[a, a, b], a), 0);
         assert_eq!(first_shown(&[b, a], a), 0);

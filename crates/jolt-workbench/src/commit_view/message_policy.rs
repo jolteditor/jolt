@@ -9,9 +9,8 @@
 //! What the Commit window's message starts with: the message git has ready for a merge, the commit template, or the one
 //! written last.
 
-use std::path::PathBuf;
-
 use jolt_settings::vcs_configuration as stored;
+use jolt_util::machine_path::MachinePathBuf;
 
 /// `lastSetMessage`: the last message that the user didn't write.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -23,7 +22,7 @@ struct Message {
 
 /// `ChangesViewCommitMessagePolicy`, and `GitStageCommitMessagePolicy` with the staging area.
 pub(super) struct MessagePolicy {
-    root: PathBuf,
+    root: MachinePathBuf,
     staging: bool,
     last_set: Message,
     /// The change list's comment, which follows the message. The staging area has the last message committed instead.
@@ -37,7 +36,7 @@ pub(super) struct MessagePolicy {
 
 impl MessagePolicy {
     /// The policy, and the message it starts with.
-    pub fn new(root: PathBuf, staging: bool) -> (Self, String) {
+    pub fn new(root: MachinePathBuf, staging: bool) -> (Self, String) {
         let comment = stored::change_list_comment(&root);
         let (merge, template) = (None, None);
         let mut policy = Self { root, staging, last_set: Message::default(), comment, merge, template, is_loaded: false };
@@ -170,8 +169,8 @@ mod tests {
     /// A policy for a project that no other test uses, whose file goes with the test's folder.
     fn policy(name: &str, staging: bool) -> MessagePolicy {
         let root = std::env::temp_dir().join(format!("jolt-message-policy-{name}-{}", std::process::id()));
-        jolt_settings::ProjectProperties::keep_in_memory(&root);
-        MessagePolicy::new(root, staging).0
+        jolt_settings::ProjectProperties::keep_in_memory(&MachinePathBuf::from(&root));
+        MessagePolicy::new(root.into(), staging).0
     }
 
     #[test]

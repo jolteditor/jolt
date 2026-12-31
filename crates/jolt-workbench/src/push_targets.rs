@@ -8,12 +8,11 @@
 //! What each project keeps of where it pushed to: the branches suggested for a push, those pushed to before and those of the
 //! remotes, and the ones that a force push doesn't ask about.
 
-use std::path::Path;
-
 use gpui::App;
 use jolt_editor::FieldValue;
 use jolt_git::{Ref, RefKind};
 use jolt_settings::ProjectProperties;
+use jolt_util::machine_path::MachinePath;
 use serde::{Deserialize, Serialize};
 
 use crate::git::Repository;
@@ -44,17 +43,17 @@ struct ForceTarget {
     branch: String,
 }
 
-fn force_targets(project: &Path) -> Vec<ForceTarget> {
+fn force_targets(project: &MachinePath) -> Vec<ForceTarget> {
     ProjectProperties::get(project, FORCE_KEY).and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default()
 }
 
 /// `containsForcePushTarget`: whether a force push to it goes without a question.
-pub(crate) fn is_forced_silently(project: &Path, target: &PushTarget) -> bool {
+pub(crate) fn is_forced_silently(project: &MachinePath, target: &PushTarget) -> bool {
     force_targets(project).iter().any(|known| known.remote == target.remote && known.branch == target.branch)
 }
 
 /// `addForcePushTarget`.
-pub(crate) fn force_silently(project: &Path, target: &PushTarget) {
+pub(crate) fn force_silently(project: &MachinePath, target: &PushTarget) {
     if !is_forced_silently(project, target) {
         let mut targets = force_targets(project);
         targets.push(ForceTarget { remote: target.remote.clone(), branch: target.branch.clone() });
@@ -62,12 +61,12 @@ pub(crate) fn force_silently(project: &Path, target: &PushTarget) {
     }
 }
 
-fn stored(project: &Path) -> Vec<RecentTarget> {
+fn stored(project: &MachinePath) -> Vec<RecentTarget> {
     ProjectProperties::get(project, RECENT_KEY).and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default()
 }
 
 /// The branches of `remote` that `source` was pushed to, the last one first.
-fn recent(project: &Path, repository: &Repository, source: &str, remote: &str) -> Vec<String> {
+fn recent(project: &MachinePath, repository: &Repository, source: &str, remote: &str) -> Vec<String> {
     let root = repository.root().to_string_lossy();
     let is_of_source = |entry: &RecentTarget| entry.repository == root && entry.source == source && entry.remote == remote;
     stored(project).into_iter().filter(is_of_source).map(|entry| entry.branch).collect()
@@ -86,7 +85,7 @@ fn add(entries: &mut Vec<RecentTarget>, new: RecentTarget) {
 }
 
 /// `recordRecentPushTargets`: keeps where a push went, unless the dialog would propose that anyway.
-pub(crate) async fn remember(project: &Path, repository: &Repository, request: &PushRequest) {
+pub(crate) async fn remember(project: &MachinePath, repository: &Repository, request: &PushRequest) {
     let Some(source) = request.source.branch() else { return };
     let (refs, remotes) = (repository.refs().await.unwrap_or_default(), repository.remotes().await.unwrap_or_default());
     let proposed = PushTarget::default_for(&request.source, None, &refs, &remotes);
@@ -135,7 +134,7 @@ fn arrange(recent: Vec<String>, branches: Vec<String>) -> Vec<(String, bool)> {
 
 /// What to suggest where `source` is pushed to a branch of `remote`.
 pub(crate) fn suggested(
-    project: &Path,
+    project: &MachinePath,
     repository: &Repository,
     source: Option<&str>,
     remote: &str,

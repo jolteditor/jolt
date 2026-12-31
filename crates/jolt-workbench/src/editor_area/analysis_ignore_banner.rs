@@ -3,11 +3,10 @@
 
 //! The banner over an `.analysisignore` file that says what the file does, until it is closed once.
 
-use std::path::Path;
-
 use gpui::{App, BorrowAppContext as _};
 use jolt_settings::AppProperties;
 use jolt_ui::editor_notification_panel::{EditorNotificationPanel, Status};
+use jolt_util::machine_path::MachinePath;
 
 use jolt_util::analysis_ignore::FILE_NAME;
 
@@ -25,7 +24,7 @@ pub(super) fn init(cx: &mut App) {
     }
 }
 
-pub(super) fn shows(path: &Path, cx: &App) -> bool {
+pub(super) fn shows(path: &MachinePath, cx: &App) -> bool {
     path.file_name().is_some_and(|name| name == FILE_NAME) && cx.try_global::<Dismissed>().is_some_and(|dismissed| !dismissed.0)
 }
 

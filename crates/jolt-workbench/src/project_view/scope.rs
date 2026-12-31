@@ -54,11 +54,11 @@ pub(crate) enum Sort {
 #[derive(Clone, Default)]
 pub(super) struct Model {
     pub pane: Pane,
-    pub sources: Vec<(PathBuf, bool)>,
+    pub sources: Vec<(MachinePathBuf, bool)>,
     pub folders: Folders,
-    pub paths: HashSet<PathBuf>,
+    pub paths: HashSet<MachinePathBuf>,
     /// Those of `paths` that others are in.
-    pub folders_of_paths: HashSet<PathBuf>,
+    pub folders_of_paths: HashSet<MachinePathBuf>,
     pub sort: Sort,
     pub mix_folders: bool,
     pub hide_excluded: bool,
@@ -66,7 +66,7 @@ pub(super) struct Model {
     pub compact: bool,
     pub hide_scratches: bool,
     /// The files listed below the scratch files, in their own window.
-    pub opened: Vec<PathBuf>,
+    pub opened: Vec<MachinePathBuf>,
     pub disable_nesting: bool,
     pub rules: presentation::Rules,
 }
@@ -77,7 +77,7 @@ impl Model {
         self.hide_excluded || !matches!(self.pane, Pane::Project | Pane::Open | Pane::Changed | Pane::Scratches)
     }
 
-    pub fn accepts(&self, path: &Path, dir: bool, is_excluded: bool) -> bool {
+    pub fn accepts(&self, path: &MachinePath, dir: bool, is_excluded: bool) -> bool {
         if is_excluded && self.hides_excluded() {
             return false;
         }
@@ -96,7 +96,7 @@ impl Model {
             }
         }
     }
-    pub fn set_paths(&mut self, root: &Path, paths: impl IntoIterator<Item = PathBuf>) {
+    pub fn set_paths(&mut self, root: &MachinePath, paths: impl IntoIterator<Item = MachinePathBuf>) {
         self.paths.clear();
         self.folders_of_paths.clear();
         for file in paths {
@@ -112,7 +112,7 @@ impl Model {
         }
     }
     /// How much a folder shows. `None` if that can't be told without what it has.
-    pub fn amount(&self, folder: &Path) -> Option<FolderAmount> {
+    pub fn amount(&self, folder: &MachinePath) -> Option<FolderAmount> {
         if let Some(listing) = self.folders.get(folder) {
             let mut shown = listing.entries.iter().filter(|entry| self.shows(entry));
             return Some(match (shown.next(), shown.next()) {
@@ -135,7 +135,7 @@ impl Model {
     }
 
     /// What a folder shows. `None` if it isn't known what it has.
-    pub fn children(&self, folder: &Path) -> Option<Vec<&Entry>> {
+    pub fn children(&self, folder: &MachinePath) -> Option<Vec<&Entry>> {
         let mut entries: Vec<_> = self.folders.get(folder)?.entries.iter().filter(|entry| self.shows(entry)).collect();
         self.sort(&mut entries);
         Some(entries)
@@ -149,7 +149,7 @@ impl Model {
             let newest = (self.sort == Sort::Newest).then_some(std::cmp::Reverse(modified));
             (!self.mix_folders && !entry.is_folder, ext.is_none(), ext, newest, modified)
         };
-        let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = |path: &MachinePath| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let mut keyed: Vec<_> = entries.drain(..).map(|entry| (key(entry), name(&entry.path), entry)).collect();
         keyed.sort_by(|(a, first, _), (b, second, _)| a.cmp(b).then_with(|| jolt_ui::strings::file_name_compare(first, second)));
         entries.extend(keyed.into_iter().map(|(_, _, entry)| entry));
@@ -170,18 +170,18 @@ mod tests {
     use super::*;
     #[test]
     fn only_scope_members_and_ancestors() {
-        let root = Path::new("/p");
+        let root = MachinePath::new("/p");
         let mut m = Model { pane: Pane::Open, ..Default::default() };
-        m.set_paths(root, ["a/b.rs", "/p/a/c.rs", "/other/d"].map(PathBuf::from));
-        assert!(m.accepts(Path::new("/p/a/b.rs"), false, false));
-        assert!(m.accepts(Path::new("/p/a"), true, false));
-        assert!(m.accepts(Path::new("/p/a/c.rs"), false, false));
-        assert!(!m.accepts(Path::new("/p/a/d.rs"), false, false));
-        assert!(!m.accepts(Path::new("/other/d"), false, false));
+        m.set_paths(root, ["a/b.rs", "/p/a/c.rs", "/other/d"].map(MachinePathBuf::from));
+        assert!(m.accepts(MachinePath::new("/p/a/b.rs"), false, false));
+        assert!(m.accepts(MachinePath::new("/p/a"), true, false));
+        assert!(m.accepts(MachinePath::new("/p/a/c.rs"), false, false));
+        assert!(!m.accepts(MachinePath::new("/p/a/d.rs"), false, false));
+        assert!(!m.accepts(MachinePath::new("/other/d"), false, false));
     }
     #[test]
     fn type_order_and_folder_grouping() {
-        let root = Path::new("/p");
+        let root = MachinePath::new("/p");
         let folders = Folders::of_test(root, &["folder/", "b.rs", "a.txt", "B10.rs"]);
         let mut model = Model { folders, ..Default::default() };
         let order = |m: &Model| {
@@ -200,11 +200,11 @@ mod tests {
     fn deepest_source_root_wins() {
         let mut m =
             Model { pane: Pane::Production, sources: vec![("/p/src".into(), false), ("/p/src/test".into(), true)], ..Default::default() };
-        assert!(m.accepts(Path::new("/p/src/lib"), false, false));
-        assert!(!m.accepts(Path::new("/p/src/test/file"), false, false));
+        assert!(m.accepts(MachinePath::new("/p/src/lib"), false, false));
+        assert!(!m.accepts(MachinePath::new("/p/src/test/file"), false, false));
         m.pane = Pane::Tests;
-        assert!(m.accepts(Path::new("/p/src"), true, false));
-        assert!(m.accepts(Path::new("/p/src/test/file"), false, false));
-        assert!(!m.accepts(Path::new("/p/src/lib"), false, false));
+        assert!(m.accepts(MachinePath::new("/p/src"), true, false));
+        assert!(m.accepts(MachinePath::new("/p/src/test/file"), false, false));
+        assert!(!m.accepts(MachinePath::new("/p/src/lib"), false, false));
     }
 }

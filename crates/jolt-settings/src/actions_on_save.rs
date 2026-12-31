@@ -8,10 +8,10 @@
 //! What a project does to a file as it is saved.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{App, Global, SharedString};
+use jolt_util::machine_path::MachinePath;
 use serde_json::{Value, json};
 
 use crate::ProjectProperties;
@@ -79,7 +79,7 @@ pub struct ActionsOnSave {
 
 impl ActionsOnSave {
     /// Those of the project in a folder.
-    pub fn of(root: &Path) -> Self {
+    pub fn of(root: &MachinePath) -> Self {
         let format = ProjectProperties::get(root, FORMAT).unwrap_or_default();
         Self {
             only_changed_lines: format.get(CHANGED_LINES).and_then(Value::as_bool).unwrap_or(false),
@@ -89,7 +89,7 @@ impl ActionsOnSave {
         }
     }
 
-    pub fn save(&self, root: &Path) {
+    pub fn save(&self, root: &MachinePath) {
         let mut format = self.format.written();
         format[CHANGED_LINES] = self.only_changed_lines.into();
         ProjectProperties::set(root, FORMAT, format);
@@ -115,13 +115,13 @@ pub struct FileTypeChoice {
 
 /// The types of files that an action can run for (`addApplicableFileTypes`), which the languages' plugins know.
 #[allow(clippy::type_complexity)]
-pub struct ApplicableTypes(pub Rc<dyn Fn(&Path, TypedAction, &App) -> Vec<FileTypeChoice>>);
+pub struct ApplicableTypes(pub Rc<dyn Fn(&MachinePath, TypedAction, &App) -> Vec<FileTypeChoice>>);
 
 impl Global for ApplicableTypes {}
 
 impl ApplicableTypes {
     /// Those in a project, by their texts.
-    pub fn of(root: &Path, action: TypedAction, cx: &App) -> Vec<FileTypeChoice> {
+    pub fn of(root: &MachinePath, action: TypedAction, cx: &App) -> Vec<FileTypeChoice> {
         let mut types = cx.try_global::<Self>().map(|types| (types.0)(root, action, cx)).unwrap_or_default();
         types.sort_by_key(|file_type| file_type.text.to_lowercase());
         types

@@ -139,7 +139,7 @@ mod tests {
         let marks: Vec<_> = before.chars().enumerate().filter(|(_, c)| *c == '|').map(|(at, _)| at).collect();
         let selection = marks[0]..marks[marks.len() - 1] - (marks.len() - 1);
         let mut document = Document::from_text(&before.replace('|', ""));
-        document.set_language(std::path::Path::new("a.md"));
+        document.set_language(jolt_util::machine_path::MachinePath::new("a.md"));
         document.parse(None);
         let edit = pasting::paste(&document, selection, text, None, SmartKeysSettings::default());
         document.replace(edit.range.start, edit.range.end, &edit.text);

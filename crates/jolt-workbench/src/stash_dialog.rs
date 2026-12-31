@@ -5,14 +5,13 @@
 //! in a commit message editor with the message history button over it, and whether to keep the
 //! index and include untracked files.
 
-use std::path::Path;
-
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, size,
 };
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::ComboBox;
 use jolt_ui::form_layout::{Cell, Row, layout, layout_dialog};
+use jolt_util::machine_path::MachinePath;
 
 use crate::labeled_message::LabeledMessage;
 use crate::main_menu::git_message;
@@ -35,7 +34,7 @@ pub(crate) struct StashDialog {
 
 impl StashDialog {
     /// For the repository at `root` of the project at `project`.
-    pub fn new(project: &Path, root: &Path, branch: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(project: &MachinePath, root: &MachinePath, branch: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // `GitUIUtil.setupRootChooser`: the roots by path, the current branch beside.
         let root = cx.new(|cx| {
             let mut combo = ComboBox::new(vec![root.display().to_string().into()], 0, cx);

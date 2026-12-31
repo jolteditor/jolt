@@ -34,7 +34,7 @@ pub(super) fn needs_git(id: &str) -> bool {
 }
 
 /// The bookmarks of files selected in the Project view.
-pub(super) fn bookmark_of(files: &[PathBuf]) -> Option<BookmarkContext> {
+pub(super) fn bookmark_of(files: &[MachinePathBuf]) -> Option<BookmarkContext> {
     match files {
         [] => None,
         [file] => Some(BookmarkContext::One(Bookmark::File(file.clone()))),
@@ -80,7 +80,7 @@ impl Workbench {
     /// The files that actions act on (`VIRTUAL_FILE_ARRAY`), and whether they are the editor's: those selected in the
     /// Project view, the navigation bar, or the Commit, Structure, Bookmarks, Git or Changes tool window while it has the focus,
     /// else the selected editor's.
-    fn current_files(&self, window: &Window, cx: &App) -> (Vec<PathBuf>, bool) {
+    fn current_files(&self, window: &Window, cx: &App) -> (Vec<MachinePathBuf>, bool) {
         if self.project_view.focus_handle(cx).contains_focused(window, cx) {
             return (self.project_view.read(cx).selection(cx), false);
         }
@@ -95,7 +95,7 @@ impl Workbench {
             return (self.commit_view.read(cx).selected_files(cx), false);
         }
         if self.structure_view.focus_handle(cx).contains_focused(window, cx) {
-            return (self.structure_view.read(cx).path().map(Path::to_path_buf).into_iter().collect(), false);
+            return (self.structure_view.read(cx).path().map(MachinePath::to_path_buf).into_iter().collect(), false);
         }
         if self.bookmarks_view.focus_handle(cx).contains_focused(window, cx) {
             return (self.bookmarks_view.read(cx).selected_files(cx), false);
@@ -113,7 +113,7 @@ impl Workbench {
 
     /// The file or folder of actions on a single one (`VIRTUAL_FILE`, `SelectInContext`): in a tree of changed files the selected
     /// row's, else the first of `paths`.
-    fn current_file(&self, paths: &[PathBuf], window: &Window, cx: &App) -> Option<PathBuf> {
+    fn current_file(&self, paths: &[MachinePathBuf], window: &Window, cx: &App) -> Option<MachinePathBuf> {
         match self.focused_changes_tree(window, cx) {
             Some(tree) => tree.read(cx).lead_on_disk(cx),
             None => paths.first().cloned(),
@@ -121,14 +121,14 @@ impl Workbench {
     }
 
     /// What Reformat Code and Optimize Imports can do to files, so many of them folders, that aren't an editor's.
-    pub(super) fn layout_actions(&self, paths: &[PathBuf], folders: usize, cx: &App) -> Vec<Step> {
+    pub(super) fn layout_actions(&self, paths: &[MachinePathBuf], folders: usize, cx: &App) -> Vec<Step> {
         let servers = self.language_servers.read(cx);
         let steps = [Step::Reformat, Step::OptimizeImports].into_iter();
         steps.filter(|step| crate::layout_code::is_available(*step, paths, folders, servers, cx)).collect()
     }
 
     /// What the actions on bookmarks show for files.
-    pub(super) fn bookmark_state(&self, files: &[PathBuf], cx: &App) -> BookmarkState {
+    pub(super) fn bookmark_state(&self, files: &[MachinePathBuf], cx: &App) -> BookmarkState {
         BookmarkState::new(bookmark_of(files), self.editors.read(cx).bookmarks().read(cx))
     }
 
@@ -150,7 +150,7 @@ impl Workbench {
         let (paths, in_editor) = self.current_files(window, cx);
         let in_project_view = self.project_view.focus_handle(cx).contains_focused(window, cx);
         let editor = editors.active_path().map(|path| self.root.join(path));
-        let is_read_only = |path: &&PathBuf| editors.is_read_only(path).unwrap_or_else(|| files::is_read_only(path, cx));
+        let is_read_only = |path: &&MachinePathBuf| editors.is_read_only(path).unwrap_or_else(|| files::is_read_only(path, cx));
         let single = match paths.as_slice() {
             [path] => Some(path),
             _ => None,
@@ -186,7 +186,7 @@ impl Workbench {
     /// Runs one of the main menu's actions on the current file or on projects; false for another.
     pub(super) fn perform_file_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(path) = id.strip_prefix(PROJECT_ACTION) {
-            crate::reopen_project(PathBuf::from(path), window.window_handle(), cx);
+            crate::reopen_project(MachinePathBuf::from(path), window.window_handle(), cx);
             return true;
         }
         if crate::bookmarks::is_action(id) {
@@ -283,14 +283,14 @@ impl Workbench {
     pub(super) fn perform_with_info(
         &mut self,
         id: &str,
-        path: PathBuf,
-        selection: Vec<PathBuf>,
+        path: MachinePathBuf,
+        selection: Vec<MachinePathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let needs_git = needs_git(id);
         let id = id.to_owned();
-        let perform = move |this: &mut Self, path: PathBuf, info: FileInfo, window: &mut Window, cx: &mut Context<Self>| {
+        let perform = move |this: &mut Self, path: MachinePathBuf, info: FileInfo, window: &mut Window, cx: &mut Context<Self>| {
             let context = FileContext { selection, ..this.file_context(path, info, cx) };
             this.perform_on_file(&id, &context, window, cx);
         };
@@ -311,7 +311,7 @@ impl Workbench {
     /// Read-only and binary files, ignored folders and the project's own `.idea` stay as they are.
     fn change_formats(
         &mut self,
-        paths: Vec<PathBuf>,
+        paths: Vec<MachinePathBuf>,
         change: impl Fn(FileFormat) -> FileFormat + Send + Sync + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -323,7 +323,7 @@ impl Workbench {
     }
 
     /// The files of `paths` and those in its folders, without what is ignored.
-    fn files_under(&self, paths: Vec<PathBuf>, cx: &mut App) -> impl Future<Output = Vec<PathBuf>> + use<> {
+    fn files_under(&self, paths: Vec<MachinePathBuf>, cx: &mut App) -> impl Future<Output = Vec<MachinePathBuf>> + use<> {
         let settings = self.root.join(".idea");
         let reader = Reader::new(&self.root, cx);
         let (mut folders, mut files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| files::is_folder(path, cx));

@@ -14,13 +14,13 @@ pub(super) enum BeforeOpening {
     /// It has the tab already.
     HasTab,
     /// The path of the tab that is selected.
-    Selected(Option<PathBuf>),
+    Selected(Option<MachinePathBuf>),
     /// The selected tab, which closes for the new one.
-    Reused(PathBuf),
+    Reused(MachinePathBuf),
 }
 
 impl EditorArea {
-    pub(super) fn open_at_path(&mut self, path: PathBuf, mode: OpenMode, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_at_path(&mut self, path: MachinePathBuf, mode: OpenMode, window: &mut Window, cx: &mut Context<Self>) {
         let side = self.side();
         let before = self.before_opening(side, &path, window, cx);
         self.open_at(path, mode, before, window, cx);
@@ -28,7 +28,14 @@ impl EditorArea {
 
     /// Opens a file in the current group, or shows its tab in another one (`FileEditorManagerImpl.findExistingWindow` and
     /// `findCurrentWindow`). `before` is the current group as it was.
-    pub(super) fn open_at(&mut self, path: PathBuf, mode: OpenMode, before: BeforeOpening, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_at(
+        &mut self,
+        path: MachinePathBuf,
+        mode: OpenMode,
+        before: BeforeOpening,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let side = self.side();
         // `forceUseActiveSplitter`.
         let stays_here = !OPEN_IN_OTHER_SPLIT.is_on();
@@ -60,7 +67,7 @@ impl EditorArea {
     }
 
     /// A group before it gets a tab for `path`.
-    pub(super) fn before_opening(&self, side: usize, path: &Path, window: &Window, cx: &App) -> BeforeOpening {
+    pub(super) fn before_opening(&self, side: usize, path: &MachinePath, window: &Window, cx: &App) -> BeforeOpening {
         if self.tabs.iter().any(|tab| tab.path == path && tab.in_side(side)) {
             return BeforeOpening::HasTab;
         }
@@ -147,9 +154,9 @@ mod tests {
         for name in ["a", "b", "c", "d", "e"] {
             std::fs::write(root.join(name), format!("{name}\n")).expect("a file");
         }
-        jolt_settings::ProjectProperties::keep_in_memory(&root);
+        jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(&root));
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
-        let area = cx.add_window(|_, cx| EditorArea::new(root, cx));
+        let area = cx.add_window(|_, cx| EditorArea::new(root.into(), cx));
         (folder, area)
     }
 

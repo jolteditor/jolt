@@ -6,12 +6,11 @@
 
 //! The last searches for usages and texts, to run one of them again.
 
-use std::path::Path;
-
 use gpui::App;
 use jolt_editor::DocumentChange;
 use jolt_ui::list_popup::{ListEntry, ListItem, empty_menu};
 use jolt_ui::popup_menu::ActionTexts;
+use jolt_util::machine_path::MachinePath;
 
 use super::UsageSearch;
 
@@ -45,7 +44,7 @@ impl UsageHistory {
     }
 
     /// The places asked about follow the changes of their files.
-    pub fn document_changed(&mut self, path: &Path, change: &DocumentChange) {
+    pub fn document_changed(&mut self, path: &MachinePath, change: &DocumentChange) {
         for (search, _) in &mut self.0 {
             search.document_changed(path, change);
         }

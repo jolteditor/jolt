@@ -4,9 +4,8 @@
 
 //! Between file paths and `file:` URIs.
 
-use std::path::{Path, PathBuf};
-
 use anyhow::{Context as _, Result};
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf, WorkerPath};
 use lsp_types::Uri;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, percent_encode};
 
@@ -32,8 +31,14 @@ const ENCODED: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'@')
     .remove(b'/');
 
-pub fn path_to_uri(path: &Path) -> Result<Uri> {
-    let bytes = path_bytes(path)?;
+pub fn path_to_uri(path: &MachinePath) -> Result<Uri> {
+    let on_machine = path.on_machine();
+    let is_windows = on_machine.is_of_windows();
+    let mut bytes = on_machine.into_bytes();
+    if is_windows {
+        std::str::from_utf8(&bytes).context("the path is not Unicode")?;
+        bytes.iter_mut().filter(|byte| **byte == b'\\').for_each(|byte| *byte = b'/');
+    }
     uri_text(&bytes).parse().with_context(|| format!("no URI for {}", path.display()))
 }
 
@@ -51,7 +56,8 @@ fn uri_text(path: &[u8]) -> String {
 }
 
 /// The path of a `file:` URI; none for another scheme.
-pub fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
+/// The path that a server on `machine` means.
+pub fn uri_to_path(uri: &Uri, machine: &Machine) -> Option<MachinePathBuf> {
     let rest = uri.as_str().strip_prefix(SCHEME)?;
     let (host, path) = match rest.strip_prefix("//") {
         Some(rest) => rest.split_at(rest.find('/')?),
@@ -60,44 +66,24 @@ pub fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
     let path: Vec<u8> = percent_decode_str(path).collect();
     // RFC 8089 reads the host `localhost` as this computer.
     if host.is_empty() || host.eq_ignore_ascii_case("localhost") {
-        bytes_path(path)
+        Some(bytes_path(path, machine))
     } else {
-        bytes_path([b"//", host.as_bytes(), &path].concat())
+        Some(bytes_path([b"//", host.as_bytes(), &path].concat(), machine))
     }
 }
 
-#[cfg(unix)]
-fn path_bytes(path: &Path) -> Result<Vec<u8>> {
-    use std::os::unix::ffi::OsStrExt as _;
-    Ok(path.as_os_str().as_bytes().to_vec())
-}
-
-#[cfg(unix)]
-fn bytes_path(bytes: Vec<u8>) -> Option<PathBuf> {
-    use std::os::unix::ffi::OsStringExt as _;
-    Some(std::ffi::OsString::from_vec(bytes).into())
-}
-
-#[cfg(not(unix))]
-fn path_bytes(path: &Path) -> Result<Vec<u8>> {
-    Ok(path.to_str().context("the path is not Unicode")?.replace('\\', "/").into_bytes())
-}
-
-#[cfg(not(unix))]
-fn bytes_path(bytes: Vec<u8>) -> Option<PathBuf> {
-    let path = String::from_utf8(bytes).ok()?;
-    let mut path = match path.as_bytes() {
-        [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => path[1..].to_string(),
-        _ => path,
-    };
-    // Windows ignores the drive's case, but `Path` doesn't.
-    if path.as_bytes().get(1) == Some(&b':') {
+fn bytes_path(mut path: Vec<u8>, machine: &Machine) -> MachinePathBuf {
+    let has_drive = matches!(path[..], [b'/', drive, b':', ..] if drive.is_ascii_alphabetic());
+    let is_windows = if *machine == Machine::Local { cfg!(windows) } else { has_drive || path.starts_with(b"//") };
+    if is_windows && has_drive {
+        path.remove(0);
+        // Windows ignores the drive's case, but `Path` doesn't.
         path[..1].make_ascii_uppercase();
     }
-    Some(path.replace('/', "\\").into())
+    MachinePathBuf::on(machine, &if is_windows { WorkerPath::of_windows(path) } else { WorkerPath::of_unix(path) })
 }
 
-pub(crate) fn uri_of(path: &Path) -> Option<Uri> {
+pub(crate) fn uri_of(path: &MachinePath) -> Option<Uri> {
     path_to_uri(path).inspect_err(|error| log::warn!("{error:#}")).ok()
 }
 
@@ -117,9 +103,20 @@ mod tests {
     #[test]
     fn paths_round_trip() {
         for path in ["/a b/c#d%.rs", "/é/[x]/𝄞?.py", "/a+b&c=d@e"] {
-            assert_eq!(uri_to_path(&path_to_uri(Path::new(path)).unwrap()), Some(path.into()));
+            assert_eq!(uri_to_path(&path_to_uri(MachinePath::new(path)).unwrap(), &Machine::Local), Some(path.into()));
         }
-        assert_eq!(uri_to_path(&"file://localhost/a".parse().unwrap()), Some("/a".into()));
-        assert_eq!(uri_to_path(&"untitled:a".parse().unwrap()), None);
+        assert_eq!(uri_to_path(&"file://localhost/a".parse().unwrap(), &Machine::Local), Some("/a".into()));
+        assert_eq!(uri_to_path(&"untitled:a".parse().unwrap(), &Machine::Local), None);
+    }
+
+    #[test]
+    fn what_a_server_elsewhere_means_is_there() {
+        let machine = Machine::Server("box".into());
+        let path = |uri: &str| uri_to_path(&uri.parse().unwrap(), &machine).unwrap();
+        assert_eq!(path("file:///home/me/a%20b.rs"), MachinePath::new("ssh://box/home/me/a b.rs"));
+        assert_eq!(path("file:///c%3A/a.rs"), MachinePath::new(r"ssh://box/C:\a.rs"));
+        for text in ["file:///home/me/a%20b.rs", "file:///c%3A/a.rs"] {
+            assert_eq!(path_to_uri(&path(text)).unwrap().as_str(), text);
+        }
     }
 }

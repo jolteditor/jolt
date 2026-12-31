@@ -5,10 +5,10 @@
 
 //! Documents: file text in a rope, so editing and line lookup stay cheap however large the file.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use jolt_syntax::{Language, Span, Syntax};
+use jolt_util::machine_path::MachinePath;
 use ropey::Rope;
 
 use crate::charset::{Charset, Detected};
@@ -42,7 +42,7 @@ pub struct Document {
     /// The syntax tree, for a text in a known language (`set_language`).
     syntax: Option<Syntax>,
     /// The name of the file it was given (`set_language`).
-    path: Option<Arc<Path>>,
+    path: Option<Arc<MachinePath>>,
     /// Whether it is a live template's text, whose variables no language knows.
     is_template: bool,
     /// What is asked for that file.
@@ -261,7 +261,7 @@ impl Document {
     }
 
     /// The same without what is asked for the file's code style.
-    pub fn set_file(&mut self, path: &Path) {
+    pub fn set_file(&mut self, path: &MachinePath) {
         self.path = Some(path.into());
         let language = Language::for_path(path).filter(|_| self.language_features);
         if self.syntax.as_ref().map(|syntax| syntax.language().name) != language.map(|language| language.name) {
@@ -271,7 +271,7 @@ impl Document {
 
     /// Takes the language of the file at `path` (its `FileType`), if it is small enough for
     /// language features. Parses nothing yet.
-    pub fn set_language(&mut self, path: &Path) {
+    pub fn set_language(&mut self, path: &MachinePath) {
         self.set_file(path);
         self.style = crate::code_style::of(path);
         self.indents = LineColumns::indents();
@@ -292,7 +292,7 @@ impl Document {
     }
 
     /// The file's path as it was given with its language.
-    pub fn path(&self) -> Option<&Path> {
+    pub fn path(&self) -> Option<&MachinePath> {
         self.path.as_deref()
     }
 
@@ -561,7 +561,7 @@ pub enum Opened {
     Error(String),
 }
 
-pub fn open(path: &Path) -> Opened {
+pub fn open(path: &std::path::Path) -> Opened {
     let size = match std::fs::metadata(path) {
         Ok(meta) => meta.len(),
         Err(error) => return Opened::Error(error.to_string()),
@@ -570,13 +570,13 @@ pub fn open(path: &Path) -> Opened {
         return Opened::TooLarge { size };
     }
     match std::fs::read(path) {
-        Ok(bytes) => opened(&bytes, path),
+        Ok(bytes) => opened(&bytes, MachinePath::new(path)),
         Err(error) => Opened::Error(error.to_string()),
     }
 }
 
 /// The same for what has been read of a file named as `path` is.
-pub fn opened(bytes: &[u8], path: &Path) -> Opened {
+pub fn opened(bytes: &[u8], path: &MachinePath) -> Opened {
     if bytes.len() as u64 > CONTENT_LOAD_LIMIT {
         return Opened::TooLarge { size: bytes.len() as u64 };
     }
@@ -584,7 +584,7 @@ pub fn opened(bytes: &[u8], path: &Path) -> Opened {
 }
 
 /// Whether the texts of files with this path may say what encoding they are in.
-pub fn may_declare_charset(path: &Path) -> bool {
+pub fn may_declare_charset(path: &MachinePath) -> bool {
     crate::charset::has_declarations(Language::for_path(path).map(|language| language.name))
 }
 
@@ -733,14 +733,14 @@ impl FileFormat {
 
 /// `LoadTextUtil.getTextByBinaryPresentation`: the text of the file at `path`, or none if it isn't one. Heterogeneous endings
 /// stay until they are converted.
-pub fn decode(bytes: &[u8], path: &Path) -> Option<Document> {
+pub fn decode(bytes: &[u8], path: &MachinePath) -> Option<Document> {
     let mut document = read(bytes, path, crate::charset::expected(path))?;
     document.set_language(path);
     Some(document)
 }
 
 /// The same for a file of which this is `expected`, without what is asked for its code style.
-pub fn read(bytes: &[u8], path: &Path, expected: crate::charset::Expected) -> Option<Document> {
+pub fn read(bytes: &[u8], path: &MachinePath, expected: crate::charset::Expected) -> Option<Document> {
     let language = Language::for_path(path).map(|language| language.name);
     let reading = crate::charset::detect(bytes, language, expected)?;
     let mut document = decode_in(bytes, reading.charset);
@@ -750,7 +750,7 @@ pub fn read(bytes: &[u8], path: &Path, expected: crate::charset::Expected) -> Op
 }
 
 /// The same for the content that the file had in a revision.
-pub fn read_revision(bytes: &[u8], path: &Path, expected: crate::charset::Expected) -> Document {
+pub fn read_revision(bytes: &[u8], path: &MachinePath, expected: crate::charset::Expected) -> Document {
     let language = Language::for_path(path).map(|language| language.name);
     decode_in(bytes, crate::charset::of_revision(bytes, language, expected.charset, expected.of_type))
 }
@@ -852,7 +852,7 @@ mod format_tests {
                 charset.name(),
                 document.contents()
             );
-            decode(&bytes, Path::new(["a.txt", "a.html", "a.py", "a.properties"].choose(&mut random).expect("a name")));
+            decode(&bytes, MachinePath::new(["a.txt", "a.html", "a.py", "a.properties"].choose(&mut random).expect("a name")));
         }
     }
 
@@ -863,7 +863,7 @@ mod format_tests {
             for endings in [Endings::Lf, Endings::Crlf, Endings::Cr] {
                 let format = FileFormat { charset, bom, endings };
                 let bytes = format.encode(&doc);
-                let reread = decode(&bytes, Path::new("")).unwrap();
+                let reread = decode(&bytes, MachinePath::new("")).unwrap();
                 assert_eq!(reread.format, format);
                 assert!(reread.same_text(&doc) && reread.misread.is_none());
             }
@@ -872,12 +872,12 @@ mod format_tests {
     #[test]
     fn mixed_and_invalid() {
         let bytes = b"first\r\nsecond\nthird\r";
-        let doc = decode(bytes, Path::new("")).unwrap();
+        let doc = decode(bytes, MachinePath::new("")).unwrap();
         assert_eq!(doc.format.encode(&doc), bytes);
-        assert!(decode(b"a\0b", Path::new("")).is_none());
+        assert!(decode(b"a\0b", MachinePath::new("")).is_none());
         // Half a character after a byte order mark.
         for cut in [&[0xfe, 0xff, 0][..], &[0xff, 0xfe, 0, 0xd8], &[0xff]] {
-            let document = decode(cut, Path::new("")).unwrap();
+            let document = decode(cut, MachinePath::new("")).unwrap();
             assert_eq!((document.contents().as_str(), document.misread.as_deref()), ("\u{fffd}", Some(cut)));
         }
     }
@@ -896,7 +896,7 @@ mod format_tests {
     fn written_as_the_text_says() {
         let written = |text: &str, name: &str, charset| {
             let mut document = Document::from_text(text);
-            document.set_language(Path::new(name));
+            document.set_language(MachinePath::new(name));
             FileFormat { charset, ..Default::default() }.for_writing(&document).charset.name()
         };
         let xml = |charset: &str, text: &str| format!("<?xml version=\"1.0\" encoding=\"{charset}\"?><a>{text}</a>");

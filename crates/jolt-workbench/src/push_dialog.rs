@@ -26,7 +26,6 @@
 //! they have to be fetched to be known, the button is Fetch.
 
 use std::cell::Cell;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -54,6 +53,7 @@ use jolt_ui::text_icon::TextIcon;
 use jolt_ui::tool_window_balloon::MessageType;
 use jolt_ui::tree::{CellState, NodeEditor, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow, TreeStyle};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics};
+use jolt_util::machine_path::MachinePathBuf;
 
 use crate::changes_tree::with_view_options;
 use crate::commit_changes_browser::CommitChangesBrowser;
@@ -247,7 +247,7 @@ impl PushSource {
 #[derive(Clone)]
 pub(crate) struct PushRequest {
     /// The project's root.
-    pub project: PathBuf,
+    pub project: MachinePathBuf,
     pub source: PushSource,
     pub target: PushTarget,
     /// `shouldSetUpstream`: a new branch for a source, a branch itself, that tracks none yet, or one that it was said to track.
@@ -326,7 +326,7 @@ enum PushNode {
 
 pub(crate) struct PushDialog {
     repository: Repository,
-    root: PathBuf,
+    root: MachinePathBuf,
     source: Option<PushSource>,
     /// Whether `source` is the current branch.
     current_source: bool,
@@ -393,7 +393,7 @@ impl PushDialog {
     pub fn new(
         repository: Repository,
         info: GitInfo,
-        root: PathBuf,
+        root: MachinePathBuf,
         source: Option<PushSource>,
         target: Option<PushTarget>,
         window: &mut Window,
@@ -1643,6 +1643,8 @@ fn commit_tooltip(commit: &Commit, cx: &App) -> SharedString {
 
 #[cfg(test)]
 mod tests {
+    use jolt_util::machine_path::MachinePath;
+
     use super::*;
     use crate::test_support::{on_worker, wait};
 
@@ -1712,14 +1714,14 @@ mod tests {
         use crate::test_support::{commit, git, repository};
         let (folder, repository) = repository(&[("a.txt", "a")]);
         let root = repository.root();
-        jolt_settings::ProjectProperties::keep_in_memory(root);
+        jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(root));
         for branch in ["one/main", "one/topic", "two/other"] {
-            git(root, &["update-ref", &format!("refs/remotes/{branch}"), "HEAD"]);
+            git(MachinePath::new(root), &["update-ref", &format!("refs/remotes/{branch}"), "HEAD"]);
         }
-        git(root, &["remote", "add", "one", "nowhere-1"]);
-        git(root, &["remote", "add", "two", "nowhere-2"]);
-        git(root, &["branch", "-q", "--set-upstream-to=one/main"]);
-        commit(root, &[("a.txt", "b")], "second");
+        git(MachinePath::new(root), &["remote", "add", "one", "nowhere-1"]);
+        git(MachinePath::new(root), &["remote", "add", "two", "nowhere-2"]);
+        git(MachinePath::new(root), &["branch", "-q", "--set-upstream-to=one/main"]);
+        commit(MachinePath::new(root), &[("a.txt", "b")], "second");
         (folder, repository)
     }
 
@@ -1743,7 +1745,7 @@ mod tests {
         });
         let root = repository.root().to_owned();
         let (repository, info) = with_info(&repository, cx);
-        let (dialog, mut cx) = cx.add_window_view(|window, cx| PushDialog::new(repository, info, root, None, None, window, cx));
+        let (dialog, mut cx) = cx.add_window_view(|window, cx| PushDialog::new(repository, info, root.into(), None, None, window, cx));
         let cx = &mut cx;
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked_with_frame();
@@ -1823,7 +1825,7 @@ mod tests {
         });
         let root = repository.root().to_owned();
         let at = on_worker(&repository, cx);
-        let hash = |revision: &str| git(&root, &["rev-parse", revision]);
+        let hash = |revision: &str| git(MachinePath::new(&root), &["rev-parse", revision]);
         let known = hash("origin/work");
 
         // What is known without asking.
@@ -1843,7 +1845,7 @@ mod tests {
 
         let (dialog, mut cx) = {
             let ((repository, info), root) = (with_info(&repository, cx), root.clone());
-            cx.add_window_view(|window, cx| PushDialog::new(repository, info, root, None, None, window, cx))
+            cx.add_window_view(|window, cx| PushDialog::new(repository, info, root.into(), None, None, window, cx))
         };
         let cx = &mut cx;
         cx.update(|window, _| window.activate_window());
@@ -1911,12 +1913,12 @@ mod tests {
         let mut question = gpui::VisualTestContext::from_window(question, cx);
         question.dispatch_action(jolt_ui::dialog::ConfirmDialog);
         assert_eq!(dialog.update(cx, |this, _| this.take_outcome()), Some(PushOutcome::Push { force: true }));
-        push_targets::force_silently(&root, &target);
+        push_targets::force_silently(MachinePath::new(&root), &target);
         assert!(perform(1, cx));
         assert_eq!(dialog.update(cx, |this, _| this.take_outcome()), Some(PushOutcome::Push { force: true }));
 
         // Where fetching fails the remote is to decide.
-        git(&root, &["remote", "set-url", "origin", "nowhere"]);
+        git(MachinePath::new(&root), &["remote", "set-url", "origin", "nowhere"]);
         dialog.update(cx, |this, _| this.divergence.clone_from(&required));
         assert_eq!(enabled(cx), fetch_first);
         assert!(!perform(0, cx));
@@ -1957,7 +1959,7 @@ mod tests {
         let (root, refs, remotes) = (repository.root().to_owned(), repository.refs().unwrap(), repository.remotes().unwrap());
         let push = |branch: &str, remote: &str| {
             let request = PushRequest {
-                project: root.clone(),
+                project: root.clone().into(),
                 source: PushSource::Branch("main".into()),
                 target: PushTarget::named(remote, branch, &refs),
                 set_upstream: false,
@@ -1966,7 +1968,7 @@ mod tests {
                 tracked_target: false,
                 current_source: true,
             };
-            wait(crate::push_targets::remember(&root, &at, &request), cx);
+            wait(crate::push_targets::remember(MachinePath::new(&root), &at, &request), cx);
         };
         push("other", "one");
         push("review", "one");
@@ -1974,7 +1976,8 @@ mod tests {
         // The proposed one isn't kept.
         push("main", "one");
         let suggested = |source: &str, remote: &str| {
-            let values = cx.update(|cx| crate::push_targets::suggested(&root, &at, Some(source), remote, &refs, &remotes, cx));
+            let values =
+                cx.update(|cx| crate::push_targets::suggested(MachinePath::new(&root), &at, Some(source), remote, &refs, &remotes, cx));
             let shown = |value: jolt_editor::FieldValue| format!("{}{}", value.text, if value.icon.is_some() { "*" } else { "" });
             values.into_iter().map(shown).collect::<Vec<_>>().join(" ")
         };

@@ -1,5 +1,6 @@
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use jolt_actions::customization::CustomActionsSchema;
+use jolt_util::machine_path::MachinePath;
 
 use super::*;
 
@@ -222,12 +223,12 @@ fn an_icon_is_chosen_for_an_action(cx: &mut TestAppContext) {
         // A file that is no icon, and one that isn't there.
         std::fs::write(folder.join("text.svg"), "text").expect("written");
         for name in ["text.svg", "none.svg"] {
-            chooser.add_file(&folder.join(name), cx);
+            chooser.add_file(MachinePath::new(&folder.join(name)), cx);
             assert_eq!(chooser.selected(cx).map(|info| info.text.as_ref()), Some(name));
             assert!(!chooser.validate(cx));
         }
         std::fs::write(folder.join("own.svg"), r#"<svg width="16" height="16"><path d="M0 0H16V16Z"/></svg>"#).expect("written");
-        chooser.add_file(&folder.join("own.svg"), cx);
+        chooser.add_file(MachinePath::new(&folder.join("own.svg")), cx);
         assert!(chooser.validate(cx));
     });
     let own = chooser.read_with(&shown.cx, |chooser, cx| chooser.selected(cx).cloned()).expect("the file");

@@ -481,7 +481,7 @@ mod tests {
     fn the_end_of_blank_lines(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
         let mut document = Document::from_text("class A {\n    void f() {\n\n         \n        int a;\n    }\n}");
-        document.set_language(std::path::Path::new("A.java"));
+        document.set_language(jolt_util::machine_path::MachinePath::new("A.java"));
         let window = cx.add_window(|window, cx| Editor::new(Arc::new(document), window, cx));
         let update = |editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
             let before = editor.document.contents();

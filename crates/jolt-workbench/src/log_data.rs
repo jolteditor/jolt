@@ -6,11 +6,11 @@
 //! What every view that shows commits knows of the log of the project's repository (`VcsLogData`): its references, and whether it
 //! is being read. The project's worker has the commits. It reads them while someone watches the log.
 
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{Context, SharedString};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use jolt_protocol::{GitLogState, RefreshGitLog, WatchGitLog};
 use jolt_vcs_log::LogRefs;
@@ -26,7 +26,7 @@ pub(crate) enum LogDataEvent {
 }
 
 pub(crate) struct LogData {
-    project_root: PathBuf,
+    project_root: MachinePathBuf,
     repository: Option<Repository>,
     state: GitLogState,
     refs: Arc<LogRefs>,
@@ -41,7 +41,7 @@ pub(crate) struct LogData {
 impl gpui::EventEmitter<LogDataEvent> for LogData {}
 
 impl LogData {
-    pub(crate) fn new(project_root: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(project_root: MachinePathBuf, cx: &mut Context<Self>) -> Self {
         cx.observe_global::<workers::NewSession>(|this, cx| {
             let was_read = this.watching.is_some() || this.reading() > 0;
             // The next worker counts its states anew.
@@ -64,7 +64,7 @@ impl LogData {
     }
 
     /// The folder that the repository was looked for in.
-    pub(crate) fn project_root(&self) -> &Path {
+    pub(crate) fn project_root(&self) -> &MachinePath {
         &self.project_root
     }
 

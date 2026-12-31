@@ -21,7 +21,6 @@ mod menus;
 mod settings_popup;
 
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{Context, Entity, Pixels, SharedString, Subscription, Window, div, prelude::*, px};
@@ -36,6 +35,7 @@ use jolt_ui::diff_status::DiffStatus;
 use jolt_ui::editor_hint::EditorHint;
 use jolt_ui::popup_menu::{ActionTexts, ContextMenu};
 use jolt_ui::{ActionButton, ActiveTheme, PerformAction};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::change_diff::{ChangeRequest, Revision};
 use crate::diff_viewer::{ChangeList, Copying, DiffSide, DiffTitle, INCLUDE, INCLUDE_WHOLE, RevisionLabel, SimpleDiffViewer, Start};
@@ -55,7 +55,7 @@ pub(super) struct ChainPlace {
     /// The files counter's place and count (`change_diff::counter`), none for one that isn't in a chain of changes.
     pub counter: Option<(usize, usize)>,
     /// Each side's file, which Jump to Source opens.
-    pub source_paths: [Option<PathBuf>; 2],
+    pub source_paths: [Option<MachinePathBuf>; 2],
     /// The change's change list, if it is of one.
     pub change_list: ChangeList,
     /// What taking a side's text is called there (`ChangeRequest::accept_texts`).
@@ -65,7 +65,7 @@ pub(super) struct ChainPlace {
     /// What the titles have the revisions in.
     pub label: RevisionLabel,
     /// Each side's revision of its file, whose lines can be annotated.
-    pub revisions: [Option<(Revision, PathBuf)>; 2],
+    pub revisions: [Option<(Revision, MachinePathBuf)>; 2],
     /// Whose settings it has.
     pub settings: DiffPlace,
 }
@@ -101,7 +101,7 @@ impl gpui::EventEmitter<CompareWithClipboard> for ClipboardDiff {}
 pub(super) struct SideText {
     pub shown: DiffSide,
     /// The file it is the text of.
-    pub path: Option<PathBuf>,
+    pub path: Option<MachinePathBuf>,
     /// The line that the comparison starts at.
     pub caret_line: usize,
 }
@@ -109,7 +109,7 @@ pub(super) struct SideText {
 /// Emitted to open a side's file (`Diff.OpenInEditor`).
 #[derive(Clone)]
 pub(super) struct JumpToSource {
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     /// The place in the file, or in `text` if the side shows another one, which the file's present text is then compared with.
     pub place: Position,
     pub text: Option<String>,
@@ -135,7 +135,7 @@ pub(super) struct ClipboardDiff {
     chain: Option<(usize, usize)>,
     viewer: Entity<SimpleDiffViewer>,
     /// Each side's file, which Jump to Source opens (its content's navigatable), if it has one.
-    source_paths: [Option<PathBuf>; 2],
+    source_paths: [Option<MachinePathBuf>; 2],
     change_list: ChangeList,
     /// The files counter's place and count: the shown change's group in the chain.
     counter: Option<(usize, usize)>,
@@ -143,7 +143,7 @@ pub(super) struct ClipboardDiff {
     /// next press moves to that file (`DiffIterationState`).
     crossing: Option<bool>,
     /// Each side's revision of a file, if that is what it shows.
-    revisions: [Option<(Revision, PathBuf)>; 2],
+    revisions: [Option<(Revision, MachinePathBuf)>; 2],
     /// Whether it is part of a dialog.
     in_dialog: bool,
     menu: ContextMenu,
@@ -194,7 +194,7 @@ impl ClipboardDiff {
 
     /// `CompareClipboardWithSelectionAction`: the clipboard's text, which can be changed, against
     /// the editor's document, or its selection.
-    pub fn new(path: &Path, editor: &Entity<jolt_editor::Editor>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(path: &MachinePath, editor: &Entity<jolt_editor::Editor>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (start, end) = editor.read(cx).selected_range();
         let selection = (start < end).then_some(start..end);
         let title = SideText::title(Some(path), selection.is_some(), cx);
@@ -213,7 +213,7 @@ impl ClipboardDiff {
         let clipboard = jolt_ui::clipboard::item(cx).and_then(|item| item.text()).unwrap_or_default();
         let left_title = DiffTitle { revision: text("diff.content.clipboard.content.title", &[]).to_string(), ..Default::default() };
         let left = DiffSide::text(clipboard, true, left_title);
-        let title = match path.as_deref().and_then(Path::file_name) {
+        let title = match path.as_deref().and_then(MachinePath::file_name) {
             Some(name) => text("diff.clipboard.vs.editor.dialog.title.with.filename", &[&name.to_string_lossy()]),
             None => text("diff.clipboard.vs.editor.dialog.title", &[]),
         };
@@ -230,14 +230,14 @@ impl ClipboardDiff {
 
     /// Two open files, each side following its editor.
     pub fn files(
-        path: &std::path::Path,
+        path: &jolt_util::machine_path::MachinePath,
         editor: &Entity<jolt_editor::Editor>,
-        other: &std::path::Path,
+        other: &jolt_util::machine_path::MachinePath,
         source: &Entity<jolt_editor::Editor>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let name = |path: &std::path::Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = |path: &jolt_util::machine_path::MachinePath| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let left = DiffSide::document(source, DiffTitle { revision: other.display().to_string(), ..Default::default() });
         let right_title = format!("{} ({})", name(path), path.parent().unwrap_or(path).display());
         let right = DiffSide::document(editor, DiffTitle { revision: right_title, ..Default::default() });
@@ -266,7 +266,7 @@ impl ClipboardDiff {
     /// `LineStatusMarkerPopupActions.showDiff`: the lines of a change, and one more at each end, in the last commit's text
     /// `base` and in the document `editor` shows.
     pub fn range(
-        path: &std::path::Path,
+        path: &jolt_util::machine_path::MachinePath,
         base: &str,
         editor: &Entity<jolt_editor::Editor>,
         range: jolt_editor::line_status::LineStatusRange,
@@ -348,7 +348,7 @@ impl ClipboardDiff {
     }
 
     /// The revisions its sides show whole.
-    pub(crate) fn revisions(&self) -> &[Option<(Revision, PathBuf)>; 2] {
+    pub(crate) fn revisions(&self) -> &[Option<(Revision, MachinePathBuf)>; 2] {
         &self.revisions
     }
 

@@ -20,12 +20,12 @@ const FRAME: std::time::Duration = std::time::Duration::from_millis(16);
 
 impl EditorArea {
     /// The file whose tab shows `editor`.
-    pub(super) fn path_of(&self, editor: &Entity<Editor>) -> Option<PathBuf> {
+    pub(super) fn path_of(&self, editor: &Entity<Editor>) -> Option<MachinePathBuf> {
         let shows = |content: &TabContent| matches!(content, TabContent::Editor(e) if e == editor);
         self.tabs.iter().find(|tab| shows(&tab.content) || tab.mirrors.values().any(shows)).map(|tab| tab.path.clone())
     }
 
-    pub(crate) fn active_editor(&self) -> Option<(PathBuf, Entity<Editor>)> {
+    pub(crate) fn active_editor(&self) -> Option<(MachinePathBuf, Entity<Editor>)> {
         let tab = self.tabs.get(self.active?)?;
         let TabContent::Editor(editor) = &tab.content else { return None };
         Some((tab.path.clone(), editor.clone()))
@@ -75,7 +75,7 @@ impl EditorArea {
     }
 
     /// Notes where the text of the active editor changed.
-    pub(super) fn note_change(&mut self, path: &Path, cx: &App) {
+    pub(super) fn note_change(&mut self, path: &MachinePath, cx: &App) {
         self.history.edited(path);
         if let Some(place) = self.place(cx).filter(|place| place.path == path) {
             self.places.changed(place);
@@ -99,7 +99,7 @@ impl EditorArea {
     }
 
     /// The files edited lately.
-    pub(crate) fn edited_files(&self) -> std::collections::HashSet<PathBuf> {
+    pub(crate) fn edited_files(&self) -> std::collections::HashSet<MachinePathBuf> {
         self.places.change_places().map(|place| place.path.clone()).collect()
     }
 
@@ -178,7 +178,7 @@ impl EditorArea {
     pub(crate) fn scroll_and_show_change(
         &mut self,
         editor: &Entity<Editor>,
-        path: &Path,
+        path: &MachinePath,
         range: LineStatusRange,
         window: &mut Window,
         cx: &mut Context<Self>,

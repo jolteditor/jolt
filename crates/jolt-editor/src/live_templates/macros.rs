@@ -140,7 +140,7 @@ pub(crate) struct Surroundings {
     pub owners: Owners,
     pub selection: Option<String>,
     pub clipboard: String,
-    pub path: std::path::PathBuf,
+    pub path: jolt_util::machine_path::MachinePathBuf,
     pub line: usize,
     pub line_comment: Option<&'static str>,
     pub block_comment: Option<(&'static str, &'static str)>,
@@ -730,8 +730,11 @@ fn parameters_of(sort: &str, index: usize) -> Option<String> {
 impl Surroundings {
     /// What is around a place of a document.
     pub fn new(doc: &Document, at: usize) -> Self {
-        let mut found =
-            Self { path: doc.path().map(std::path::Path::to_path_buf).unwrap_or_default(), line: doc.position_of(at).0, ..Self::default() };
+        let mut found = Self {
+            path: doc.path().map(jolt_util::machine_path::MachinePath::to_path_buf).unwrap_or_default(),
+            line: doc.position_of(at).0,
+            ..Self::default()
+        };
         if let Some(syntax) = doc.syntax() {
             let byte = doc.rope().char_to_byte(at);
             let typing = syntax.language().typing();

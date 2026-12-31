@@ -195,7 +195,7 @@ impl ClipboardDiff {
     }
 
     /// The file whose text a side shows, in whichever revision.
-    fn path_of(&self, side: usize) -> Option<std::path::PathBuf> {
+    fn path_of(&self, side: usize) -> Option<jolt_util::machine_path::MachinePathBuf> {
         self.revisions[side].as_ref().map(|(_, path)| path.clone())
     }
 
@@ -268,7 +268,7 @@ impl SideText {
     }
 
     /// `DiffRequestFactoryImpl.getContentTitle` for a file's text, or "Editor", and whether it is of a selection.
-    pub(super) fn title(path: Option<&std::path::Path>, is_selection: bool, cx: &App) -> DiffTitle {
+    pub(super) fn title(path: Option<&jolt_util::machine_path::MachinePath>, is_selection: bool, cx: &App) -> DiffTitle {
         let title = match path {
             Some(path) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();

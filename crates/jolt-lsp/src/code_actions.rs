@@ -12,8 +12,8 @@
 //! (`textDocument/codeAction`), and the edits they make.
 
 use std::ops::Range;
-use std::path::Path;
 
+use jolt_util::machine_path::{Machine, MachinePath};
 use lsp_types::*;
 use ropey::Rope;
 use serde_json::Value;
@@ -100,10 +100,10 @@ struct Found {
 }
 
 impl Found {
-    fn read(mut value: Value) -> Result<Self, String> {
+    fn read(mut value: Value, machine: &Machine) -> Result<Self, String> {
         let edit = value.as_object_mut().and_then(|action| action.remove("edit")).filter(|edit| !edit.is_null());
         let action = serde_json::from_value(value).map_err(|error| error.to_string())?;
-        Ok(Self { action, changes: edit.map(file_changes) })
+        Ok(Self { action, changes: edit.map(|edit| file_changes(edit, machine)) })
     }
 
     fn changes(&self) -> &[FileChange] {
@@ -149,7 +149,7 @@ impl Client {
     /// Asks for what can be done of `kinds` with the characters `range` of an open file (`requestCodeActions`).
     pub fn actions_of(
         &self,
-        path: &Path,
+        path: &MachinePath,
         range: Range<usize>,
         kinds: &'static [&'static str],
     ) -> Option<impl Future<Output = Result<ActionsOfKind, Failure>> + Send + use<>> {
@@ -182,7 +182,7 @@ impl Client {
     /// Asks for the fixes of a problem in an open file, if the server has any to give.
     pub fn quick_fixes(
         &self,
-        path: &Path,
+        path: &MachinePath,
         diagnostic: &Highlighting<Diagnostic>,
     ) -> Option<impl Future<Output = Vec<Action>> + Send + use<>> {
         self.action_kinds()?.is_none_or(|kinds| kinds.iter().any(is_quick_fix)).then_some(())?;
@@ -247,7 +247,7 @@ impl Client {
     }
 
     /// Asks for what else can be done with the characters `range` of an open file.
-    pub fn intentions(&self, path: &Path, range: Range<usize>) -> Option<impl Future<Output = Vec<Action>> + Send + use<>> {
+    pub fn intentions(&self, path: &MachinePath, range: Range<usize>) -> Option<impl Future<Output = Vec<Action>> + Send + use<>> {
         self.action_kinds()?.is_none_or(|kinds| kinds.iter().any(|kind| !is_quick_fix(kind))).then_some(())?;
         let text = self.text(path)?;
         let context = CodeActionContext { trigger_kind: Some(CodeActionTriggerKind::AUTOMATIC), ..CodeActionContext::default() };
@@ -263,7 +263,7 @@ impl Client {
     }
 
     /// Asks how to do this to an open file; none if it needs nothing.
-    fn source_action(&self, path: &Path, action: SourceAction) -> Option<impl Future<Output = Option<Action>> + Send + use<>> {
+    fn source_action(&self, path: &MachinePath, action: SourceAction) -> Option<impl Future<Output = Option<Action>> + Send + use<>> {
         self.has_source_action(action).then_some(())?;
         let context = CodeActionContext {
             diagnostics: Vec::new(),
@@ -281,7 +281,7 @@ impl Client {
 
     fn code_actions(
         &self,
-        path: &Path,
+        path: &MachinePath,
         range: lsp_types::Range,
         context: CodeActionContext,
     ) -> Option<impl Future<Output = Vec<Found>> + Send + use<>> {
@@ -291,7 +291,7 @@ impl Client {
 
     fn asked_actions(
         &self,
-        path: &Path,
+        path: &MachinePath,
         range: lsp_types::Range,
         context: CodeActionContext,
     ) -> Option<impl Future<Output = Result<Vec<Found>, Failure>> + Send + use<>> {
@@ -302,9 +302,10 @@ impl Client {
             work_done_progress_params: WorkDoneProgressParams::default(),
             partial_result_params: PartialResultParams::default(),
         });
+        let machine = self.machine();
         Some(async move {
             let found = response.await?.unwrap_or_default();
-            let read = |value| Found::read(value).inspect_err(|error| log::warn!("codeAction: {error}")).ok();
+            let read = |value| Found::read(value, &machine).inspect_err(|error| log::warn!("codeAction: {error}")).ok();
             Ok(found.into_iter().filter_map(read).collect())
         })
     }
@@ -324,7 +325,7 @@ impl Client {
     /// Asks for the changes that doing this to an open file makes, and a command to run after them; neither if it needs nothing.
     pub fn source_changes(
         &self,
-        path: &Path,
+        path: &MachinePath,
         action: SourceAction,
     ) -> Option<impl Future<Output = Result<(Vec<FileChange>, Option<Command>), String>> + Send + use<>> {
         let asked = self.source_action(path, action)?;
@@ -344,11 +345,11 @@ impl Client {
         );
         // One with an edit, or a command alone, is complete.
         let asked = (resolves && action.changes.is_none()).then(|| self.request::<ResolveAction>(action.action.clone()));
-        let client = self.clone();
+        let (client, machine) = (self.clone(), self.machine());
         async move {
             let (command, changes) = match asked {
                 Some(asked) => {
-                    let found = Found::read(asked.await.map_err(|error| error.to_string())?)?;
+                    let found = Found::read(asked.await.map_err(|error| error.to_string())?, &machine)?;
                     let command = match found.action {
                         CodeActionOrCommand::CodeAction(action) => action.command,
                         CodeActionOrCommand::Command(command) => Some(command),
@@ -375,7 +376,7 @@ impl Client {
     pub fn changed_text(
         &self,
         action: Action,
-        path: &Path,
+        path: &MachinePath,
         plain: fn(&str) -> String,
     ) -> impl Future<Output = Option<String>> + Send + use<> {
         let (text, path) = (self.text(path), path.to_owned());
@@ -462,7 +463,8 @@ mod tests {
             {"title": "best", "isPreferred": true, "kind": "refactor"},
         ]);
         let titles = |found: &[Action]| found.iter().map(|action| action.title.clone()).collect::<Vec<_>>();
-        let read = || found.as_array().unwrap().iter().map(|found| Found::read(found.clone()).unwrap()).collect::<Vec<_>>();
+        let read =
+            || found.as_array().unwrap().iter().map(|found| Found::read(found.clone(), &Machine::Local).unwrap()).collect::<Vec<_>>();
         assert_eq!(titles(&offered(read(), |_| true, 8)), ["best", "a b", "run"]);
         assert_eq!(titles(&offered(read(), |action| !action.kind.as_ref().is_some_and(is_quick_fix), 1)), ["best"]);
     }

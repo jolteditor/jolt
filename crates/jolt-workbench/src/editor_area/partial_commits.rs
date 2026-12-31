@@ -7,12 +7,12 @@
 //! What a commit takes of files whose changes are included in part, and what is left of them after it.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures::future::{BoxFuture, FutureExt as _};
 use gpui::{App, Context, Entity};
 use jolt_editor::Document;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::EditorArea;
 use super::line_status::Base;
@@ -22,7 +22,7 @@ use crate::workers;
 
 /// What the contents of files are made from that a commit takes a part of.
 #[derive(Default)]
-pub(crate) struct PartialTexts(HashMap<PathBuf, PartialText>);
+pub(crate) struct PartialTexts(HashMap<MachinePathBuf, PartialText>);
 
 struct PartialText {
     /// `HEAD`'s.
@@ -38,7 +38,12 @@ impl EditorArea {
     }
 
     /// A file's text now, and that text in the file's encoding and with its line separators. `on_disk` is that of a file that isn't open.
-    fn encoder(&self, path: &Path, on_disk: Option<&Arc<Document>>, cx: &App) -> Option<(Arc<Document>, impl Fn(&str) -> Vec<u8> + use<>)> {
+    fn encoder(
+        &self,
+        path: &MachinePath,
+        on_disk: Option<&Arc<Document>>,
+        cx: &App,
+    ) -> Option<(Arc<Document>, impl Fn(&str) -> Vec<u8> + use<>)> {
         let cached = self.cached_editor(path).zip(self.entry(path).and_then(|entry| entry.file.as_ref()));
         let (document, format) = match cached {
             Some((editor, state)) => (editor.read(cx).document().clone(), state.format),
@@ -48,13 +53,13 @@ impl EditorArea {
     }
 
     /// The text of an open file as the file would hold it.
-    pub(crate) fn encoded(&self, path: &Path, text: &str, cx: &App) -> Vec<u8> {
+    pub(crate) fn encoded(&self, path: &MachinePath, text: &str, cx: &App) -> Vec<u8> {
         self.encoder(path, None, cx).map_or_else(|| text.as_bytes().to_vec(), |(_, encode)| encode(text))
     }
 
     /// Reads what [`Self::partial_content`] needs of those of the files that the next commit takes a part of.
-    pub(crate) fn read_partial(&self, paths: Vec<PathBuf>, cx: &mut Context<Self>) -> BoxFuture<'static, PartialTexts> {
-        let is_partial = |path: &PathBuf| self.partial_changes.read(cx).is_partly_included(path);
+    pub(crate) fn read_partial(&self, paths: Vec<MachinePathBuf>, cx: &mut Context<Self>) -> BoxFuture<'static, PartialTexts> {
+        let is_partial = |path: &MachinePathBuf| self.partial_changes.read(cx).is_partly_included(path);
         let partial: Vec<_> = paths.into_iter().filter(is_partial).collect();
         let mut reading = Vec::new();
         for path in partial {
@@ -73,7 +78,12 @@ impl EditorArea {
     }
 
     /// What the commit makes of a file that it takes a part of, as its text and as it is stored. None if it takes all of it.
-    pub(crate) fn partial_content(&mut self, path: &Path, texts: &PartialTexts, cx: &mut Context<Self>) -> Option<(Arc<String>, Vec<u8>)> {
+    pub(crate) fn partial_content(
+        &mut self,
+        path: &MachinePath,
+        texts: &PartialTexts,
+        cx: &mut Context<Self>,
+    ) -> Option<(Arc<String>, Vec<u8>)> {
         if !self.partial_changes.read(cx).is_partly_included(path) {
             return None;
         }
@@ -89,7 +99,7 @@ impl EditorArea {
     }
 
     /// The files were committed with these texts, which their changes are now to (`PartialCommitHelper.applyChanges`).
-    pub(crate) fn committed(&mut self, contents: Vec<(PathBuf, Arc<String>)>, cx: &mut Context<Self>) {
+    pub(crate) fn committed(&mut self, contents: Vec<(MachinePathBuf, Arc<String>)>, cx: &mut Context<Self>) {
         for (path, content) in contents {
             self.set_line_status_base(&path, content.clone(), cx);
             if self.partial_changes.read(cx).tracker(&path).is_none() {
@@ -110,7 +120,7 @@ impl EditorArea {
     }
 
     /// The text of a file that the commit takes all of, for [`committed`](Self::committed).
-    pub(crate) fn whole_content(&self, path: &Path, cx: &App) -> Option<Arc<String>> {
+    pub(crate) fn whole_content(&self, path: &MachinePath, cx: &App) -> Option<Arc<String>> {
         self.partial_changes.read(cx).tracker(path)?;
         Some(Arc::new(self.cached_editor(path)?.read(cx).text()))
     }

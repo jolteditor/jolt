@@ -9,7 +9,6 @@
 
 use std::cmp::Ordering;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::SharedString;
@@ -17,6 +16,7 @@ use jolt_editor::{Diagnostic, Document, Severity};
 use jolt_lsp::types;
 use jolt_ui::strings::natural_compare;
 use jolt_ui::tree::TreeNode;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 use serde::{Deserialize, Serialize};
 
 const KEY: &str = "ProblemsViewState";
@@ -56,11 +56,11 @@ impl Default for State {
 }
 
 impl State {
-    pub fn load(root: &Path) -> Self {
+    pub fn load(root: &MachinePath) -> Self {
         jolt_settings::ProjectProperties::get(root, KEY).and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default()
     }
 
-    pub fn save(&self, root: &Path) {
+    pub fn save(&self, root: &MachinePath) {
         jolt_settings::ProjectProperties::set(root, KEY, serde_json::to_value(self).unwrap_or_default());
     }
 
@@ -98,7 +98,7 @@ pub(super) enum Place {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Problem {
-    pub path: Arc<PathBuf>,
+    pub path: Arc<MachinePathBuf>,
     pub severity: Severity,
     pub message: SharedString,
     /// From 0.
@@ -112,12 +112,12 @@ pub(super) struct Problem {
 /// A row. A problem's stays the same while its text moves.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum NodeId {
-    File(Arc<PathBuf>),
-    Problem(Arc<PathBuf>, i32, SharedString, usize),
+    File(Arc<MachinePathBuf>),
+    Problem(Arc<MachinePathBuf>, i32, SharedString, usize),
 }
 
 impl NodeId {
-    pub fn path(&self) -> &Arc<PathBuf> {
+    pub fn path(&self) -> &Arc<MachinePathBuf> {
         match self {
             Self::File(path) | Self::Problem(path, ..) => path,
         }
@@ -141,13 +141,13 @@ impl Problem {
 /// A file's problems, in the order they are listed.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct FileProblems {
-    pub path: Arc<PathBuf>,
+    pub path: Arc<MachinePathBuf>,
     pub problems: Vec<Problem>,
 }
 
 impl FileProblems {
     /// The problems of an open file.
-    pub fn of_document(path: Arc<PathBuf>, diagnostics: &[Diagnostic], document: &Document, state: &State) -> Self {
+    pub fn of_document(path: Arc<MachinePathBuf>, diagnostics: &[Diagnostic], document: &Document, state: &State) -> Self {
         let problems = diagnostics.iter().filter(|diagnostic| state.shows(diagnostic.severity)).map(|diagnostic| {
             let (line, column) = document.position_of(diagnostic.range.start.min(document.len_chars()));
             let place = Place::Characters(diagnostic.range.clone());
@@ -157,7 +157,7 @@ impl FileProblems {
     }
 
     /// The errors that servers found in a file.
-    pub fn of_errors(path: Arc<PathBuf>, errors: Vec<types::Diagnostic>, state: &State) -> Self {
+    pub fn of_errors(path: Arc<MachinePathBuf>, errors: Vec<types::Diagnostic>, state: &State) -> Self {
         let problems = errors.into_iter().map(|error| {
             let start = error.range.start;
             (Severity::Error, error.message.into(), start.line as usize, start.character as usize, Place::Positions(error.range))
@@ -167,7 +167,7 @@ impl FileProblems {
     }
 
     fn new(
-        path: Arc<PathBuf>,
+        path: Arc<MachinePathBuf>,
         found: impl Iterator<Item = (Severity, SharedString, usize, usize, Place)>,
         by_severity: bool,
         by_name: bool,

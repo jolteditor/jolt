@@ -10,7 +10,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
@@ -21,6 +20,7 @@ use jolt_ui::date_format;
 use jolt_ui::list_selection::ListSelection;
 use jolt_ui::notification_balloon::escape_html;
 use jolt_ui::strings::shorten_text_with_symbol;
+use jolt_util::machine_path::MachinePathBuf;
 use jolt_vcs_log::graph::{EdgeHalf, EdgeKind};
 use jolt_vcs_log::{KeptRows, LogRefs, LogRow, ranges};
 
@@ -46,7 +46,7 @@ const KEPT_AROUND: usize = 1000;
 /// to the repository.
 #[derive(Default, Clone)]
 pub(crate) struct RowPaths {
-    pub(crate) paths: Vec<PathBuf>,
+    pub(crate) paths: Vec<MachinePathBuf>,
     /// Each row's, by its index there.
     pub(crate) of_rows: Vec<Option<usize>>,
 }

@@ -11,7 +11,6 @@
 
 //! Tools | Actions on Save: what the project's files go through as they are saved.
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
@@ -29,6 +28,7 @@ use jolt_ui::popup_menu::{ActionShortcuts, ContextMenu};
 use jolt_ui::table::{CellState, Table, TableColumn, TableLook};
 use jolt_ui::text_metrics::{clip_string, java_string_width};
 use jolt_ui::tree::{CellPainter, TreeNode};
+use jolt_util::machine_path::MachinePathBuf;
 
 use super::completion::GoToPage;
 use crate::actions_on_save::{ActionsOnSave, ApplicableTypes, FileTypeChoice, RunOnSave, TypedAction};
@@ -145,7 +145,7 @@ impl Shown {
 
 /// `ActionsOnSaveConfigurable`.
 pub struct ActionsOnSavePage {
-    root: Option<PathBuf>,
+    root: Option<MachinePathBuf>,
     shown: Shown,
     saved: ActionsOnSave,
     table: Entity<Table>,

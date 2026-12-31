@@ -20,6 +20,7 @@ use jolt_text::file_mask::FileMask;
 use jolt_text::search::Search;
 use jolt_text::usages::{UsageKind, kind_of};
 use jolt_text::{Document, file_types, snippet, unique_names};
+use jolt_util::machine_path::MachinePath;
 
 use super::changed_lines::ChangedLines;
 use super::scopes::{Listings, Scope};
@@ -57,8 +58,9 @@ fn search(request: FindText, listings: &Listings, progress: &Progress, report: &
     let is_taken = |path: &Path| mask.takes(&path.file_name().unwrap_or_default().to_string_lossy());
     let paths = all.iter().copied().filter(|path| is_taken(path));
     // `FileScanner`'s `skipProjectFile`.
-    let is_left_out =
-        |path: &&PathBuf| request.configuration != ConfigurationFiles::Searched && file_types::is_project_or_workspace_file(path);
+    let is_left_out = |path: &&PathBuf| {
+        request.configuration != ConfigurationFiles::Searched && file_types::is_project_or_workspace_file(MachinePath::new(path))
+    };
     let (left_out, paths): (Vec<_>, Vec<_>) = paths.partition(is_left_out);
     let mut scan = Scan {
         scope: &scope,
@@ -230,7 +232,7 @@ impl Scan<'_> {
             }
         }
         let same = self.same_names.get(path.file_name().unwrap_or_default()).into_iter().flatten().copied();
-        unique_names::unique_name(&self.scope.project, path, same)
+        unique_names::unique_name(MachinePath::new(&self.scope.project), MachinePath::new(path), same.map(|path| MachinePath::new(path)))
     }
 }
 

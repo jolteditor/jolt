@@ -12,12 +12,12 @@
 //! content in `HEAD`, recomputed off the UI thread as the document changes.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{AppContext as _, Context, Entity};
 use jolt_editor::Editor;
 use jolt_editor::line_status::{LineStatusRange, MarkedRange, StagedChanges};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::files::Stored;
 use super::{EditorArea, TabContent};
@@ -28,21 +28,21 @@ use crate::workers;
 /// and the latest computation per file, so a slower earlier one can't win.
 #[derive(Default)]
 pub(super) struct LineStatusBases {
-    bases: HashMap<PathBuf, Option<Arc<String>>>,
-    generations: HashMap<PathBuf, u64>,
+    bases: HashMap<MachinePathBuf, Option<Arc<String>>>,
+    generations: HashMap<MachinePathBuf, u64>,
     /// With the staging area, each file's text in the index, none for a file that isn't there.
-    staged: HashMap<PathBuf, Option<Arc<String>>>,
-    unchanged: HashMap<PathBuf, Unchanged>,
+    staged: HashMap<MachinePathBuf, Option<Arc<String>>>,
+    unchanged: HashMap<MachinePathBuf, Unchanged>,
 }
 
 impl LineStatusBases {
     /// What a file's changes are against.
-    pub fn base(&self, path: &Path) -> Option<Arc<String>> {
+    pub fn base(&self, path: &MachinePath) -> Option<Arc<String>> {
         self.bases.get(path).cloned().flatten()
     }
 
     /// What the index has of a file.
-    pub fn staged_content(&self, path: &Path) -> Option<Arc<String>> {
+    pub fn staged_content(&self, path: &MachinePath) -> Option<Arc<String>> {
         self.staged.get(path).cloned().flatten()
     }
 }
@@ -74,7 +74,7 @@ struct ToSave {
 /// What a file's text is compared with, as far as it is known already.
 struct Bases {
     repository: Option<Repository>,
-    file: PathBuf,
+    file: MachinePathBuf,
     base: Option<Option<Arc<String>>>,
     /// With the staging area, what the index has of the file.
     staged: Option<Option<Option<Arc<String>>>>,
@@ -122,7 +122,7 @@ impl Bases {
 
 impl EditorArea {
     /// The editors showing `path`, its tab's and its mirrors'.
-    pub(crate) fn editors_of(&self, path: &Path) -> Vec<Entity<Editor>> {
+    pub(crate) fn editors_of(&self, path: &MachinePath) -> Vec<Entity<Editor>> {
         self.tabs
             .iter()
             .filter(|tab| tab.path == path)
@@ -136,27 +136,27 @@ impl EditorArea {
 
     /// Tracks a file shown in an editor (`LineStatusTrackerManager.onEditorCreated`): its editors,
     /// new ones included, get the markers, the base read once.
-    pub(super) fn track_line_status(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub(super) fn track_line_status(&mut self, path: &MachinePath, cx: &mut Context<Self>) {
         self.refresh_line_status(path, cx);
         self.show_bookmarks(path, cx);
     }
 
     /// Reads a file's bases again, whose encoding is the file's (`LineStatusTrackerManager`: `VirtualFile.PROP_ENCODING`).
-    pub(super) fn reload_line_status_base(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub(super) fn reload_line_status_base(&mut self, path: &MachinePath, cx: &mut Context<Self>) {
         self.line_status.bases.remove(path);
         self.line_status.staged.remove(path);
         self.refresh_line_status(path, cx);
     }
 
     /// A file's base is known to be this text now.
-    pub(super) fn set_line_status_base(&mut self, path: &Path, base: Arc<String>, cx: &mut Context<Self>) {
+    pub(super) fn set_line_status_base(&mut self, path: &MachinePath, base: Arc<String>, cx: &mut Context<Self>) {
         self.line_status.bases.insert(path.to_path_buf(), Some(base));
         self.refresh_line_status(path, cx);
     }
 
     /// Recomputes a file's markers against its base, reading the base first if it has none yet. Then the document is saved if it has
     /// no changes any more.
-    pub(super) fn refresh_line_status(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub(super) fn refresh_line_status(&mut self, path: &MachinePath, cx: &mut Context<Self>) {
         let Some((bases, text, generation)) = self.to_compare(path, cx) else { return };
         let task = cx.background_spawn({
             let text = text.clone();
@@ -176,7 +176,7 @@ impl EditorArea {
     }
 
     /// The same at once, when something has to know the markers.
-    pub(super) fn refresh_line_status_now(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub(super) fn refresh_line_status_now(&mut self, path: &MachinePath, cx: &mut Context<Self>) {
         let Some((bases, text, _)) = self.to_compare(path, cx) else { return };
         match workers::in_time(Box::pin(bases.read()), cx) {
             Ok(bases) => self.compared(path.to_path_buf(), text.clone(), bases.compare(&text.to_string()), cx),
@@ -186,7 +186,7 @@ impl EditorArea {
     }
 
     /// What a file's text is to be compared with, that text, and the comparison's number.
-    fn to_compare(&mut self, path: &Path, cx: &mut Context<Self>) -> Option<(Bases, ropey::Rope, u64)> {
+    fn to_compare(&mut self, path: &MachinePath, cx: &mut Context<Self>) -> Option<(Bases, ropey::Rope, u64)> {
         // A file changed without an editor (Replace in Files) has no tracker.
         if self.documents.iter().any(|document| document.path == path && !document.compared) {
             return None;
@@ -206,7 +206,7 @@ impl EditorArea {
     }
 
     /// Takes the comparison of a file's `text`.
-    fn compared(&mut self, path: PathBuf, text: ropey::Rope, compared: Compared, cx: &mut Context<Self>) {
+    fn compared(&mut self, path: MachinePathBuf, text: ropey::Rope, compared: Compared, cx: &mut Context<Self>) {
         let Compared { base, staged, ranges, unchanged } = compared;
         let has_staging_area = crate::VcsSettings::get(cx).staging_area;
         // `ChangelistsLocalStatusTrackerProvider.isTrackedFile`: not with a conflict.
@@ -236,7 +236,7 @@ impl EditorArea {
     }
 
     /// `saveDocumentWhenUnchanged`.
-    fn save_when_unchanged(&mut self, path: PathBuf, to_save: ToSave, cx: &mut Context<Self>) {
+    fn save_when_unchanged(&mut self, path: MachinePathBuf, to_save: ToSave, cx: &mut Context<Self>) {
         let is_unsaved = to_save.file && self.entry(&path).is_some_and(super::EditorTab::dirty);
         let is_staged_unsaved = to_save.staged && self.unsaved_staged_paths().contains(&path);
         if !(is_unsaved || is_staged_unsaved) || !jolt_settings::GeneralOptions::get(cx).save_on_deactivation {
@@ -275,7 +275,7 @@ impl EditorArea {
     /// `LineStatusMarkerPopupActions.showDiff`: the range's lines in a comparison of their own.
     pub(crate) fn show_range_diff(
         &mut self,
-        path: &Path,
+        path: &MachinePath,
         base: &str,
         editor: &Entity<Editor>,
         range: LineStatusRange,
@@ -292,7 +292,7 @@ impl EditorArea {
     pub(crate) fn show_line_status_popup(
         &mut self,
         editor: &Entity<Editor>,
-        path: &Path,
+        path: &MachinePath,
         range: jolt_editor::line_status::LineStatusRange,
         anchor: Option<gpui::Point<gpui::Pixels>>,
         window: &mut gpui::Window,
@@ -392,7 +392,7 @@ impl EditorArea {
     fn show_fragment_menu(
         &mut self,
         editor: &Entity<Editor>,
-        path: &Path,
+        path: &MachinePath,
         (range, anchor): (jolt_editor::line_status::LineStatusRange, Option<gpui::Point<gpui::Pixels>>),
         position: gpui::Point<gpui::Pixels>,
         window: &mut gpui::Window,
@@ -468,7 +468,7 @@ pub(crate) enum Base {
 }
 
 impl Base {
-    pub async fn of(repository: Option<&Repository>, path: &Path) -> Self {
+    pub async fn of(repository: Option<&Repository>, path: &MachinePath) -> Self {
         let Some(repository) = repository else { return Self::NoRepository };
         if !repository.is_tracked(path).await {
             return Self::Untracked;
@@ -517,14 +517,14 @@ pub(crate) enum FileChanges {
     Some,
 }
 
-async fn committed(repository: &Repository, path: &Path) -> Option<Arc<String>> {
+async fn committed(repository: &Repository, path: &MachinePath) -> Option<Arc<String>> {
     let bytes = repository.file_content("HEAD", &repository.last_commit_path(path).await).await.ok()?;
     Some(Arc::new(crate::encodings::text_of_revision(repository, &bytes, path).await))
 }
 
 /// The file's content in `HEAD`, or none for a file outside a repository or not tracked
 /// (`GitTrackerContentProvider.isTrackedFile`).
-pub(super) async fn load_base(repository: Option<&Repository>, path: &Path) -> Option<Arc<String>> {
+pub(super) async fn load_base(repository: Option<&Repository>, path: &MachinePath) -> Option<Arc<String>> {
     let repository = repository?;
     if !repository.is_tracked(path).await {
         return None;
@@ -533,7 +533,7 @@ pub(super) async fn load_base(repository: Option<&Repository>, path: &Path) -> O
 }
 
 /// The file's content in the index, or none for a file that isn't there.
-async fn load_staged(repository: Option<&Repository>, path: &Path) -> Option<Arc<String>> {
+async fn load_staged(repository: Option<&Repository>, path: &MachinePath) -> Option<Arc<String>> {
     let staged = super::staged_documents::Staged::read(repository?, path).await.ok()??;
     Some(Arc::new(crate::encodings::text_of_revision(repository?, &staged.bytes, path).await))
 }
@@ -549,7 +549,7 @@ mod tests {
             let known = |text: Option<&str>| text.map(|text| Arc::new(text.to_owned()));
             let bases = Bases {
                 repository: None,
-                file: PathBuf::new(),
+                file: MachinePathBuf::new(),
                 base: Some(known(base)),
                 staged: Some(Some(known(staged))),
                 staged_document: None,

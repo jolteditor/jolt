@@ -14,13 +14,12 @@
 //! one into a local branch tracking it), rebasing, merging, deleting (with a way back) and
 //! renaming, each reported as IntelliJ reports it.
 
-use std::path::{Path, PathBuf};
-
 use futures::channel::oneshot;
 use gpui::{AnyWindowHandle, App, AppContext as _, AsyncApp, WeakEntity};
 use jolt_git::{Checkout, Ref, RefKind, UpdateFailure};
 use jolt_ui::alert_dialog::AlertDialog;
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationType, escape_html};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::git::Repository;
 use crate::main_menu::message;
@@ -143,11 +142,11 @@ async fn check_out(
     let mut done_well = operation.run(check_out(false), cx).await;
     if let Err(Refused { failure: UpdateFailure::InUse { branch, folder, .. }, .. }) = &done_well {
         // `checkoutIgnoringOtherWorktreeOrNotify`.
-        match ask_about_worktree(&operation, branch, folder, cx).await {
+        match ask_about_worktree(&operation, branch, MachinePath::new(folder), cx).await {
             Some(0) => done_well = operation.run(check_out(true), cx).await,
             Some(1) => {
                 let folder = folder.clone();
-                cx.update(|cx| crate::open_or_activate(folder, cx));
+                cx.update(|cx| crate::open_or_activate(folder.into(), cx));
                 return false;
             }
             _ => return false,
@@ -167,7 +166,7 @@ async fn check_out(
 }
 
 /// `showCheckoutBranchInOtherWorktreeDialog`: whether to check `branch` out anyway, or to open the worktree in `folder` that has it.
-async fn ask_about_worktree(operation: &Operation, branch: &str, folder: &Path, cx: &mut AsyncApp) -> Option<usize> {
+async fn ask_about_worktree(operation: &Operation, branch: &str, folder: &MachinePath, cx: &mut AsyncApp) -> Option<usize> {
     let options = crate::worktree_operations::conflict(branch, folder, &["Checkout Anyway", "Open Existing Worktree", "&Cancel"]);
     let (answer, answered) = oneshot::channel();
     operation.in_window(cx, |_, window, cx| {
@@ -333,7 +332,7 @@ enum Outcome {
     /// The branch updated in this many other worktrees that have it checked out.
     UpdatedElsewhere(usize),
     /// The branch not updated in the worktree in this folder.
-    NotUpdatedAt(PathBuf),
+    NotUpdatedAt(MachinePathBuf),
     Failed(String),
 }
 
@@ -353,7 +352,7 @@ async fn execute(repository: &Repository, action: &BranchAction) -> Outcome {
             repository.update_branch(branch, remote, remote_branch).await.map_or_else(failed, |update| match update {
                 GitBranchUpdate::Fetched => done,
                 GitBranchUpdate::Elsewhere(count) => Outcome::UpdatedElsewhere(count),
-                GitBranchUpdate::NotUpdatedAt(folder) => Outcome::NotUpdatedAt(folder),
+                GitBranchUpdate::NotUpdatedAt(folder) => Outcome::NotUpdatedAt(folder.into()),
             })
         }
         BranchAction::CheckoutAndRebase { branch, current } => repository.rebase(current, branch).await.map_or_else(failed, |()| done),

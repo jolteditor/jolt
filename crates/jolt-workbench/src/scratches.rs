@@ -9,8 +9,6 @@
 
 //! Scratch files: their names and languages, and the popup that asks for one.
 
-use std::path::{Path, PathBuf};
-
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use gpui::{App, AppContext as _, Entity, SharedString, Window};
@@ -18,6 +16,7 @@ use jolt_settings::ProjectProperties;
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListStyle};
 use jolt_ui::text_metrics::{FontMetrics, java_string_width};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::file_type::{self, FileType};
 use crate::main_menu::message;
@@ -45,7 +44,7 @@ const LABEL_ICON: f32 = 16.;
 const LABEL_ICON_GAP: f32 = 4.;
 
 /// Whether a file is in the Scratches folder (`ScratchUtil.isInScratchesRoot`).
-pub(crate) fn is_scratch(path: &Path) -> bool {
+pub(crate) fn is_scratch(path: &MachinePath) -> bool {
     scratch_dir().is_some_and(|scratches| path != scratches && path.starts_with(scratches))
 }
 
@@ -55,9 +54,9 @@ pub(crate) const PLACE: &str = "Scratch";
 pub(crate) const PLACE_ICON: &str = "expui/fileTypes/scratches.svg";
 
 /// The scratch files' folder, which is there from now on.
-pub(crate) fn place() -> Option<PathBuf> {
+pub(crate) fn place() -> Option<MachinePathBuf> {
     let folder = scratch_dir()?;
-    if let Err(error) = std::fs::create_dir_all(&folder) {
+    if let Err(error) = std::fs::create_dir_all(folder.as_local()?) {
         log::error!("cannot create {}: {error}", folder.display());
     }
     Some(folder)
@@ -69,7 +68,7 @@ pub(crate) fn new_file_text(cx: &App) -> SharedString {
 }
 
 /// Whether what is open at `root` is the scratch files' folder.
-pub(crate) fn is_place(root: &Path) -> bool {
+pub(crate) fn is_place(root: &MachinePath) -> bool {
     scratch_dir().is_some_and(|scratches| root == scratches)
 }
 
@@ -105,7 +104,7 @@ fn used_key(title: &str) -> String {
     format!("LRUPopupBuilder/{title}")
 }
 
-fn used_names(root: &Path, title: &str) -> Vec<String> {
+fn used_names(root: &MachinePath, title: &str) -> Vec<String> {
     let saved = ProjectProperties::get(root, &used_key(title)).unwrap_or_default();
     saved.as_array().into_iter().flatten().filter_map(|name| Some(name.as_str()?.to_owned())).collect()
 }
@@ -119,7 +118,7 @@ pub(crate) enum Chosen {
 }
 
 /// Notes a choice by its `id`, and tells what it is (`onChosen`).
-pub(crate) fn chosen(id: &str, title: &str, root: &Path) -> Option<Chosen> {
+pub(crate) fn chosen(id: &str, title: &str, root: &MachinePath) -> Option<Chosen> {
     if id == FROM_SELECTION {
         return Some(Chosen::FromSelection);
     }
@@ -133,7 +132,7 @@ pub(crate) fn chosen(id: &str, title: &str, root: &Path) -> Option<Chosen> {
 pub(crate) fn languages_popup(
     title: SharedString,
     selection: Option<&'static FileType>,
-    root: &Path,
+    root: &MachinePath,
     window: &Window,
     cx: &mut App,
 ) -> Entity<ListPopup> {
@@ -178,21 +177,21 @@ fn size_of(entries: &[ListEntry], window: &Window, cx: &App) -> Option<gpui::Siz
 
 /// The language of a scratch file made of text selected in a file (`initLanguageFromCaret`, `getFileTypeFromName`): plain text for
 /// one without an extension or of an unknown type.
-pub(crate) fn language_of_selection(path: &Path) -> &'static FileType {
+pub(crate) fn language_of_selection(path: &MachinePath) -> &'static FileType {
     let has_extension = path.file_name().is_some_and(|name| name.to_string_lossy().contains('.'));
     let file_type = file_type::of_file(path);
     if has_extension && !file_type.is_binary() && file_type.default_extension().is_some() { file_type } else { &file_type::PLAIN_TEXT }
 }
 
 /// The folder a scratch file made in `folder` goes to: that one if it is one of scratch files (`doCreateNewScratch`).
-pub(crate) fn folder_for(folder: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn folder_for(folder: Option<&MachinePath>) -> Option<MachinePathBuf> {
     let scratches = scratch_dir()?;
-    Some(folder.filter(|folder| folder.starts_with(&scratches)).map_or(scratches, Path::to_path_buf))
+    Some(folder.filter(|folder| folder.starts_with(&scratches)).map_or(scratches, MachinePath::to_path_buf))
 }
 
 /// `getNextAvailableName`: `name` with `extension`, and a number where one of the folder's `files` has that name,
 /// whatever its extension.
-pub(crate) fn next_available(folder: &Path, name: &str, extension: &str, files: &[Entry]) -> PathBuf {
+pub(crate) fn next_available(folder: &MachinePath, name: &str, extension: &str, files: &[Entry]) -> MachinePathBuf {
     let mut taken = std::collections::HashSet::new();
     for file in files.iter().filter(|entry| !entry.is_folder) {
         let stem = file.path.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
@@ -210,7 +209,7 @@ pub(crate) fn next_available(folder: &Path, name: &str, extension: &str, files: 
 }
 
 /// The text of Change Language for files; none unless all of them are scratch files (`ChangeLanguageAction.update`).
-pub(crate) fn change_language_text(files: &[PathBuf], cx: &App) -> Option<String> {
+pub(crate) fn change_language_text(files: &[MachinePathBuf], cx: &App) -> Option<String> {
     if files.is_empty() || !files.iter().all(|file| is_scratch(file) && !crate::files::is_folder(file, cx)) {
         return None;
     }
@@ -225,16 +224,21 @@ pub(crate) fn change_language_text(files: &[PathBuf], cx: &App) -> Option<String
 }
 
 /// The names that files get in another language (`updateFileExtension`); those that have it already stay.
-pub(crate) fn renamed_for(files: &[PathBuf], language: &'static FileType, is_there: impl Fn(&Path) -> bool) -> Vec<(PathBuf, PathBuf)> {
+pub(crate) fn renamed_for(
+    files: &[MachinePathBuf],
+    language: &'static FileType,
+    is_there: impl Fn(&MachinePath) -> bool,
+) -> Vec<(MachinePathBuf, MachinePathBuf)> {
     let Some(extension) = language.default_extension() else { return Vec::new() };
     let mut files: Vec<_> = files.iter().filter(|file| file_type::of_file(file) != language).collect();
     files.sort_by_key(|file| file.file_name().unwrap_or_default().to_string_lossy().to_lowercase());
-    let mut renamed: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut renamed: Vec<(MachinePathBuf, MachinePathBuf)> = Vec::new();
     for file in files {
         // `VfsUtil.getNextAvailableName`, once the files before have their new names.
         let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-        let is_taken =
-            |path: &PathBuf| renamed.iter().any(|(_, new)| new == path) || is_there(path) && !renamed.iter().any(|(old, _)| old == path);
+        let is_taken = |path: &MachinePathBuf| {
+            renamed.iter().any(|(_, new)| new == path) || is_there(path) && !renamed.iter().any(|(old, _)| old == path)
+        };
         let numbered = (1..).map(|number| file.with_file_name(format!("{stem}_{number}.{extension}")));
         let mut names = std::iter::once(file.with_file_name(format!("{stem}.{extension}"))).chain(numbered);
         let Some(new) = names.find(|name| !is_taken(name)) else { continue };
@@ -250,7 +254,7 @@ pub(crate) fn files(cx: &mut App) -> BoxFuture<'static, Vec<Entry>> {
     async move { files_in(root, &worker).await }.boxed()
 }
 
-async fn files_in(root: PathBuf, worker: &ProjectWorker) -> Vec<Entry> {
+async fn files_in(root: MachinePathBuf, worker: &ProjectWorker) -> Vec<Entry> {
     /// `getPlaces`.
     const MOST: usize = 1000;
     let mut found = Vec::new();
@@ -272,12 +276,12 @@ async fn files_in(root: PathBuf, worker: &ProjectWorker) -> Vec<Entry> {
 mod tests {
     use super::*;
 
-    fn entries(folder: &Path) -> Vec<Entry> {
+    fn entries(folder: &MachinePath) -> Vec<Entry> {
         let name = |entry: std::fs::DirEntry| {
             let mark = if entry.path().is_dir() { "/" } else { "" };
             entry.file_name().into_string().unwrap() + mark
         };
-        let names: Vec<_> = std::fs::read_dir(folder).unwrap().map(|entry| name(entry.unwrap())).collect();
+        let names: Vec<_> = std::fs::read_dir(folder.as_local().unwrap()).unwrap().map(|entry| name(entry.unwrap())).collect();
         let names: Vec<_> = names.iter().map(String::as_str).collect();
         crate::project_files::Folders::of_test(folder, &names).get(folder).unwrap().entries.clone()
     }
@@ -296,11 +300,14 @@ mod tests {
         }
         let worker = cx.update(|cx| {
             workers::start(cx);
-            workers::of_project(&root, cx)
+            workers::of_project(MachinePath::new(&root), cx)
         });
-        let found = crate::test_support::wait(Box::pin(async move { files_in(root, &worker).await }), cx);
-        let found: Vec<_> = found.iter().map(|file| (file.path.strip_prefix(&folder).unwrap(), file.details.unwrap().size)).collect();
-        assert_eq!(found, ["sub/inner/a.py", "sub/scratch_2.txt", "scratch_10.txt"].map(|name| (Path::new(name), 4)));
+        let found = crate::test_support::wait(Box::pin(async move { files_in(root.into(), &worker).await }), cx);
+        let found: Vec<_> = found
+            .iter()
+            .map(|file| (file.path.strip_prefix(MachinePath::new(folder.path())).unwrap(), file.details.unwrap().size))
+            .collect();
+        assert_eq!(found, ["sub/inner/a.py", "sub/scratch_2.txt", "scratch_10.txt"].map(|name| (MachinePath::new(name), 4)));
     }
 
     #[test]
@@ -326,13 +333,13 @@ mod tests {
         // A file with a language's extension is of that language.
         for language in languages() {
             let file = format!("scratch.{}", language.default_extension().unwrap());
-            assert_eq!(file_type::of_file(Path::new(&file)).name, language.name);
+            assert_eq!(file_type::of_file(MachinePath::new(&file)).name, language.name);
         }
     }
 
     #[test]
     fn languages_of_selected_text() {
-        let name = |path: &str| language_of_selection(Path::new(path)).name;
+        let name = |path: &str| language_of_selection(MachinePath::new(path)).name;
         assert_eq!(name("/a/main.rs"), "Rust");
         assert_eq!(name("/a/.gitignore"), "GitIgnore file");
         assert_eq!(name("/a/LICENSE"), "PLAIN_TEXT");
@@ -343,27 +350,37 @@ mod tests {
     fn free_names() {
         let folder = std::env::temp_dir().join(format!("jolt-scratch-names-{}", std::process::id()));
         std::fs::create_dir(&folder).unwrap();
-        assert_eq!(next_available(&folder, "scratch", "txt", &entries(&folder)), folder.join("scratch.txt"));
+        assert_eq!(
+            next_available(MachinePath::new(&folder), "scratch", "txt", &entries(MachinePath::new(&folder))),
+            folder.join("scratch.txt")
+        );
         for name in ["Scratch.rs", "scratch_1.txt", "scratch_3.txt", "scratchy.txt"] {
             std::fs::write(folder.join(name), "").unwrap();
         }
         std::fs::create_dir(folder.join("scratch_2")).unwrap();
-        assert_eq!(next_available(&folder, "scratch", "txt", &entries(&folder)), folder.join("scratch_2.txt"));
-        assert_eq!(next_available(&folder, "buffer", "txt", &entries(&folder)), folder.join("buffer.txt"));
+        assert_eq!(
+            next_available(MachinePath::new(&folder), "scratch", "txt", &entries(MachinePath::new(&folder))),
+            folder.join("scratch_2.txt")
+        );
+        assert_eq!(
+            next_available(MachinePath::new(&folder), "buffer", "txt", &entries(MachinePath::new(&folder))),
+            folder.join("buffer.txt")
+        );
         std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
     fn names_in_another_language() {
         let folder = std::env::temp_dir().join(format!("jolt-scratch-languages-{}", std::process::id()));
-        std::fs::create_dir(&folder).unwrap();
+        let folder = MachinePathBuf::from(folder);
+        std::fs::create_dir(&folder.as_local().unwrap()).unwrap();
         for name in ["scratch.txt", "scratch.rs", "b.txt", "a.go"] {
-            std::fs::write(folder.join(name), "x").unwrap();
+            std::fs::write(folder.join(name).as_local().unwrap(), "x").unwrap();
         }
         let files = ["scratch.txt", "scratch.rs", "b.txt", "a.go"].map(|name| folder.join(name));
         let rust = languages().into_iter().find(|language| language.name == "Rust").unwrap();
-        let found: Vec<_> = renamed_for(&files, rust, Path::exists).into_iter().map(|(_, new)| new).collect();
+        let found: Vec<_> = renamed_for(&files, rust, crate::test_support::is_there).into_iter().map(|(_, new)| new).collect();
         assert_eq!(found, ["a.rs", "b.rs", "scratch_1.rs"].map(|name| folder.join(name)));
-        std::fs::remove_dir_all(folder).unwrap();
+        std::fs::remove_dir_all(folder.as_local().unwrap()).unwrap();
     }
 }

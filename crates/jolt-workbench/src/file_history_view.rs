@@ -10,7 +10,6 @@
 //! A file's history (`FileHistoryPanel`): the commits that changed it, with what the selected ones changed beside them and, if
 //! wanted, the commits' details under them. And the histories that are open, which share a tab of the Git tool window.
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
@@ -28,6 +27,7 @@ use jolt_ui::loading_decorator::LoadingDecorator;
 use jolt_ui::popup_menu::{ActionGroups, ActionTexts, MenuEntry, MenuIcon};
 use jolt_ui::status_text::StatusLine;
 use jolt_ui::{ActionButton, ActiveTheme as _};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 use jolt_vcs_log::{CommitPlace, FileInCommit, HistoryError, HistoryHighlight, HistoryQuery, LogRefs};
 
 use crate::affected_files::AffectedFilesOf;
@@ -86,8 +86,8 @@ pub(crate) enum HistoryRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HistoryOf {
     /// The repository's folder, and the file from there.
-    pub repository_root: PathBuf,
-    pub path: PathBuf,
+    pub repository_root: MachinePathBuf,
+    pub path: MachinePathBuf,
     /// The commit from which its history goes back, if not from the Branch filter's.
     pub revision: Option<String>,
 }
@@ -149,7 +149,13 @@ pub(crate) fn show_in_log_text(cx: &App) -> SharedString {
 }
 
 impl FileHistoryView {
-    pub(crate) fn new(of: HistoryOf, project_root: &Path, data: Entity<LogData>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        of: HistoryOf,
+        project_root: &MachinePath,
+        data: Entity<LogData>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let view = cx.weak_entity();
         let table = cx.new(|cx| {
             let empty_text = move |cx: &App| view.upgrade().map(|view| Self::empty_text(&view, cx)).unwrap_or_default();
@@ -238,7 +244,9 @@ impl FileHistoryView {
         self.refs = self.data.read(cx).refs().clone();
         let known_paths = self.table.read(cx).rows().paths.paths.clone();
         let HistoryOf { path, revision, .. } = self.of.clone();
-        let query = HistoryQuery { path, revision, branches: self.filter.set.branch.clone(), known_paths, is_start: false };
+        let known_paths = known_paths.iter().map(|path| crate::git::plain(path)).collect();
+        let branches = self.filter.set.branch.clone();
+        let query = HistoryQuery { path: crate::git::plain(&path), revision, branches, known_paths, is_start: false };
         let worker = workers::of_project(&self.of.repository_root, cx);
         let mut replaces = self.table.read(cx).rows().view();
         let starts_fast = !self.is_read;
@@ -296,7 +304,8 @@ impl FileHistoryView {
             are_mine_bold: data.highlights_mine(),
             ..Highlights::default()
         };
-        shown.paths = RowPaths { paths, of_rows: files.iter().map(|file| Some(file.path)).collect() };
+        shown.paths =
+            RowPaths { paths: paths.into_iter().map(Into::into).collect(), of_rows: files.iter().map(|file| Some(file.path)).collect() };
         shown.refs = self.refs.clone();
         shown.repository = data.repository().cloned();
         self.files = files;
@@ -499,7 +508,7 @@ impl FileHistoryView {
     }
 
     /// Where the file is, or was, in the work tree.
-    pub(crate) fn local_path(&self) -> PathBuf {
+    pub(crate) fn local_path(&self) -> MachinePathBuf {
         self.of.repository_root.join(&self.of.path)
     }
 
@@ -696,16 +705,16 @@ impl Render for FileHistoryView {
 /// The histories that are open (`FileHistoryTabsManager`).
 pub(crate) struct FileHistories {
     tabs: Vec<Content<FileHistoryView>>,
-    project_root: PathBuf,
+    project_root: MachinePathBuf,
     /// The log of the project's repository, and those of others whose files' histories are open.
-    logs: Vec<(PathBuf, Entity<LogData>)>,
+    logs: Vec<(MachinePathBuf, Entity<LogData>)>,
 }
 
 /// A request of the history that asks.
 impl gpui::EventEmitter<(Entity<FileHistoryView>, HistoryRequest)> for FileHistories {}
 
 impl FileHistories {
-    pub(crate) fn new(project_root: PathBuf) -> Self {
+    pub(crate) fn new(project_root: MachinePathBuf) -> Self {
         Self { tabs: Vec::new(), project_root, logs: Vec::new() }
     }
 

@@ -13,6 +13,7 @@ debug-port = []
 chrono.workspace = true
 encoding_rs.workspace = true
 jolt-diff.workspace = true
+jolt-util.workspace = true
 gpui.workspace = true
 futures = "0.3"
 jolt-icons.workspace = true

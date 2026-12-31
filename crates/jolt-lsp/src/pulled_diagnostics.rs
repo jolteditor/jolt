@@ -4,8 +4,7 @@
 
 //! The problems that a server tells of only when asked (`textDocument/diagnostic`).
 
-use std::path::Path;
-
+use jolt_util::machine_path::MachinePath;
 use lsp_types::request::{DocumentDiagnosticRequest, Request};
 use lsp_types::{
     DiagnosticOptions, DiagnosticServerCapabilities, DocumentDiagnosticReport, DocumentDiagnosticReportResult, TextDocumentIdentifier,
@@ -83,7 +82,7 @@ impl Client {
     }
 
     /// Asks for the problems of an open file, if the server is to be asked. They come as those that a server tells by itself.
-    pub fn pull_diagnostics(&self, path: &Path) -> Option<impl Future<Output = Pulled> + Send + use<>> {
+    pub fn pull_diagnostics(&self, path: &MachinePath) -> Option<impl Future<Output = Pulled> + Send + use<>> {
         let options = self.diagnostic_options()?;
         let (version, previous_result_id) = self.with_document(path, |document| (document.version, document.result_id.clone()))?;
         let text_document = TextDocumentIdentifier::new(uri_of(path)?);
@@ -123,7 +122,7 @@ impl Client {
 
     /// Makes the server tell all of a file's problems the next time, also if it would say that they are the same
     /// (`forceFullRepull`).
-    pub fn forget_pulled(&self, path: &Path) {
+    pub fn forget_pulled(&self, path: &MachinePath) {
         if let Some(document) = self.shared().documents.get_mut(path) {
             document.result_id = None;
         }

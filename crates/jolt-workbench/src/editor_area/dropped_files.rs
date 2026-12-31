@@ -15,16 +15,17 @@ impl EditorArea {
     /// Lets files be dropped on a group's `pane`.
     pub(super) fn opens_dropped_files(&self, side: usize, pane: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
         let (area, external) = (cx.weak_entity(), cx.weak_entity());
-        let pane = jolt_ui::tree::takes_rows(pane, move |paths: &[PathBuf], window, cx| {
+        let pane = jolt_ui::tree::takes_rows(pane, move |paths: &[MachinePathBuf], window, cx| {
             area.update(cx, |area, cx| area.open_dropped(paths, side, window, cx)).ok();
         });
         pane.on_drop(move |files: &ExternalPaths, window, cx| {
-            external.update(cx, |area, cx| area.open_dropped(files.paths(), side, window, cx)).ok();
+            let files: Vec<_> = files.paths().iter().map(MachinePathBuf::from).collect();
+            external.update(cx, |area, cx| area.open_dropped(&files, side, window, cx)).ok();
         })
     }
 
     /// `FileDropManager.openFiles`.
-    fn open_dropped(&mut self, paths: &[PathBuf], side: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_dropped(&mut self, paths: &[MachinePathBuf], side: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.remember(cx);
         for path in paths.iter().filter(|path| files::exists(path, cx)).collect::<Vec<_>>() {
             if files::is_folder(path, cx) {

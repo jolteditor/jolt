@@ -9,7 +9,7 @@ use super::*;
 
 /// `RemovedTabInfo`, with its group.
 pub(super) struct ClosedTab {
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     pub side: usize,
     /// Its place among the group's tabs.
     index: usize,

@@ -167,7 +167,7 @@ const FETCH_TAG_MODES: [(&str, &str); 4] = [
 /// The paths' name among a log's filters (`STRUCTURE_FILTER`).
 const PATHS: &str = "structure";
 
-fn project_root(cx: &App) -> Option<std::path::PathBuf> {
+fn project_root(cx: &App) -> Option<jolt_util::machine_path::MachinePathBuf> {
     cx.try_global::<crate::ProjectRoot>().and_then(|root| root.0.clone())
 }
 
@@ -183,7 +183,7 @@ pub struct GitSigning {
 
 /// Has the project's worker asked; there is nothing outside a repository. The workbench does that.
 #[derive(Clone, Copy)]
-pub struct ReadGitSigning(pub fn(&std::path::Path, &mut App) -> BoxFuture<'static, Option<GitSigning>>);
+pub struct ReadGitSigning(pub fn(&jolt_util::machine_path::MachinePath, &mut App) -> BoxFuture<'static, Option<GitSigning>>);
 
 impl gpui::Global for ReadGitSigning {}
 
@@ -815,7 +815,7 @@ mod tests {
 
     #[gpui::test]
     fn the_paths_of_updates_are_kept_once_applied(cx: &mut gpui::TestAppContext) {
-        let root = std::path::Path::new("/made-up/git-page");
+        let root = jolt_util::machine_path::MachinePath::new("/made-up/git-page");
         crate::ProjectProperties::keep_in_memory(root);
         cx.update(|cx| {
             jolt_ui::init("Islands Dark", cx).expect("the theme");

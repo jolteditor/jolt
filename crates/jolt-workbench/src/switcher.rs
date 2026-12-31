@@ -17,7 +17,6 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashSet};
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -37,6 +36,7 @@ use jolt_ui::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearc
 use jolt_ui::text_metrics::{FontMetrics, java_string_width};
 use jolt_ui::window_mouse::{WindowMouse, resize_zones};
 use jolt_ui::{ActiveTheme as _, icon, strings::natural_compare};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::workers;
 
@@ -69,9 +69,9 @@ const COMPARATOR: Comparator = Comparator::TREE;
 /// A file's row (`SwitcherVirtualFile`).
 #[derive(Clone)]
 pub(crate) struct FileItem {
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     /// Where it is, or was, on the disk; none for a tab without a file.
-    pub place: Option<PathBuf>,
+    pub place: Option<MachinePathBuf>,
     pub name: SharedString,
     /// The folder, once another file of the project is known to have the same name (`pathText`).
     pub folder: String,
@@ -105,7 +105,7 @@ pub(crate) struct Items {
     pub edited: Vec<FileItem>,
     pub tools: Vec<ToolItem>,
     /// The selected editor's file.
-    pub current: Option<PathBuf>,
+    pub current: Option<MachinePathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -116,14 +116,14 @@ pub(crate) enum OpenIn {
 }
 
 pub(crate) enum SwitcherEvent {
-    Open(Vec<PathBuf>, OpenIn),
+    Open(Vec<MachinePathBuf>, OpenIn),
     ShowTool(&'static str),
     /// Recent Locations, or only the edited ones.
     Locations(bool),
     /// Go to File with a text that no recent file matches.
     FindFile(String),
     /// Take a file off the list (whether of the edited ones) and close its tabs.
-    CloseFile(PathBuf, bool),
+    CloseFile(MachinePathBuf, bool),
     HideTool(&'static str),
     Closed,
 }
@@ -153,7 +153,7 @@ impl List {
 }
 
 pub(crate) struct Switcher {
-    root: PathBuf,
+    root: MachinePathBuf,
     items: Items,
     /// Recent Files, not the Switcher.
     recent: bool,
@@ -216,7 +216,7 @@ pub(crate) fn assign_mnemonics(tools: &mut Vec<ToolItem>, number: impl Fn(&str) 
 }
 
 /// `BackendRecentFilePathContributor.getPathText`, for a file whose name another one has.
-pub(crate) fn folder_text(root: &Path, path: &Path) -> String {
+pub(crate) fn folder_text(root: &MachinePath, path: &MachinePath) -> String {
     let Some(folder) = path.parent() else { return String::new() };
     match folder.strip_prefix(root) {
         Ok(rest) if !rest.as_os_str().is_empty() => rest.display().to_string(),
@@ -269,7 +269,7 @@ fn cut_path(text: &str, width: f32, measure: impl Fn(&str) -> f32) -> String {
 
 /// Shows it over `window`. Without `held` keys it is Recent Files.
 pub(crate) fn show(
-    root: PathBuf,
+    root: MachinePathBuf,
     items: Items,
     only_edited: bool,
     held: Option<Modifiers>,
@@ -314,7 +314,7 @@ pub(crate) fn show(
 }
 
 impl Switcher {
-    fn new(root: PathBuf, items: Items, only_edited: bool, held: Modifiers, frame: AnyWindowHandle, cx: &mut Context<Self>) -> Self {
+    fn new(root: MachinePathBuf, items: Items, only_edited: bool, held: Modifiers, frame: AnyWindowHandle, cx: &mut Context<Self>) -> Self {
         let this = cx.weak_entity();
         // The shortcuts registered on the popup come before the keymap's actions.
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
@@ -697,7 +697,7 @@ impl Switcher {
         }
     }
 
-    fn selected_files(&self) -> Vec<PathBuf> {
+    fn selected_files(&self) -> Vec<MachinePathBuf> {
         let files = self.all_files();
         self.files.selection.rows().filter_map(|row| self.files.shown.get(row)).map(|&index| files[index].path.clone()).collect()
     }
@@ -1328,7 +1328,7 @@ mod tests {
 
     #[test]
     fn folders_are_relative_to_the_project() {
-        assert_eq!(folder_text(Path::new("/work"), Path::new("/work/src/a.rs")), "src");
-        assert_eq!(folder_text(Path::new("/work"), Path::new("/work/a.rs")), "/work");
+        assert_eq!(folder_text(MachinePath::new("/work"), MachinePath::new("/work/src/a.rs")), "src");
+        assert_eq!(folder_text(MachinePath::new("/work"), MachinePath::new("/work/a.rs")), "/work");
     }
 }

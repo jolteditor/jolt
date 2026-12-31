@@ -116,8 +116,9 @@ pub fn start(command_line: CommandLine, mut urls: UnboundedReceiver<Vec<String>>
         from_system.extend(paths(&urls));
     }
     let (reopened, mut named) = if reopens { (named, Vec::new()) } else { (Vec::new(), named) };
-    let last =
-        crate::start::last(reopened.into_iter().map(|ExternalPath { path, .. }| dunce::canonicalize(&path).unwrap_or(path)).collect());
+    let last = crate::start::last(
+        reopened.into_iter().map(|ExternalPath { path, .. }| dunce::canonicalize(&path).unwrap_or(path).into()).collect(),
+    );
     // They are in the list whatever opens, and load once they are selected.
     jolt_workbench::restore_projects(last.clone(), cx);
     if !reopens && named.is_empty() {

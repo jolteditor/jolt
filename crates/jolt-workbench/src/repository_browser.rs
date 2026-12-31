@@ -10,7 +10,6 @@
 //! The Repositories tool window: a repository's files as a commit has them. A folder is read when it expands.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use gpui::{
@@ -22,6 +21,7 @@ use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts, MenuEntry, MenuItem};
 use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow};
 use jolt_ui::{ActiveTheme as _, PerformAction, current_theme};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::change_diff::{ChangeRequest, short_hash};
 use crate::contents::{Content, ContentManager, Contents};
@@ -39,7 +39,7 @@ pub(crate) struct BrowsedCommit {
     repository: Repository,
     hash: String,
     /// What the folders read so far hold, by their paths from the repository's root.
-    folders: Mutex<HashMap<PathBuf, Arc<[FolderEntry]>>>,
+    folders: Mutex<HashMap<MachinePathBuf, Arc<[FolderEntry]>>>,
 }
 
 impl BrowsedCommit {
@@ -47,7 +47,7 @@ impl BrowsedCommit {
         Arc::new(Self { repository, hash, folders: Mutex::default() })
     }
 
-    pub fn root(&self) -> &Path {
+    pub fn root(&self) -> &MachinePath {
         self.repository.root()
     }
 
@@ -59,12 +59,12 @@ impl BrowsedCommit {
         &self.hash
     }
 
-    fn known(&self, folder: &Path) -> Option<Arc<[FolderEntry]>> {
+    fn known(&self, folder: &MachinePath) -> Option<Arc<[FolderEntry]>> {
         self.folders.lock().unwrap().get(folder).cloned()
     }
 
     /// What a folder holds, in the tree's order (`cachedChildren`).
-    pub async fn folder(&self, folder: &Path) -> jolt_git::Result<Arc<[FolderEntry]>> {
+    pub async fn folder(&self, folder: &MachinePath) -> jolt_git::Result<Arc<[FolderEntry]>> {
         if let Some(known) = self.known(folder) {
             return Ok(known);
         }
@@ -83,20 +83,20 @@ fn sort(entries: &mut [FolderEntry]) {
     });
 }
 
-fn nodes(commit: &BrowsedCommit, folder: &Path) -> Vec<TreeNode<PathBuf>> {
+fn nodes(commit: &BrowsedCommit, folder: &MachinePath) -> Vec<TreeNode<MachinePathBuf>> {
     let node = |entry: &FolderEntry| match entry.kind {
-        FolderEntryKind::Folder => TreeNode::branch(entry.path.clone(), nodes(commit, &entry.path)),
-        FolderEntryKind::File | FolderEntryKind::Submodule => TreeNode::leaf(entry.path.clone()),
+        FolderEntryKind::Folder => TreeNode::branch(entry.path.clone().into(), nodes(commit, MachinePath::new(&entry.path))),
+        FolderEntryKind::File | FolderEntryKind::Submodule => TreeNode::leaf(entry.path.clone().into()),
     };
     commit.known(folder).iter().flat_map(|entries| entries.iter()).map(node).collect()
 }
 
-fn name(path: &Path) -> String {
+fn name(path: &MachinePath) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
 /// `FileRenderer.customize`.
-fn cell(row: &TreeRow<PathBuf>, row_height: f32, cx: &App) -> ColoredCell {
+fn cell(row: &TreeRow<MachinePathBuf>, row_height: f32, cx: &App) -> ColoredCell {
     let name = name(&row.id);
     let icon = if row.leaf { crate::project_view::file_icon(&name) } else { jolt_ui::icons::nodes::FOLDER };
     ColoredCell::new(row_height).icon(icon).append(Fragment::new(name, current_theme::tree::foreground(cx.theme())))
@@ -104,15 +104,15 @@ fn cell(row: &TreeRow<PathBuf>, row_height: f32, cx: &App) -> ColoredCell {
 
 pub(crate) enum RepositoryBrowserEvent {
     /// Open files, by their paths from the repository's root.
-    Open(Vec<PathBuf>),
+    Open(Vec<MachinePathBuf>),
     CompareWithLocal(Vec<ChangeRequest>),
     ContextMenu(Point<Pixels>),
 }
 
 pub(crate) struct RepositoryBrowser {
     commit: Arc<BrowsedCommit>,
-    tree: Entity<Tree<PathBuf>>,
-    reading: HashMap<PathBuf, Task<()>>,
+    tree: Entity<Tree<MachinePathBuf>>,
+    reading: HashMap<MachinePathBuf, Task<()>>,
 }
 
 impl EventEmitter<RepositoryBrowserEvent> for RepositoryBrowser {}
@@ -120,18 +120,18 @@ impl EventEmitter<RepositoryBrowserEvent> for RepositoryBrowser {}
 impl RepositoryBrowser {
     fn new(commit: Arc<BrowsedCommit>, cx: &mut Context<Self>) -> Self {
         let tree = cx.new(|cx| {
-            let renderer = |row: &TreeRow<PathBuf>, state: CellState, _: &mut Window, cx: &mut App| {
+            let renderer = |row: &TreeRow<MachinePathBuf>, state: CellState, _: &mut Window, cx: &mut App| {
                 let cell = cell(row, state.row_height, cx);
                 jolt_ui::tree::paint_element(jolt_ui::speed_search::highlight(cell, 1, state.speed_search.as_deref()))
             };
             let mut tree = Tree::new(TreeLayout::from_theme(cx), renderer, cx);
             tree.set_multiple_selection(true);
             tree.set_cell_width(|row, window, cx| cell(row, 0., cx).preferred_width(window, cx));
-            tree.set_search_text(|path: &PathBuf| name(path));
+            tree.set_search_text(|path: &MachinePathBuf| name(path));
             tree.set_empty_text(ActionTexts::message("messages.UIBundle", "message.nothingToShow", &[], cx), cx);
             tree
         });
-        cx.subscribe(&tree, |this, _, event: &TreeEvent<PathBuf>, cx| match event {
+        cx.subscribe(&tree, |this, _, event: &TreeEvent<MachinePathBuf>, cx| match event {
             // `performEnterAction`: a leaf selected last opens all that are selected.
             TreeEvent::Activated(_) => this.open(cx),
             TreeEvent::ExpansionChanged(folder) => this.read(folder.clone(), cx),
@@ -141,7 +141,7 @@ impl RepositoryBrowser {
         })
         .detach();
         let mut this = Self { commit, tree, reading: HashMap::new() };
-        this.read(PathBuf::new(), cx);
+        this.read(MachinePathBuf::new(), cx);
         this
     }
 
@@ -150,7 +150,7 @@ impl RepositoryBrowser {
         message("messages.GitBundle", "tab.title.repo.root.name.at.revision", &[&root, short_hash(&self.commit.hash)], cx).into()
     }
 
-    pub fn tree(&self) -> &Entity<Tree<PathBuf>> {
+    pub fn tree(&self) -> &Entity<Tree<MachinePathBuf>> {
         &self.tree
     }
 
@@ -159,7 +159,7 @@ impl RepositoryBrowser {
     }
 
     /// Reads what a folder holds the first time that it is expanded.
-    fn read(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+    fn read(&mut self, folder: MachinePathBuf, cx: &mut Context<Self>) {
         let is_root = folder.as_os_str().is_empty();
         if self.reading.contains_key(&folder) || !(is_root || self.tree.read(cx).is_expanded(&folder)) {
             return;
@@ -191,25 +191,25 @@ impl RepositoryBrowser {
 
     /// Shows what has been read, the last of it being `entries`.
     fn show(&mut self, entries: &[FolderEntry], cx: &mut Context<Self>) {
-        let roots = nodes(&self.commit, Path::new(""));
+        let roots = nodes(&self.commit, MachinePath::new(""));
         self.tree.update(cx, |tree, cx| {
             tree.set_roots(roots, cx);
             // `DefaultTreeUI.handleAutoExpand`: an only child expands as well.
             if let [only] = entries
                 && only.kind == FolderEntryKind::Folder
             {
-                tree.set_expanded(only.path.clone(), true, cx);
+                tree.set_expanded(only.path.clone().into(), true, cx);
             }
         });
         cx.notify();
     }
 
-    fn entry(&self, path: &Path) -> Option<FolderEntry> {
+    fn entry(&self, path: &MachinePath) -> Option<FolderEntry> {
         self.commit.known(path.parent()?)?.iter().find(|entry| entry.path == path).cloned()
     }
 
     /// The selected files, from the repository's root, in the order they were selected.
-    fn files(&self, cx: &App) -> Vec<PathBuf> {
+    fn files(&self, cx: &App) -> Vec<MachinePathBuf> {
         let selected = self.tree.read(cx).selection_order().into_iter();
         selected.filter(|path| self.entry(path).is_some_and(|entry| entry.kind != FolderEntryKind::Folder)).collect()
     }
@@ -231,7 +231,7 @@ impl RepositoryBrowser {
     }
 
     /// `createChangeVsLocal`.
-    fn against_local(&self, file: &Path, cx: &App) -> ChangeRequest {
+    fn against_local(&self, file: &MachinePath, cx: &App) -> ChangeRequest {
         ChangeRequest::file_with_local(self.commit.root(), &self.commit.hash, &self.commit.root().join(file), cx)
     }
 
@@ -372,13 +372,14 @@ mod tests {
 
     /// The rows by their names, a folder's with a slash, each under its folder.
     fn rows(view: &Entity<RepositoryBrowser>, cx: &TestAppContext) -> Vec<String> {
-        let row = |row: &TreeRow<PathBuf>| format!("{}{}{}", " ".repeat(row.depth - 1), name(&row.id), if row.leaf { "" } else { "/" });
+        let row =
+            |row: &TreeRow<MachinePathBuf>| format!("{}{}{}", " ".repeat(row.depth - 1), name(&row.id), if row.leaf { "" } else { "/" });
         cx.read(|cx| view.read(cx).tree.read(cx).rows().iter().map(row).collect())
     }
 
     fn select(view: &Entity<RepositoryBrowser>, paths: &[&str], cx: &mut TestAppContext) {
         let tree = cx.read(|cx| view.read(cx).tree.clone());
-        tree.update(cx, |tree, cx| tree.select_many(paths.iter().map(PathBuf::from).collect(), cx));
+        tree.update(cx, |tree, cx| tree.select_many(paths.iter().map(MachinePathBuf::from).collect(), cx));
     }
 
     #[gpui::test]
@@ -390,14 +391,14 @@ mod tests {
         let (folder, repository) = repository(&FILES);
         let first = repository.head().unwrap();
         std::fs::remove_file(folder.path().join("b9.txt")).unwrap();
-        commit(folder.path(), &[("b10.txt", "2")], "second");
-        let _files = crate::test_support::know(repository.root(), &[""], cx);
+        commit(MachinePath::new(folder.path()), &[("b10.txt", "2")], "second");
+        let _files = crate::test_support::know(MachinePath::new(repository.root()), &[""], cx);
         let browsers = cx.new(|cx| RepositoryBrowsers::new(cx));
         let events: Rc<RefCell<Vec<String>>> = Rc::default();
         cx.update(|cx| {
             let events = events.clone();
             cx.subscribe(&browsers, move |_, event: &RepositoryBrowsersEvent, _| {
-                let names = |files: &[PathBuf]| files.iter().map(|file| name(file)).collect::<Vec<_>>().join(" ");
+                let names = |files: &[MachinePathBuf]| files.iter().map(|file| name(file)).collect::<Vec<_>>().join(" ");
                 events.borrow_mut().push(match event {
                     RepositoryBrowsersEvent::Show => "show".to_owned(),
                     RepositoryBrowsersEvent::Hide => "hide".to_owned(),
@@ -421,7 +422,7 @@ mod tests {
         // Folders come first, and numbers count.
         assert_eq!(rows(&view, cx), ["src/", "Zoo/", ".hidden", "b9.txt", "b10.txt"]);
         let title = cx.read(|cx| view.read(cx).title(cx));
-        assert_eq!(title, format!("{} at {}", name(repository.root()), short_hash(&first)));
+        assert_eq!(title, format!("{} at {}", name(MachinePath::new(repository.root())), short_hash(&first)));
 
         // A folder's only folder opens with it.
         let tree = cx.read(|cx| view.read(cx).tree.clone());
@@ -465,7 +466,7 @@ mod tests {
         let trail = crate::nav_bar::trail(item.clone(), commit.root(), None);
         let file = format!("x.rs ({})", short_hash(&hash));
         assert_eq!(texts(&trail), [name(commit.root()).as_str(), "src", "in", "deep", file.as_str()]);
-        assert!(trail[4] == item && trail[0].is_content_root(Path::new("/elsewhere")) && !item.path().exists());
+        assert!(trail[4] == item && trail[0].is_content_root(MachinePath::new("/elsewhere")) && !item.path().as_local().unwrap().exists());
         let inside = |item: &Item| {
             let (item, reader) = (item.clone(), cx.update(|cx| crate::project_files::Reader::new(commit.root(), cx)));
             crate::test_support::wait(async move { crate::nav_bar::children(&item, &reader, None).await }, cx)

@@ -2,9 +2,9 @@
 //! project is in one or in none. IntelliJ has them on its Welcome screen, without any in another (`ProjectGroup`).
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
 
 use jolt_settings::AppProperties;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 use serde_json::{Value, json};
 
 const PROPERTY: &str = "projects.groups";
@@ -30,7 +30,7 @@ pub(crate) struct Group {
     pub name: String,
     /// The one that it is in.
     pub into: Option<GroupId>,
-    pub projects: Vec<PathBuf>,
+    pub projects: Vec<MachinePathBuf>,
     pub collapsed: bool,
 }
 
@@ -41,7 +41,7 @@ pub(crate) struct Groups(Vec<Group>);
 impl Groups {
     pub fn load() -> Self {
         // A worktree has its place below the repository's own folder.
-        let owner = |root: PathBuf| jolt_git::LinkedWorktree::main_of(&root).unwrap_or(root);
+        let owner = |root: MachinePathBuf| crate::git::main_of(&root).unwrap_or(root);
         AppProperties::get(PROPERTY).map(|stored| Self::read(&stored, owner)).unwrap_or_default()
     }
 
@@ -50,11 +50,11 @@ impl Groups {
     }
 
     /// The stored groups, without what can't be: a project in several, or a group in itself.
-    fn read(stored: &Value, owner: impl Fn(PathBuf) -> PathBuf) -> Self {
+    fn read(stored: &Value, owner: impl Fn(MachinePathBuf) -> MachinePathBuf) -> Self {
         let mut known = HashSet::new();
         let mut read = |stored: &Value| {
             let projects = stored["projects"].as_array().map(Vec::as_slice).unwrap_or_default();
-            let projects = projects.iter().filter_map(|root| Some(owner(PathBuf::from(root.as_str()?))));
+            let projects = projects.iter().filter_map(|root| Some(owner(MachinePathBuf::from(root.as_str()?))));
             Some(Group {
                 id: GroupId(stored["id"].as_u64()?),
                 name: stored["name"].as_str()?.to_owned(),
@@ -80,7 +80,7 @@ impl Groups {
 
     fn written(&self) -> Value {
         let group = |group: &Group| {
-            let projects: Vec<_> = group.projects.iter().map(|root| root.to_string_lossy()).collect();
+            let projects: Vec<_> = group.projects.iter().map(|root| root.to_stored()).collect();
             let into = group.into.map(|into| into.0);
             json!({ "id": group.id.0, "name": group.name, "into": into, "projects": projects, "collapsed": group.collapsed })
         };
@@ -101,7 +101,7 @@ impl Groups {
     }
 
     /// The one that a project is in.
-    pub fn of(&self, root: &Path) -> Option<&Group> {
+    pub fn of(&self, root: &MachinePath) -> Option<&Group> {
         self.0.iter().find(|group| group.projects.iter().any(|project| project == root))
     }
 
@@ -143,7 +143,7 @@ impl Groups {
     }
 
     /// The projects in a group as the list has them: those of the groups in it, then its own. With none those of all groups.
-    pub fn projects(&self, of: Option<GroupId>) -> Vec<PathBuf> {
+    pub fn projects(&self, of: Option<GroupId>) -> Vec<MachinePathBuf> {
         let mut projects: Vec<_> = self.inside(of).flat_map(|group| self.projects(Some(group.id))).collect();
         projects.extend(of.and_then(|id| self.get(id)).into_iter().flat_map(|group| group.projects.iter().cloned()));
         projects
@@ -178,7 +178,7 @@ impl Groups {
     }
 
     /// Deletes a group. What is in it goes to the one that it is in. Gives the projects that are in none now.
-    pub fn delete(&mut self, id: GroupId) -> Vec<PathBuf> {
+    pub fn delete(&mut self, id: GroupId) -> Vec<MachinePathBuf> {
         let Some(at) = self.0.iter().position(|group| group.id == id) else { return Vec::new() };
         let before = self.0[..at].iter().filter(|group| group.into != Some(id)).count();
         let deleted = self.0.remove(at);
@@ -197,7 +197,7 @@ impl Groups {
     }
 
     /// Puts a project into a group: above or below another one there, or after all of them.
-    pub fn put(&mut self, root: &Path, into: GroupId, beside: Option<(&Path, bool)>) {
+    pub fn put(&mut self, root: &MachinePath, into: GroupId, beside: Option<(&MachinePath, bool)>) {
         self.take_out(root);
         let Some(group) = self.get_mut(into) else { return };
         let place = beside.and_then(|(other, below)| Some(group.projects.iter().position(|root| root == other)? + usize::from(below)));
@@ -205,7 +205,7 @@ impl Groups {
     }
 
     /// Takes a project out of the group that it is in. Whether it was in one.
-    pub fn take_out(&mut self, root: &Path) -> bool {
+    pub fn take_out(&mut self, root: &MachinePath) -> bool {
         let count = |groups: &Self| groups.0.iter().map(|group| group.projects.len()).sum::<usize>();
         let before = count(self);
         self.0.iter_mut().for_each(|group| group.projects.retain(|project| project != root));
@@ -250,7 +250,7 @@ mod tests {
         let clients = add("Clients", None);
         let ids = [clients, add("Harbor", Some(clients)), add("Tools", None), add("Nordlicht", Some(clients))];
         for (root, at) in [("/a", 0), ("/b", 1), ("/c", 1), ("/d", 2)] {
-            groups.put(Path::new(root), ids[at], None);
+            groups.put(MachinePath::new(root), ids[at], None);
         }
         (groups, ids)
     }
@@ -261,7 +261,7 @@ mod tests {
         assert_eq!(names(&groups), ["Clients", "Clients / Harbor", "Clients / Nordlicht", "Tools"]);
         assert_eq!(projects(&groups, Some(clients)), ["/b", "/c", "/a"]);
         assert_eq!(projects(&groups, None), ["/b", "/c", "/a", "/d"]);
-        assert_eq!(groups.of(Path::new("/c")).map(|group| group.id), Some(harbor));
+        assert_eq!(groups.of(MachinePath::new("/c")).map(|group| group.id), Some(harbor));
         assert!(groups.is_within(nordlicht, clients) && groups.is_within(tools, tools) && !groups.is_within(clients, harbor));
     }
 
@@ -281,9 +281,9 @@ mod tests {
         assert!(groups.delete(harbor).is_empty());
         assert_eq!(projects(&groups, Some(clients)), ["/a", "/b", "/c"]);
         assert_eq!(names(&groups), ["Clients", "Clients / Nordlicht", "Tools"]);
-        assert_eq!(groups.delete(clients), ["/a", "/b", "/c"].map(PathBuf::from));
+        assert_eq!(groups.delete(clients), ["/a", "/b", "/c"].map(MachinePathBuf::from));
         assert_eq!(names(&groups), ["Nordlicht", "Tools"]);
-        assert_eq!(groups.delete(tools), [PathBuf::from("/d")]);
+        assert_eq!(groups.delete(tools), [MachinePathBuf::from("/d")]);
     }
 
     #[test]
@@ -307,11 +307,11 @@ mod tests {
     #[test]
     fn have_a_project_once() {
         let (mut groups, [clients, harbor, ..]) = some();
-        groups.put(Path::new("/d"), harbor, Some((Path::new("/b"), true)));
+        groups.put(MachinePath::new("/d"), harbor, Some((MachinePath::new("/b"), true)));
         assert_eq!(projects(&groups, Some(clients)), ["/b", "/d", "/c", "/a"]);
-        groups.put(Path::new("/c"), harbor, Some((Path::new("/b"), false)));
+        groups.put(MachinePath::new("/c"), harbor, Some((MachinePath::new("/b"), false)));
         assert_eq!(projects(&groups, Some(harbor)), ["/c", "/b", "/d"]);
-        assert!(groups.take_out(Path::new("/c")) && !groups.take_out(Path::new("/c")));
+        assert!(groups.take_out(MachinePath::new("/c")) && !groups.take_out(MachinePath::new("/c")));
     }
 
     #[test]
@@ -331,7 +331,7 @@ mod tests {
             { "name": "E" },
             "F",
         ]);
-        let groups = Groups::read(&stored, |root| if root == Path::new("/tree") { "/main".into() } else { root });
+        let groups = Groups::read(&stored, |root| if root == MachinePath::new("/tree") { "/main".into() } else { root });
         assert_eq!(names(&groups), ["A", "A / B", "D"]);
         assert_eq!(projects(&groups, None), ["/b", "/a", "/main"]);
         assert_eq!(Groups::read(&json!("groups"), |root| root), Groups::default());

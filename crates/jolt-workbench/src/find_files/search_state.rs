@@ -9,9 +9,10 @@
 //! IntelliJ searches again from the start for each page, with a higher cap. Jolt goes on from
 //! where the last page ended, so a page's limit here is what the cap grows by.
 
-use std::{collections::HashSet, path::PathBuf, sync::Arc};
+use std::{collections::HashSet, sync::Arc};
 
 use jolt_ui::advanced_settings::USAGES_PAGE_SIZE;
+use jolt_util::machine_path::MachinePathBuf;
 
 #[derive(Default)]
 pub(super) struct SearchState {
@@ -21,10 +22,10 @@ pub(super) struct SearchState {
     /// (every match of a file on one line). Scrolling still asks for more.
     pub autoload_stalled: bool,
     /// The file of the first result, which stays at the top.
-    pub first_result: Option<Arc<PathBuf>>,
+    pub first_result: Option<Arc<MachinePathBuf>>,
     /// The matches and the files found so far, for the info label.
     pub occurrences: usize,
-    files: HashSet<Arc<PathBuf>>,
+    files: HashSet<Arc<MachinePathBuf>>,
 }
 
 impl SearchState {
@@ -39,7 +40,7 @@ impl SearchState {
         self.files.len()
     }
 
-    pub fn record_file(&mut self, path: &Arc<PathBuf>) {
+    pub fn record_file(&mut self, path: &Arc<MachinePathBuf>) {
         if !self.files.contains(path) {
             self.files.insert(path.clone());
         }

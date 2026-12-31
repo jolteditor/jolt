@@ -11,11 +11,10 @@
 
 //! Reverts or applies a commit's changes of single files, and gets files as a commit has them.
 
-use std::path::{Path, PathBuf};
-
 use futures::channel::oneshot;
 use gpui::{AsyncWindowContext, SharedString, WeakEntity, size};
 use jolt_diff::patch_applier::ApplyStatus;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper};
@@ -42,12 +41,12 @@ const OVERWRITE: &str = "Overwrite";
 const SHOWN_PATH: usize = 40;
 
 /// Reads something of the repository that `root` is in.
-fn repository_at(root: &Path, cx: &mut App) -> Result<Repository, String> {
+fn repository_at(root: &MachinePath, cx: &mut App) -> Result<Repository, String> {
     Repository::discover(root, cx).ok_or_else(|| format!("{} is in no Git repository", root.display()))
 }
 
 /// `SplitByLetterPolicy.getPresentableName`: `path` in no more than `count` characters, with dots in its middle.
-fn split_by_letter(path: &Path, count: usize) -> String {
+fn split_by_letter(path: &MachinePath, count: usize) -> String {
     let (text, name) = (path.display().to_string(), path.file_name().map_or(0, |name| name.to_string_lossy().chars().count()));
     let letters: Vec<char> = text.chars().collect();
     let last = |count: usize| letters[letters.len() - count..].iter().collect::<String>();
@@ -64,7 +63,7 @@ fn split_by_letter(path: &Path, count: usize) -> String {
 }
 
 /// What a patch comes to nothing for, in the words of `PathsVerifier`.
-fn obstacle_text(obstacle: &Obstacle, root: &Path, cx: &App) -> String {
+fn obstacle_text(obstacle: &Obstacle, root: &MachinePath, cx: &App) -> String {
     let (key, path) = match obstacle {
         // As the patch has it.
         Obstacle::Missing(path) => ("cannot.find.file.to.patch", path.strip_prefix(root).unwrap_or(path)),
@@ -137,7 +136,7 @@ impl Workbench {
         let work = async move {
             let repository = repository?;
             let patches = change_patches::of_changes(&repository, changes, reverse, &project).await?;
-            let checked = change_patches::check(patches, &[&project, repository.root()], &worker).await;
+            let checked = change_patches::check(patches, &[&project, MachinePath::new(repository.root())], &worker).await;
             Ok((checked, repository.root().to_owned()))
         };
         let checked = self.run_in_background(title.clone(), String::new(), work, cx);
@@ -155,18 +154,18 @@ impl Workbench {
     /// `finished` comes once that was tried.
     pub(super) fn get_versions(
         &mut self,
-        root: PathBuf,
+        root: MachinePathBuf,
         files: Vec<WantedVersion>,
         title: Option<SharedString>,
         finished: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let there: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
+        let there: Vec<MachinePathBuf> = files.iter().map(|file| file.path.clone()).collect();
         let there = files::existing(there, cx);
         let unsaved = self.editors.read(cx).unsaved_paths();
-        let is_modified = |path: &&PathBuf| unsaved.contains(path) || FileStatuses::of(path, cx).is_some();
-        let modified: Vec<PathBuf> = there.iter().filter(is_modified).cloned().collect();
+        let is_modified = |path: &&MachinePathBuf| unsaved.contains(path) || FileStatuses::of(path, cx).is_some();
+        let modified: Vec<MachinePathBuf> = there.iter().filter(is_modified).cloned().collect();
         let question = (!modified.is_empty()).then(|| {
             let (text, button) = match &modified[..] {
                 [path] => {
@@ -205,7 +204,7 @@ impl Workbench {
     fn ask_to_overwrite(
         &mut self,
         patches: Vec<FilePatch>,
-        root: &Path,
+        root: &MachinePath,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> oneshot::Receiver<Vec<FilePatch>> {
@@ -247,13 +246,13 @@ impl Workbench {
     /// `PatchApplier.askToRollback`.
     fn ask_to_roll_back(
         &mut self,
-        failed: &[PathBuf],
-        root: &Path,
+        failed: &[MachinePathBuf],
+        root: &MachinePath,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> oneshot::Receiver<bool> {
         let (answer, answered) = oneshot::channel();
-        let files: Vec<PathBuf> = failed.iter().map(|path| relative_to(path, root)).collect();
+        let files: Vec<MachinePathBuf> = failed.iter().map(|path| relative_to(path, root)).collect();
         let label = |text: String| MultiLineLabel::new(&text);
         let content = RollbackQuestion {
             prompt: label(message(VCS, "patch.apply.rollback.prompt", &[&failed.len().to_string()], cx)),
@@ -270,12 +269,12 @@ impl Workbench {
     }
 }
 
-fn relative_to(path: &Path, root: &Path) -> PathBuf {
+fn relative_to(path: &MachinePath, root: &MachinePath) -> MachinePathBuf {
     path.strip_prefix(root).unwrap_or(path).to_owned()
 }
 
 /// Waits until the files can be written, or tells why they can't.
-async fn this_can_write(this: &WeakEntity<Workbench>, files: Vec<PathBuf>, cx: &mut AsyncWindowContext) -> Result<(), String> {
+async fn this_can_write(this: &WeakEntity<Workbench>, files: Vec<MachinePathBuf>, cx: &mut AsyncWindowContext) -> Result<(), String> {
     let (answer, answered) = oneshot::channel();
     let then = move |_: &mut Workbench, result, _: &mut Window, _: &mut Context<Workbench>| _ = answer.send(result);
     this.update_in(cx, |this, window, cx| {
@@ -287,7 +286,7 @@ async fn this_can_write(this: &WeakEntity<Workbench>, files: Vec<PathBuf>, cx: &
 }
 
 /// `PatchApplier.execute` and `executePatchGroup`.
-async fn apply(this: &WeakEntity<Workbench>, mut checked: Checked, root: &Path, cx: &mut AsyncWindowContext) -> Option<()> {
+async fn apply(this: &WeakEntity<Workbench>, mut checked: Checked, root: &MachinePath, cx: &mut AsyncWindowContext) -> Option<()> {
     let title: SharedString = cx.update(|_, cx| message(VCS, "patch.apply.dialog.title", &[], cx)).ok()?.into();
     if !checked.obstacles.is_empty() {
         let texts =
@@ -341,7 +340,7 @@ async fn patch(this: &WeakEntity<Workbench>, name: String, patches: Vec<FilePatc
 }
 
 /// `GetVersionAction.MyWriteVersionTask`.
-async fn get(this: &WeakEntity<Workbench>, root: PathBuf, files: Vec<WantedVersion>, cx: &mut AsyncWindowContext) -> Option<()> {
+async fn get(this: &WeakEntity<Workbench>, root: MachinePathBuf, files: Vec<WantedVersion>, cx: &mut AsyncWindowContext) -> Option<()> {
     let load = this.update(cx, |this, cx| {
         let project = this.root.clone();
         let repository = repository_at(&root, cx);
@@ -425,7 +424,7 @@ mod tests {
 
     #[test]
     fn shortens_paths_by_letters() {
-        let path = Path::new("/one/two/three/four.txt");
+        let path = MachinePath::new("/one/two/three/four.txt");
         assert_eq!(split_by_letter(path, 23), "/one/two/three/four.txt");
         assert_eq!(split_by_letter(path, 20), "/one/...ree/four.txt");
         assert_eq!(split_by_letter(path, 10), "..four.txt");

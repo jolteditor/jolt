@@ -22,7 +22,6 @@ mod kept_filters;
 mod view_options;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -44,6 +43,7 @@ use jolt_ui::search_field::{self, SearchFieldWithExtension};
 use jolt_ui::shares::Part;
 use jolt_ui::splitter::Splitter;
 use jolt_ui::{ActionButton, ActiveTheme};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use jolt_ui::action_toolbar::{self, ActionToolbar};
 use jolt_ui::colored_text::{ColoredCell, Fragment};
@@ -179,7 +179,7 @@ pub enum LogRequest {
 pub struct CommitTarget {
     /// Its whole hash, or what it starts with if it is a text.
     pub hash: String,
-    pub path: Option<PathBuf>,
+    pub path: Option<MachinePathBuf>,
     /// It was asked for by a text, which may be a reference too (`jumpToHash`): the message about a commit that isn't shown says so.
     pub is_text: bool,
 }
@@ -241,7 +241,7 @@ pub struct GitLogView {
     /// Whether the first commit is to be selected once there are some.
     awaits_first: bool,
     go_to_ref: Option<crate::go_to_ref::Shown>,
-    path_to_select: Option<PathBuf>,
+    path_to_select: Option<MachinePathBuf>,
     /// The commits table.
     table: Entity<CommitTable>,
     /// The wait for which commits are selected.
@@ -291,7 +291,7 @@ pub struct GitLogView {
     filter_focused: std::cell::Cell<bool>,
     regex: bool,
     match_case: bool,
-    project_root: PathBuf,
+    project_root: MachinePathBuf,
     properties: LogProperties,
     /// Whether the branches show ([`SHOW_BRANCHES`]), in a log that has them.
     branches_property: Option<LogProperty>,
@@ -357,7 +357,7 @@ impl gpui::EventEmitter<PreviewChange> for GitLogView {}
 
 impl GitLogView {
     /// The project's log, filtered as when it was last open.
-    pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn new(root: MachinePathBuf, cx: &mut Context<Self>) -> Self {
         let (data, properties) = (cx.new(|cx| LogData::new(root.clone(), cx)), LogProperties::of_log(&root));
         let filters = LogFilters::kept(&properties, cx);
         let mut view = Self::with(root, data, properties, filters, Some(SHOW_BRANCHES), cx);
@@ -367,7 +367,13 @@ impl GitLogView {
     }
 
     /// A further tab of a log, by its number: filtered by `filters`, or as when it was last open.
-    pub(crate) fn in_tab(root: PathBuf, data: Entity<LogData>, number: u64, filters: Option<LogFilters>, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn in_tab(
+        root: MachinePathBuf,
+        data: Entity<LogData>,
+        number: u64,
+        filters: Option<LogFilters>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let properties = LogProperties::of_tab(&root, number);
         if let Some(filters) = &filters {
             filters.keep(&properties);
@@ -378,7 +384,7 @@ impl GitLogView {
 
     /// The log of the commits that an update brought, `start..end` (`GitUpdateInfoAsLog.MyLogUiFactory`): a plain one without the
     /// branches, which isn't kept. The paths of the Git settings page filter it, too.
-    pub(crate) fn of_update(root: PathBuf, data: Entity<LogData>, range: String, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn of_update(root: MachinePathBuf, data: Entity<LogData>, range: String, cx: &mut Context<Self>) -> Self {
         let properties = LogProperties::of_updates(&root);
         let paths = crate::update_info_filter::update_paths(&root);
         let filters = jolt_vcs_log::Filters { branch: Some(vec![range]), paths, ..Default::default() };
@@ -401,7 +407,7 @@ impl GitLogView {
     }
 
     fn with(
-        root: PathBuf,
+        root: MachinePathBuf,
         data: Entity<LogData>,
         properties: LogProperties,
         filters: LogFilters,
@@ -1270,7 +1276,7 @@ impl GitLogView {
         self.update_preview(cx);
     }
 
-    fn repository_root(&self, cx: &App) -> PathBuf {
+    fn repository_root(&self, cx: &App) -> MachinePathBuf {
         self.repository(cx).map(|repository| repository.root().to_path_buf()).unwrap_or_default()
     }
 
@@ -2003,7 +2009,7 @@ impl GitLogView {
     }
 
     /// The files for actions from elsewhere while the log has the focus (`VIRTUAL_FILE_ARRAY`).
-    pub(crate) fn selected_files(&self, window: &Window, cx: &App) -> Vec<PathBuf> {
+    pub(crate) fn selected_files(&self, window: &Window, cx: &App) -> Vec<MachinePathBuf> {
         use gpui::Focusable as _;
         if self.changes_tree.focus_handle(cx).contains_focused(window, cx) {
             self.changes_tree.read(cx).files_on_disk(cx)
@@ -2208,7 +2214,7 @@ impl Render for GitLogView {
 }
 
 /// A commit's file icon: the file's own, or by its name when it is gone (`VcsUtil.getIcon`).
-pub(crate) fn commit_file_icon(path: &Path) -> &'static str {
+pub(crate) fn commit_file_icon(path: &MachinePath) -> &'static str {
     crate::project_view::file_icon_for(path)
 }
 
@@ -2295,13 +2301,13 @@ mod tests {
     fn a_further_tab_waits_until_it_is_in_front(cx: &mut TestAppContext) {
         let (_folder, repository) = crate::test_support::repository(&[("a.txt", "a\n")]);
         let root = repository.root().to_owned();
-        jolt_settings::ProjectProperties::keep_in_memory(&root);
+        jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(&root));
         cx.update(|cx| {
             jolt_ui::init("Islands Dark", cx).expect("the theme");
             crate::test_support::load_texts(cx);
         });
-        crate::test_support::commit(&root, &[("b.txt", "b\n")], "second");
-        let main = cx.new(|cx| GitLogView::new(root.clone(), cx));
+        crate::test_support::commit(MachinePath::new(&root), &[("b.txt", "b\n")], "second");
+        let main = cx.new(|cx| GitLogView::new(root.clone().into(), cx));
         main.update(cx, |view, cx| view.refresh(cx));
         cx.run_until_parked();
         let data = main.read_with(cx, |view, _| view.data().clone());
@@ -2318,25 +2324,25 @@ mod tests {
             cx.run_until_parked();
         };
 
-        let tab = cx.new(|cx| GitLogView::in_tab(root.clone(), data.clone(), 1, Some(filters.clone()), cx));
+        let tab = cx.new(|cx| GitLogView::in_tab(root.clone().into(), data.clone(), 1, Some(filters.clone()), cx));
         cx.run_until_parked();
         assert_eq!((subjects(&main, cx).len(), subjects(&tab, cx).len()), (2, 0));
         show(&tab, cx);
         assert_eq!(subjects(&tab, cx), ["second"]);
 
         tab.update(cx, |view, cx| view.set_in_front(false, cx));
-        crate::test_support::commit(&root, &[("b.txt", "bb\n")], "third");
+        crate::test_support::commit(MachinePath::new(&root), &[("b.txt", "bb\n")], "third");
         main.update(cx, |view, cx| view.refresh(cx));
         cx.run_until_parked();
         assert_eq!((subjects(&main, cx).len(), subjects(&tab, cx)), (3, vec!["second".to_owned()]));
         show(&tab, cx);
         assert_eq!(subjects(&tab, cx), ["third", "second"]);
 
-        let again = cx.new(|cx| GitLogView::in_tab(root.clone(), data.clone(), 1, None, cx));
+        let again = cx.new(|cx| GitLogView::in_tab(root.clone().into(), data.clone(), 1, None, cx));
         assert!(again.read_with(cx, |view, _| view.filters()) == filters);
 
         // One for the history of folders selects its first commit.
-        let history = cx.new(|cx| GitLogView::in_tab(root.clone(), data, 2, Some(filters), cx));
+        let history = cx.new(|cx| GitLogView::in_tab(root.clone().into(), data, 2, Some(filters), cx));
         history.update(cx, |view, cx| view.begin_as_history(cx));
         show(&history, cx);
         history.read_with(cx, |view, cx| {
@@ -2351,7 +2357,7 @@ mod tests {
     fn find_goes_to_the_branches_field(cx: &mut TestAppContext) {
         let (_folder, repository) = crate::test_support::repository(&[("a.txt", "a\n")]);
         let root = repository.root().to_owned();
-        jolt_settings::ProjectProperties::keep_in_memory(&root);
+        jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(&root));
         cx.update(|cx| {
             jolt_ui::init("Islands Dark", cx).expect("the theme");
             crate::test_support::load_texts(cx);
@@ -2362,7 +2368,7 @@ mod tests {
                 );
             }
         });
-        let (view, mut cx) = cx.add_window_view(|_, cx| GitLogView::new(root, cx));
+        let (view, mut cx) = cx.add_window_view(|_, cx| GitLogView::new(root.into(), cx));
         view.update(&mut cx, |view, cx| view.refresh(cx));
         cx.update(|window, cx| {
             window.activate_window();
@@ -2392,11 +2398,11 @@ mod tests {
     #[gpui::test]
     fn a_merge_shows_its_own_changes_and_those_to_its_parents(cx: &mut TestAppContext) {
         let dir = std::env::temp_dir().join(format!("jolt-log-merge-{}", std::process::id()));
-        let (repository, hash, _) = log_changes::tests::merge(&dir);
+        let (repository, hash, _) = log_changes::tests::merge(MachinePath::new(&dir));
         let root = repository.root().to_path_buf();
-        jolt_settings::ProjectProperties::keep_in_memory(&root);
+        jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(&root));
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
-        let view = cx.new(|cx| GitLogView::new(root, cx));
+        let view = cx.new(|cx| GitLogView::new(root.into(), cx));
         view.update(cx, |view, cx| view.refresh(cx));
         cx.run_until_parked();
         view.update(cx, |view, cx| view.show_commit(CommitTarget { hash: hash.clone(), path: None, is_text: false }, cx));
@@ -2422,7 +2428,7 @@ mod tests {
         };
         assert_eq!(sizes(cx), [Some((17, 0)), Some((5, 0))]);
         let shown = view.read_with(cx, |view, cx| view.files(cx).unwrap().preview_chain(cx).unwrap().0[6].clone());
-        assert_eq!((shown.path(), shown.tag), (Some(repository.root().join("both").as_path()), 1));
+        assert_eq!((shown.path(), shown.tag), (Some(MachinePath::new(&repository.root().join("both"))), 1));
         view.update(cx, |view, cx| view.select_shown(&shown, cx));
         assert_eq!(sizes(cx), [Some((17, 6)), Some((17, 6))]);
         let selected = |cx: &mut TestAppContext| view.read_with(cx, |view, cx| view.files(cx).unwrap().selected(cx));
@@ -2445,11 +2451,11 @@ mod tests {
     #[gpui::test]
     fn the_preview_follows_the_selected_changes(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
-        let (repository, hash, _) = log_changes::tests::merge(dir.path());
+        let (repository, hash, _) = log_changes::tests::merge(MachinePath::new(dir.path()));
         let root = repository.root().to_path_buf();
-        jolt_settings::ProjectProperties::keep_in_memory(&root);
+        jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(&root));
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
-        let (view, mut cx) = cx.add_window_view(|_, cx| GitLogView::new(root.clone(), cx));
+        let (view, mut cx) = cx.add_window_view(|_, cx| GitLogView::new(root.clone().into(), cx));
         let cx = &mut cx;
         view.update(cx, |view, cx| view.refresh(cx));
         cx.run_until_parked_with_frame();
@@ -2462,8 +2468,8 @@ mod tests {
             cx.run_until_parked_with_frame();
             cx.advance_clock(PREVIEW_DELAY);
             cx.run_until_parked_with_frame();
-            let path =
-                view.read_with(cx, |view, cx| view.preview.read(cx).asked().and_then(|request| request.path().map(Path::to_path_buf)));
+            let path = view
+                .read_with(cx, |view, cx| view.preview.read(cx).asked().and_then(|request| request.path().map(MachinePath::to_path_buf)));
             path.map(|path| path.strip_prefix(&root).unwrap().display().to_string())
         };
         let select = |names: &'static [&str], cx: &mut gpui::VisualTestContext| {
@@ -2483,7 +2489,7 @@ mod tests {
 
         // Another commit's files aren't selected, whatever was before.
         select(&["both"], cx);
-        let parent = crate::test_support::git(&root, &["rev-parse", &format!("{hash}~1")]);
+        let parent = crate::test_support::git(MachinePath::new(&root), &["rev-parse", &format!("{hash}~1")]);
         show(&parent, cx);
         assert!(shown(cx).is_some());
         assert_eq!(view.read_with(cx, |view, cx| view.files(cx).unwrap().selected(cx).len()), 0);
@@ -2495,9 +2501,9 @@ mod tests {
     #[gpui::test]
     fn the_previews_place_is_an_option_while_it_shows(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
-        jolt_settings::ProjectProperties::keep_in_memory(dir.path());
+        jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(dir.path()));
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
-        let view = cx.new(|cx| GitLogView::new(dir.path().to_path_buf(), cx));
+        let view = cx.new(|cx| GitLogView::new(dir.path().to_path_buf().into(), cx));
         let options = |group: Option<&str>, cx: &mut TestAppContext| {
             let entries = view.read_with(cx, |view, cx| view.changes_option_entries(group, cx));
             let id = |entry: ListEntry| match entry {

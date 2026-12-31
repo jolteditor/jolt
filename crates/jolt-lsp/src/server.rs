@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use jolt_util::machine_path::MachinePath;
 use lsp_types::notification::{self, Notification};
 use lsp_types::request::{self, Request};
 use lsp_types::*;
@@ -170,7 +171,8 @@ impl RunningServer {
         let shared = self.lock();
         let watches: Vec<&FileWatch> = shared.watches.values().flatten().collect();
         let wanted = events.iter().filter(|event| watches.iter().any(|watch| watch.wants(event)));
-        let changes: Vec<_> = wanted.filter_map(|event| Some(lsp_types::FileEvent::new(uri_of(&event.path)?, event.kind))).collect();
+        let changes: Vec<_> =
+            wanted.filter_map(|event| Some(lsp_types::FileEvent::new(uri_of(MachinePath::new(&event.path))?, event.kind))).collect();
         if !changes.is_empty() && shared.state == State::Running {
             shared.notify::<notification::DidChangeWatchedFiles>(DidChangeWatchedFilesParams { changes });
         }
@@ -283,7 +285,13 @@ impl RunningServer {
         let params = InitializeParams {
             process_id: Some(std::process::id()),
             // Some old servers know only this one.
-            root_uri: self.0.config.roots.first().filter(|_| self.0.config.roots.len() == 1).and_then(|root| uri_of(root)),
+            root_uri: self
+                .0
+                .config
+                .roots
+                .first()
+                .filter(|_| self.0.config.roots.len() == 1)
+                .and_then(|root| uri_of(MachinePath::new(root))),
             initialization_options: self.0.config.initialization_options.clone(),
             capabilities: client_capabilities(),
             workspace_folders: Some(self.workspace_folders()),
@@ -298,7 +306,7 @@ impl RunningServer {
     fn workspace_folders(&self) -> Vec<WorkspaceFolder> {
         let folder = |root: &PathBuf| {
             let name = root.file_name().unwrap_or(root.as_os_str()).to_string_lossy().into_owned();
-            Some(WorkspaceFolder { uri: uri_of(root)?, name })
+            Some(WorkspaceFolder { uri: uri_of(MachinePath::new(root))?, name })
         };
         self.0.config.roots.iter().filter_map(folder).collect()
     }

@@ -169,7 +169,7 @@ mod tests {
     fn only_what_is_near_in_long_lines() {
         let text = format!("[{}]\nshort", "{\"a\":\"https://a.org\"},".repeat(1000));
         let mut document = Document::from_text(&text);
-        document.set_language(std::path::Path::new("a.json"));
+        document.set_language(jolt_util::machine_path::MachinePath::new("a.json"));
         document.parse(None);
         let (long, all) = (document.line_len(0), document.len_chars());
         assert_eq!(near(&document, 9000..9100), 9000 - LONGEST_LINE..9100 + LONGEST_LINE);
@@ -184,7 +184,7 @@ mod tests {
 
     fn links(name: &str, text: &str) -> Vec<String> {
         let mut document = Document::from_text(text);
-        document.set_language(std::path::Path::new(name));
+        document.set_language(jolt_util::machine_path::MachinePath::new(name));
         document.parse(None);
         web_links(&document, 0..document.len_chars()).into_iter().map(|link| link.address).collect()
     }

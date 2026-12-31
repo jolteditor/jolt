@@ -278,7 +278,7 @@ mod tests {
         let start = text.find('|').unwrap();
         let end = text.rfind('|').unwrap();
         let mut document = Document::from_text(&text.replace('|', ""));
-        document.set_language(std::path::Path::new(name));
+        document.set_language(jolt_util::machine_path::MachinePath::new(name));
         document.parse(None);
         (document, start..if end > start { end - 1 } else { start })
     }

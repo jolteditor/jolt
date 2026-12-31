@@ -34,11 +34,11 @@ fn prefix<'a>(name: &'a str, suffix: &str) -> Option<&'a str> {
 
 /// Match suffixes ignoring case, but key each edge by the exact base name.
 /// The longer suffix wins for overlapping rules such as .js -> .min.js.
-fn groups(files: &[(&PathBuf, bool)], rules: &Rules) -> HashMap<PathBuf, Vec<PathBuf>> {
+fn groups(files: &[(&MachinePathBuf, bool)], rules: &Rules) -> HashMap<MachinePathBuf, Vec<MachinePathBuf>> {
     let mut children = HashSet::new();
     let mut edges = Vec::new();
     for (parent, child) in rules {
-        let mut by_base: HashMap<&str, (Option<&PathBuf>, Option<&PathBuf>)> = HashMap::new();
+        let mut by_base: HashMap<&str, (Option<&MachinePathBuf>, Option<&MachinePathBuf>)> = HashMap::new();
         for (file, dir) in files {
             if *dir {
                 continue;
@@ -93,46 +93,46 @@ pub(super) struct Presentation {
     pub bigger_font: bool,
     pub folders: Folders,
     /// Folders that aren't known, but matter for what shows.
-    pub missing: HashSet<PathBuf>,
-    pub labels: HashMap<PathBuf, String>,
-    pub details: HashMap<PathBuf, String>,
+    pub missing: HashSet<MachinePathBuf>,
+    pub labels: HashMap<MachinePathBuf, String>,
+    pub details: HashMap<MachinePathBuf, String>,
     /// The folders of the files opened alone.
-    pub locations: HashMap<PathBuf, gpui::SharedString>,
-    pub parents: HashMap<PathBuf, PathBuf>,
-    pub files_with_children: HashSet<PathBuf>,
-    pub compacted: HashMap<PathBuf, PathBuf>,
+    pub locations: HashMap<MachinePathBuf, gpui::SharedString>,
+    pub parents: HashMap<MachinePathBuf, MachinePathBuf>,
+    pub files_with_children: HashSet<MachinePathBuf>,
+    pub compacted: HashMap<MachinePathBuf, MachinePathBuf>,
     /// The folders without children, which have no control to expand them (`AsyncTreeModel.isLeaf`).
-    pub empty_folders: HashSet<PathBuf>,
+    pub empty_folders: HashSet<MachinePathBuf>,
     /// How deep below the expansion anchor the deepest listed folder is.
     pub deepest: usize,
     /// The files and folders cut to the clipboard.
-    pub cut: HashSet<PathBuf>,
+    pub cut: HashSet<MachinePathBuf>,
     /// The files with errors, and what they are in.
-    pub with_problems: HashSet<PathBuf>,
+    pub with_problems: HashSet<MachinePathBuf>,
 }
 
 impl Presentation {
-    pub fn name(&self, path: &Path) -> String {
+    pub fn name(&self, path: &MachinePath) -> String {
         self.labels.get(path).cloned().unwrap_or_else(|| path.file_name().unwrap_or_default().to_string_lossy().into_owned())
     }
 
     /// `hasProblemFileBeneath`: `files` have errors, which shows on the folders they are in too, up to `root`, and on
     /// the files they are nested under.
-    pub fn mark_problems<'a>(&mut self, files: impl Iterator<Item = &'a PathBuf>, root: &Path) {
+    pub fn mark_problems<'a>(&mut self, files: impl Iterator<Item = &'a MachinePathBuf>, root: &MachinePath) {
         self.with_problems.clear();
         for file in files {
-            self.with_problems.extend(file.ancestors().take_while(|path| path.starts_with(root)).map(Path::to_owned));
+            self.with_problems.extend(file.ancestors().take_while(|path| path.starts_with(root)).map(MachinePath::to_owned));
             self.with_problems.extend(self.parents.get(file).cloned());
         }
     }
 
     pub fn build(
         &mut self,
-        root: PathBuf,
-        expanded: &mut HashSet<PathBuf>,
-        anchor: Option<(&Path, usize)>,
+        root: MachinePathBuf,
+        expanded: &mut HashSet<MachinePathBuf>,
+        anchor: Option<(&MachinePath, usize)>,
         model: &Model,
-    ) -> Vec<TreeNode<PathBuf>> {
+    ) -> Vec<TreeNode<MachinePathBuf>> {
         if model.pane == Pane::Project && crate::scratches::is_place(&root) {
             self.labels.insert(root.clone(), crate::scratches::PLACE.into());
         }
@@ -140,7 +140,7 @@ impl Presentation {
         if model.pane == Pane::Project && !model.hide_scratches {
             // ScratchTreeStructureProvider.MyProjectNode is synthetic. Its empty
             // ID can never collide with a project's absolute paths.
-            let id = PathBuf::new();
+            let id = MachinePathBuf::new();
             self.labels.insert(id.clone(), Pane::Scratches.name().into());
             let mut types = vec![];
             if expanded.contains(&id)
@@ -158,7 +158,7 @@ impl Presentation {
             roots.push(TreeNode::branch(id, types));
         } else if model.pane == Pane::Project && !model.opened.is_empty() {
             // In their own window, the scratch files have these beside them.
-            let id = PathBuf::new();
+            let id = MachinePathBuf::new();
             self.labels.insert(id.clone(), crate::opened_files::NAME.into());
             let mut files = vec![];
             if expanded.contains(&id) {
@@ -173,12 +173,12 @@ impl Presentation {
         roots
     }
 
-    fn file(&mut self, path: &Path, model: &Model) {
+    fn file(&mut self, path: &MachinePath, model: &Model) {
         if !model.details {
             return;
         }
         let Some(entry) = model.folders.entry(path) else {
-            return self.missing.extend(path.parent().filter(|folder| model.folders.get(folder).is_none()).map(Path::to_owned));
+            return self.missing.extend(path.parent().filter(|folder| model.folders.get(folder).is_none()).map(MachinePath::to_owned));
         };
         if let Some(details) = entry.details {
             let date: chrono::DateTime<chrono::Local> = details.modified.into();
@@ -190,12 +190,12 @@ impl Presentation {
     /// `anchor` expands its subtree down to the given depth below it (its own children at 1).
     fn directory(
         &mut self,
-        path: PathBuf,
+        path: MachinePathBuf,
         is_link: bool,
-        expanded: &mut HashSet<PathBuf>,
-        anchor: Option<(&Path, usize)>,
+        expanded: &mut HashSet<MachinePathBuf>,
+        anchor: Option<(&MachinePath, usize)>,
         model: &Model,
-    ) -> TreeNode<PathBuf> {
+    ) -> TreeNode<MachinePathBuf> {
         let below = anchor.and_then(|(a, _)| path.strip_prefix(a).ok()).map(|p| p.components().count());
         if let Some(below) = below {
             self.deepest = self.deepest.max(below);
@@ -287,15 +287,15 @@ mod tests {
     #[test]
     fn nested_files_use_longest_suffix_and_flatten_chains() {
         let rules = closure(&[(".js".into(), ".min.js".into()), (".min.js".into(), ".js.map".into())]);
-        let entries = ["x.js", "x.MIN.js", "x.js.map", "X.js.map", "other.js"].map(PathBuf::from);
+        let entries = ["x.js", "x.MIN.js", "x.js.map", "X.js.map", "other.js"].map(MachinePathBuf::from);
         assert_eq!(
             groups(&entries.each_ref().map(|path| (path, false)), &rules),
-            HashMap::from([(PathBuf::from("x.js"), vec![PathBuf::from("x.MIN.js"), PathBuf::from("x.js.map")])])
+            HashMap::from([(MachinePathBuf::from("x.js"), vec![MachinePathBuf::from("x.MIN.js"), MachinePathBuf::from("x.js.map")])])
         );
     }
     #[test]
     fn compact_rows_keep_real_paths_and_stop_at_files() {
-        let root = PathBuf::from("/p");
+        let root = MachinePathBuf::from("/p");
         let last = root.join("src/a/b");
         let folders = [(root.clone(), "src/"), (root.join("src"), "a/"), (root.join("src/a"), "b/")];
         let mut folders: Vec<_> = folders.iter().map(|(folder, name)| Folders::of_test(folder, &[name])).collect();
@@ -317,7 +317,7 @@ mod tests {
 
     #[test]
     fn files_with_errors_mark_what_they_are_under() {
-        let root = Path::new("/project");
+        let root = MachinePath::new("/project");
         let mut rows = Presentation::default();
         rows.parents.insert(root.join("web/x.min.js"), root.join("web/x.js"));
         let files = ["src/a/b.rs", "web/x.min.js"].map(|file| root.join(file));
@@ -331,7 +331,7 @@ mod tests {
     #[test]
     fn cycles_leave_files_visible() {
         let rules = closure(&[(".a".into(), ".b".into()), (".b".into(), ".a".into())]);
-        let files = ["foo.a", "foo.b"].map(PathBuf::from);
+        let files = ["foo.a", "foo.b"].map(MachinePathBuf::from);
         assert!(groups(&files.each_ref().map(|path| (path, false)), &rules).is_empty());
     }
 

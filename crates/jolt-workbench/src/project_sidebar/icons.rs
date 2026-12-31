@@ -1,7 +1,5 @@
 //! The folded list: the projects' icons.
 
-use std::path::PathBuf;
-
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Bounds, Context, Div, ElementId, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
@@ -15,6 +13,7 @@ use jolt_ui::press::Releases;
 use jolt_ui::row_dragging::{self, RowDragging, RowOwner};
 use jolt_ui::speed_search::SpeedSearchHost as _;
 use jolt_ui::{ActiveTheme as _, DropPlace, Theme, icon};
+use jolt_util::machine_path::MachinePathBuf;
 
 use super::listing::{Item, name_of};
 use super::{ADD_TEXT, BRANCH, KEY_CONTEXT, LAPTOP, ProjectSidebar, SEARCH_TEXT, SidebarFrame, bar_button, card, pointed_at, toggle_text};
@@ -256,7 +255,7 @@ impl ProjectSidebar {
                     height = HEAD;
                     (icon(general::CHEVRON_DOWN).size(px(16.)).into_any_element(), help)
                 } else {
-                    let square = |root: PathBuf| match self.is_active(&root) {
+                    let square = |root: MachinePathBuf| match self.is_active(&root) {
                         true => project_avatar("", self.color_of(&root), SQUARE, theme).into_any_element(),
                         false => closed_avatar("", self.color_of(&root), SQUARE, theme).into_any_element(),
                     };

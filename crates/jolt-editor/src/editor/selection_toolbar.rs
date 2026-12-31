@@ -593,7 +593,7 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use jolt_util::machine_path::MachinePath;
 
     use gpui::{Modifiers, TestAppContext, VisualTestContext, WindowHandle};
 
@@ -619,7 +619,7 @@ mod tests {
                     [extract, surround].into_iter().chain(others).map(MenuEntry::Item).collect()
                 })));
             });
-            let crate::document::Opened::Text(document) = crate::document::opened(text.as_bytes(), Path::new(name)) else {
+            let crate::document::Opened::Text(document) = crate::document::opened(text.as_bytes(), MachinePath::new(name)) else {
                 panic!("the text")
             };
             let window = cx.add_window(|window, cx| Editor::new(document, window, cx));

@@ -115,7 +115,7 @@ mod tests {
     fn after(text: &str, steps: &[&str], cx: &mut gpui::TestAppContext) -> String {
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the themes"));
         let mut document = Document::from_text(&text.replace('|', ""));
-        document.set_language(std::path::Path::new("A.java"));
+        document.set_language(jolt_util::machine_path::MachinePath::new("A.java"));
         let window = cx.add_window(|window, cx| Editor::new(Arc::new(document), window, cx));
         let bars: Vec<_> = text.chars().enumerate().filter(|(_, c)| *c == '|').map(|(at, _)| at).collect();
         let done = window.update(cx, |editor, window, cx| {

@@ -8,11 +8,11 @@
 //! What reverting or applying a commit's changes, or getting its files, does to the files there are now.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use jolt_diff::patch::{self, CONTEXT_LINES};
 use jolt_diff::patch_applier::ApplyStatus;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::change_diff::{ChangeRequest, Revision};
 use crate::create_patch::text_of;
@@ -42,7 +42,7 @@ fn without_moved_deletions(changes: Vec<ChangeRequest>) -> Vec<ChangeRequest> {
 
 /// A file as a commit has it.
 struct Version {
-    path: PathBuf,
+    path: MachinePathBuf,
     mode: String,
     bytes: Arc<[u8]>,
 }
@@ -50,7 +50,7 @@ struct Version {
 impl Version {
     fn contents(&self) -> Contents {
         if self.mode == LINK {
-            Contents::Link(PathBuf::from(String::from_utf8_lossy(&self.bytes).into_owned()))
+            Contents::Link(MachinePathBuf::from(String::from_utf8_lossy(&self.bytes).into_owned()))
         } else {
             Contents::File(self.bytes.clone())
         }
@@ -64,12 +64,12 @@ impl Version {
 /// Reads files of commits.
 struct Reader<'a> {
     repository: &'a Repository,
-    modes: HashMap<(String, PathBuf), String>,
+    modes: HashMap<(String, MachinePathBuf), String>,
 }
 
 impl<'a> Reader<'a> {
-    async fn new(repository: &'a Repository, files: Vec<&(Revision, PathBuf)>) -> Result<Self, String> {
-        let mut by_commit: HashMap<&str, Vec<PathBuf>> = HashMap::new();
+    async fn new(repository: &'a Repository, files: Vec<&(Revision, MachinePathBuf)>) -> Result<Self, String> {
+        let mut by_commit: HashMap<&str, Vec<MachinePathBuf>> = HashMap::new();
         for (revision, path) in files {
             if let Revision::Commit(hash) = revision {
                 by_commit.entry(hash).or_default().push(path.clone());
@@ -84,7 +84,7 @@ impl<'a> Reader<'a> {
     }
 
     /// None for a submodule, which is a folder.
-    async fn read(&self, (revision, path): &(Revision, PathBuf)) -> Result<Option<Version>, String> {
+    async fn read(&self, (revision, path): &(Revision, MachinePathBuf)) -> Result<Option<Version>, String> {
         let hash = match revision {
             Revision::Commit(hash) => hash,
             Revision::Staged | Revision::Local => return Err(format!("{} is not of a commit", path.display())),
@@ -103,7 +103,7 @@ pub(crate) async fn of_changes(
     repository: &Repository,
     changes: Vec<ChangeRequest>,
     reverse: bool,
-    project: &Path,
+    project: &MachinePath,
 ) -> Result<Vec<FilePatch>, String> {
     let changes = without_moved_deletions(changes);
     let project = Project::of(project, repository).await;
@@ -162,16 +162,16 @@ async fn file_patch(repository: &Repository, before: Option<Version>, after: Opt
 /// A file that is to be as a commit has it (`GetVersionAction.FileRevisionProvider`).
 #[derive(Clone, Debug)]
 pub(crate) struct WantedVersion {
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     /// The commit and the file's path there; without one the file is to go.
-    pub version: Option<(Revision, PathBuf)>,
+    pub version: Option<(Revision, MachinePathBuf)>,
     /// Whether it is to go back to that path too (`FileRevisionContent.oldFilePath`).
     pub moves_back: bool,
 }
 
 impl WantedVersion {
     /// One that stays where it is.
-    pub fn in_place(path: PathBuf, version: Option<(Revision, PathBuf)>) -> Self {
+    pub fn in_place(path: MachinePathBuf, version: Option<(Revision, MachinePathBuf)>) -> Self {
         Self { path, version, moves_back: false }
     }
 }
@@ -180,7 +180,7 @@ impl WantedVersion {
 pub(crate) async fn of_versions(
     repository: &Repository,
     files: &[WantedVersion],
-    project: &Path,
+    project: &MachinePath,
     worker: &ProjectWorker,
 ) -> Result<Vec<FilePatch>, String> {
     let reader = Reader::new(repository, files.iter().filter_map(|file| file.version.as_ref()).collect()).await?;
@@ -223,17 +223,17 @@ pub(crate) async fn of_versions(
 
 /// A project, which may have been opened through a link: git tells the real path.
 struct Project<'a> {
-    folder: &'a Path,
-    real: Option<PathBuf>,
+    folder: &'a MachinePath,
+    real: Option<MachinePathBuf>,
 }
 
 impl<'a> Project<'a> {
-    async fn of(folder: &'a Path, repository: &Repository) -> Self {
+    async fn of(folder: &'a MachinePath, repository: &Repository) -> Self {
         Self { folder, real: repository.real_path(folder).await }
     }
 
     /// The path as the project's files have it.
-    fn has(&self, path: &Path) -> PathBuf {
+    fn has(&self, path: &MachinePath) -> MachinePathBuf {
         if path.starts_with(self.folder) {
             return path.to_owned();
         }
@@ -245,10 +245,10 @@ impl<'a> Project<'a> {
 /// What is in the way of a patch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Obstacle {
-    Missing(PathBuf),
-    AlreadyThere(PathBuf),
+    Missing(MachinePathBuf),
+    AlreadyThere(MachinePathBuf),
     /// It is reached through a symbolic link, by which it may be anywhere.
-    BehindLink(PathBuf),
+    BehindLink(MachinePathBuf),
 }
 
 /// The patches after the checks of `PathsVerifier.nonWriteActionPreCheck`.
@@ -257,7 +257,7 @@ pub(crate) struct Checked {
     pub ready: Vec<FilePatch>,
     /// Those that make a file where there is one already.
     pub overwriting: Vec<FilePatch>,
-    pub failed: Vec<PathBuf>,
+    pub failed: Vec<MachinePathBuf>,
     pub obstacles: Vec<Obstacle>,
     /// How many have nothing left to do.
     pub skipped: usize,
@@ -279,18 +279,18 @@ impl Checked {
 }
 
 /// `checkNoSymlink`: whether `path` or a folder on the way to it from one of the `roots` is a link.
-fn is_behind_link(path: &Path, roots: &[&Path], kinds: &Kinds) -> bool {
+fn is_behind_link(path: &MachinePath, roots: &[&MachinePath], kinds: &Kinds) -> bool {
     path.ancestors().take_while(|path| !roots.contains(path)).any(|path| kinds.is_link(path))
 }
 
-pub(crate) async fn check(patches: Vec<FilePatch>, roots: &[&Path], worker: &ProjectWorker) -> Checked {
+pub(crate) async fn check(patches: Vec<FilePatch>, roots: &[&MachinePath], worker: &ProjectWorker) -> Checked {
     let paths = patches.iter().flat_map(|patch| [&patch.before, &patch.after]).flatten();
-    let paths: HashSet<&Path> = paths.flat_map(|path| path.ancestors().take_while(|path| !roots.contains(path))).collect();
-    let kinds = Kinds::ask(worker, paths.into_iter().map(Path::to_owned).collect()).await;
-    let is_there = |path: &Path| kinds.is_there(path);
+    let paths: HashSet<&MachinePath> = paths.flat_map(|path| path.ancestors().take_while(|path| !roots.contains(path))).collect();
+    let kinds = Kinds::ask(worker, paths.into_iter().map(MachinePath::to_owned).collect()).await;
+    let is_there = |path: &MachinePath| kinds.is_there(path);
     // What goes makes room for others, which IntelliJ doesn't see.
-    let gone: Vec<PathBuf> = patches.iter().filter(|patch| patch.after.is_none()).filter_map(|patch| patch.before.clone()).collect();
-    let is_taken = |path: &Path| is_there(path) && !gone.iter().any(|gone| gone == path);
+    let gone: Vec<MachinePathBuf> = patches.iter().filter(|patch| patch.after.is_none()).filter_map(|patch| patch.before.clone()).collect();
+    let is_taken = |path: &MachinePath| is_there(path) && !gone.iter().any(|gone| gone == path);
     let mut checked = Checked::default();
     for patch in patches {
         let is_only_moved = patch.leaves_content();
@@ -326,13 +326,13 @@ pub(crate) async fn check(patches: Vec<FilePatch>, roots: &[&Path], worker: &Pro
 mod tests {
     use super::*;
 
-    fn patch(before: Option<&Path>, after: Option<&Path>, change: ContentChange) -> FilePatch {
-        FilePatch { before: before.map(Path::to_owned), after: after.map(Path::to_owned), change, executable: None }
+    fn patch(before: Option<&MachinePath>, after: Option<&MachinePath>, change: ContentChange) -> FilePatch {
+        FilePatch { before: before.map(MachinePath::to_owned), after: after.map(MachinePath::to_owned), change, executable: None }
     }
 
     #[test]
     fn a_moved_file_is_not_deleted_too() {
-        let side = |path: &str| Some((Revision::Commit("1".into()), PathBuf::from(path)));
+        let side = |path: &str| Some((Revision::Commit("1".into()), MachinePathBuf::from(path)));
         let change = |before, after| ChangeRequest { before, after, ..Default::default() };
         let (moved, deleted) = (change(side("a"), side("b")), change(side("a"), None));
         let (new, other) = (change(None, side("c")), change(None, side("d")));
@@ -351,32 +351,35 @@ mod tests {
         }
         let nothing = || ContentChange::Lines { hunks: Vec::new(), versions: None };
         let whole = || ContentChange::Whole(Contents::File(Vec::new().into()));
-        let worker = cx.update(|cx| crate::workers::of_project(&root, cx));
+        let worker = cx.update(|cx| crate::workers::of_project(MachinePath::new(&root), cx));
         let run = |patches: &[FilePatch]| {
             let (patches, root, worker) = (patches.to_vec(), root.clone(), worker.clone());
-            crate::test_support::wait(async move { check(patches, &[&root], &worker).await }, cx)
+            crate::test_support::wait(async move { check(patches, &[MachinePath::new(&root)], &worker).await }, cx)
         };
         let (here, there, none) = (at("here"), at("there"), at("none"));
 
-        let changed = patch(Some(&none), Some(&none), whole());
+        let changed = patch(Some(MachinePath::new(&none)), Some(MachinePath::new(&none)), whole());
         let checked = run(std::slice::from_ref(&changed));
-        assert_eq!((checked.obstacles.clone(), checked.failed.clone()), (vec![Obstacle::Missing(none.clone())], vec![none.clone()]));
+        assert_eq!(
+            (checked.obstacles.clone(), checked.failed.clone()),
+            (vec![Obstacle::Missing(none.clone().into())], vec![none.clone().into()])
+        );
         assert_eq!(checked.status(), ApplyStatus::Failure);
 
         // Nothing left to do, beside something else, two others and nothing at all.
-        let (gone, made) = (patch(Some(&none), None, nothing()), patch(None, Some(&none), whole()));
-        let other = patch(Some(&here), Some(&here), whole());
+        let (gone, made) = (patch(Some(MachinePath::new(&none)), None, nothing()), patch(None, Some(MachinePath::new(&none)), whole()));
+        let other = patch(Some(MachinePath::new(&here)), Some(MachinePath::new(&here)), whole());
         assert_eq!(run(&[gone.clone(), made.clone()]).status(), ApplyStatus::AlreadyApplied);
         assert_eq!(run(&[gone.clone(), made.clone(), other]).status(), ApplyStatus::Partial);
         assert_eq!(run(&[gone]).status(), ApplyStatus::Partial);
         assert_eq!(run(&[made]).status(), ApplyStatus::Success);
 
-        let moved = patch(Some(&here), Some(&there), nothing());
-        assert_eq!(run(std::slice::from_ref(&moved)).obstacles, [Obstacle::AlreadyThere(there.clone())]);
+        let moved = patch(Some(MachinePath::new(&here)), Some(MachinePath::new(&there)), nothing());
+        assert_eq!(run(std::slice::from_ref(&moved)).obstacles, [Obstacle::AlreadyThere(there.clone().into())]);
         // The other makes room for it.
-        let checked = run(&[moved, patch(Some(&there), None, nothing())]);
+        let checked = run(&[moved, patch(Some(MachinePath::new(&there)), None, nothing())]);
         assert_eq!((checked.ready.len(), checked.obstacles.len()), (2, 0));
-        let checked = run(&[patch(None, Some(&here), whole())]);
+        let checked = run(&[patch(None, Some(MachinePath::new(&here)), whole())]);
         assert_eq!((checked.ready.len(), checked.overwriting.len()), (0, 1));
 
         #[cfg(unix)]
@@ -384,10 +387,16 @@ mod tests {
             std::os::unix::fs::symlink("dir", at("link")).unwrap();
             std::os::unix::fs::symlink("here", at("dir/link")).unwrap();
             let (behind, link) = (at("link/file"), at("dir/link"));
-            assert_eq!(run(&[patch(Some(&behind), Some(&behind), whole())]).obstacles, [Obstacle::BehindLink(behind)]);
-            assert_eq!(run(&[patch(Some(&link), Some(&link), whole())]).obstacles, [Obstacle::BehindLink(link.clone())]);
+            assert_eq!(
+                run(&[patch(Some(MachinePath::new(&behind)), Some(MachinePath::new(&behind)), whole())]).obstacles,
+                [Obstacle::BehindLink(behind.into())]
+            );
+            assert_eq!(
+                run(&[patch(Some(MachinePath::new(&link)), Some(MachinePath::new(&link)), whole())]).obstacles,
+                [Obstacle::BehindLink(link.clone().into())]
+            );
             // The link itself can go.
-            assert_eq!(run(&[patch(Some(&link), None, nothing())]).ready.len(), 1);
+            assert_eq!(run(&[patch(Some(MachinePath::new(&link)), None, nothing())]).ready.len(), 1);
         }
         std::fs::remove_dir_all(&root).unwrap();
     }

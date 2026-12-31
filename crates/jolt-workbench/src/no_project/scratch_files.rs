@@ -1,6 +1,5 @@
 //! The scratch files on this computer's home: the last changed ones.
 
-use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use gpui::prelude::FluentBuilder as _;
@@ -10,6 +9,7 @@ use gpui::{
 };
 use jolt_ui::link_label::LinkLabel;
 use jolt_ui::{ActiveTheme as _, icon};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::rows::{self, HEADER_HEIGHT, ROW_HEIGHT, RowLook, USED_WIDTH, text};
 use super::table::{BUTTONS_WIDTH, ICON, LEAST_NAME, used_text};
@@ -22,7 +22,7 @@ const SHOWN: usize = 3;
 
 #[derive(Clone, Debug, PartialEq)]
 struct ScratchFile {
-    path: PathBuf,
+    path: MachinePathBuf,
     /// The folder that it is in among the scratch files, if it is in one.
     folder: Option<SharedString>,
     /// In seconds since the epoch.
@@ -41,12 +41,13 @@ impl Default for ScratchFiles {
 }
 
 /// The ones of `files` changed last, that first. They are under `root`.
-fn last_changed(files: Vec<Entry>, root: &Path) -> Vec<ScratchFile> {
+fn last_changed(files: Vec<Entry>, root: &MachinePath) -> Vec<ScratchFile> {
     let changed = |file: &Entry| Some(file.details?.modified.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64);
     let mut files: Vec<_> = files.into_iter().filter_map(|file| Some((changed(&file)?, file.path))).collect();
     files.sort_by_key(|(changed, _)| std::cmp::Reverse(*changed));
     files.truncate(SHOWN);
-    let folder = |path: &Path| Some(path.parent()?.strip_prefix(root).ok()?.display().to_string()).filter(|folder| !folder.is_empty());
+    let folder =
+        |path: &MachinePath| Some(path.parent()?.strip_prefix(root).ok()?.display().to_string()).filter(|folder| !folder.is_empty());
     files.into_iter().map(|(changed, path)| ScratchFile { folder: folder(&path).map(Into::into), path, changed }).collect()
 }
 
@@ -131,7 +132,7 @@ mod tests {
 
     #[test]
     fn the_last_changed_come_first() {
-        let root = Path::new("/scratches");
+        let root = MachinePath::new("/scratches");
         let file = |name: &str, changed: Option<u64>| {
             let modified = |seconds| UNIX_EPOCH + std::time::Duration::from_secs(seconds);
             let details = changed.map(|seconds| FileDetails { size: 0, modified: modified(seconds) });

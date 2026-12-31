@@ -222,7 +222,7 @@ pub fn format_int(count: usize) -> String {
 }
 
 /// `FilePath.getPath`: separated by '/' on every system.
-pub fn system_independent(path: &std::path::Path) -> String {
+pub fn system_independent(path: &crate::machine_path::MachinePath) -> String {
     let text = path.to_string_lossy();
     if std::path::MAIN_SEPARATOR == '/' { text.into_owned() } else { text.replace(std::path::MAIN_SEPARATOR, "/") }
 }

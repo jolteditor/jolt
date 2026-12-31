@@ -8,7 +8,6 @@
 //! Lists of what can be done in an editor's text, with what each would change beside them.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -18,6 +17,7 @@ use jolt_editor::{CommandPreview, ContextAction, Editor, Severity};
 use jolt_ui::hint_toolbar::HintToolbar;
 use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListStyle};
 use jolt_ui::popup_menu::{ActionKeystrokes, ContextMenu};
+use jolt_util::machine_path::MachinePathBuf;
 
 use crate::intention_preview::{IntentionPreview, Previewed, PreviewedList, advertisement};
 
@@ -64,7 +64,7 @@ pub(crate) fn show_at_caret<V: 'static>(
     view: &mut V,
     menu: MenuOf<V>,
     actions: Vec<ContextAction>,
-    (editor, file): (Entity<Editor>, PathBuf),
+    (editor, file): (Entity<Editor>, MachinePathBuf),
     window: &mut Window,
     cx: &mut Context<V>,
 ) {
@@ -90,7 +90,7 @@ fn show_at_toolbar(
     toolbar: &Entity<HintToolbar>,
     style: ListStyle,
     actions: Vec<ContextAction>,
-    (editor, file): (Entity<Editor>, PathBuf),
+    (editor, file): (Entity<Editor>, MachinePathBuf),
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -126,7 +126,7 @@ struct PreviewedPopup {
     popup: Entity<ListPopup>,
     preview: ShownPreview,
     previewed: PreviewedList,
-    file: PathBuf,
+    file: MachinePathBuf,
 }
 
 impl PreviewedPopup {
@@ -134,7 +134,7 @@ impl PreviewedPopup {
     fn new(
         (title, style): (Option<SharedString>, ListStyle),
         (entries, actions): (Vec<ListEntry>, Vec<ContextAction>),
-        (editor, file): (&Entity<Editor>, PathBuf),
+        (editor, file): (&Entity<Editor>, MachinePathBuf),
         on_key: impl Fn(&gpui::Keystroke, &mut App) -> bool + 'static,
         cx: &mut App,
     ) -> Self {
@@ -185,7 +185,7 @@ pub(crate) fn show_with_previews<V: 'static>(
     (title, style): (Option<SharedString>, ListStyle),
     (entries, actions): (Vec<ListEntry>, Vec<ContextAction>),
     (position, above): (Point<Pixels>, Option<f32>),
-    (editor, file): (Entity<Editor>, PathBuf),
+    (editor, file): (Entity<Editor>, MachinePathBuf),
     on_close: impl Fn(&Entity<Editor>, &mut App) + 'static,
     window: &mut Window,
     cx: &mut Context<V>,

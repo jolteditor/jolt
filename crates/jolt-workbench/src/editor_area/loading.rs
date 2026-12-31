@@ -23,9 +23,9 @@ type WithEditor = Box<dyn FnOnce(&mut EditorArea, Option<Entity<Editor>>, &mut W
 /// What is to happen once files are read.
 #[derive(Default)]
 pub(super) struct AfterLoading {
-    then: Vec<(PathBuf, WithEditor)>,
+    then: Vec<(MachinePathBuf, WithEditor)>,
     /// The files that have changed since they were asked for.
-    pub changed: HashSet<PathBuf>,
+    pub changed: HashSet<MachinePathBuf>,
 }
 
 impl EditorTab {
@@ -35,7 +35,7 @@ impl EditorTab {
 }
 
 impl EditorArea {
-    pub(crate) fn root(&self) -> &Path {
+    pub(crate) fn root(&self) -> &MachinePath {
         &self.root
     }
 
@@ -56,7 +56,7 @@ impl EditorArea {
     }
 
     /// The tab of a file that was loading gets its content, and all goes on that waited for it.
-    pub(super) fn loaded(&mut self, path: &Path, read: Read, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn loaded(&mut self, path: &MachinePath, read: Read, window: &mut Window, cx: &mut Context<Self>) {
         let then: Vec<_> = self.loading.then.extract_if(.., |(waiting, _)| waiting == path).collect();
         let has_changed = self.loading.changed.remove(path);
         let Some(index) = self.tabs.iter().position(|tab| tab.path == path && tab.is_loading()) else { return };
@@ -106,7 +106,7 @@ impl EditorArea {
     /// Goes on with a file's editor ([`Self::document_editor`]), once its text is there. None if it can't have one.
     pub(crate) fn with_document(
         &mut self,
-        path: &Path,
+        path: &MachinePath,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Option<Entity<Editor>>, &mut Window, &mut Context<Self>) + 'static,
@@ -130,7 +130,7 @@ impl EditorArea {
     /// The same for several files, one after the other.
     pub(super) fn with_documents(
         &mut self,
-        paths: Vec<PathBuf>,
+        paths: Vec<MachinePathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Vec<Option<Entity<Editor>>>, &mut Window, &mut Context<Self>) + 'static,
@@ -141,7 +141,7 @@ impl EditorArea {
     #[allow(clippy::type_complexity)]
     fn add_documents(
         &mut self,
-        mut paths: std::vec::IntoIter<PathBuf>,
+        mut paths: std::vec::IntoIter<MachinePathBuf>,
         mut editors: Vec<Option<Entity<Editor>>>,
         window: &mut Window,
         cx: &mut Context<Self>,

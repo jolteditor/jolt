@@ -311,7 +311,7 @@ mod tests {
     fn document(text: &str) -> (Document, usize) {
         let caret = text[..text.find('|').unwrap()].chars().count();
         let mut document = Document::from_text(&text.replace('|', ""));
-        document.set_language(std::path::Path::new("a.rs"));
+        document.set_language(jolt_util::machine_path::MachinePath::new("a.rs"));
         document.parse(None);
         (document, caret)
     }

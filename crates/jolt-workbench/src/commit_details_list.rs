@@ -7,7 +7,6 @@
 //! a panel for each, one above the other.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
@@ -18,6 +17,7 @@ use jolt_git::{Commit, CommitHash};
 use jolt_protocol::{ReadGitCommits, ReadGitContainingBranches};
 use jolt_ui::documentation_pane::OpenLink;
 use jolt_ui::{ActiveTheme as _, FontMetrics};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 use jolt_vcs_log::{LabelKey, LogRefs};
 
 use crate::commit_details::{self, Details, DetailsRef, MessageText, RefsState, SHOW_HIDE_BRANCHES};
@@ -37,7 +37,7 @@ pub(crate) struct OpenCommit(pub(crate) String);
 impl EventEmitter<OpenCommit> for CommitDetailsList {}
 
 pub(crate) struct CommitDetailsList {
-    project_root: PathBuf,
+    project_root: MachinePathBuf,
     /// The panels shown, up to `MAX_COMMITS_TO_LOAD`, each one's references' state, and how many
     /// commits were selected.
     panels: Vec<Details>,
@@ -70,7 +70,7 @@ fn git_details(commit: &Commit) -> jolt_git::CommitDetails {
 }
 
 impl CommitDetailsList {
-    pub(crate) fn new(project_root: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(project_root: MachinePathBuf, cx: &mut Context<Self>) -> Self {
         let scroll = ScrollHandle::new();
         // `CommitLinksResolveListener`.
         cx.observe_global::<PrefixLinks>(|this, cx| this.update_messages(cx)).detach();
@@ -129,7 +129,7 @@ impl CommitDetailsList {
         selected: usize,
         refs: &Arc<LogRefs>,
         repository: &Repository,
-        root: &Path,
+        root: &MachinePath,
         cx: &mut Context<Self>,
     ) {
         hashes.truncate(MAX_COMMITS_TO_LOAD);

@@ -64,7 +64,7 @@ pub(super) fn is_shown(cx: &App) -> bool {
 
 impl Workbench {
     pub(super) fn new_nav_bar(
-        root: &Path,
+        root: &MachinePath,
         servers: &Entity<crate::language_servers::LanguageServers>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -118,7 +118,7 @@ impl Workbench {
 
     fn nav_bar_target(&self, window: &Window, cx: &mut Context<Self>) -> Option<Target> {
         let files = self.editors.read(cx).project_files().clone();
-        let of_path = |path: PathBuf, cx: &mut Context<Self>| match files.update(cx, |files, cx| files.is_folder(&path, cx)) {
+        let of_path = |path: MachinePathBuf, cx: &mut Context<Self>| match files.update(cx, |files, cx| files.is_folder(&path, cx)) {
             true => Item::Folder(path),
             false => file(path),
         };
@@ -160,11 +160,12 @@ impl Workbench {
                     && let Some(commit) = revision.browsed()
                 {
                     let path = revision.path().strip_prefix(commit.root()).unwrap_or(revision.path()).to_owned();
-                    let item = BrowsedItem::new(commit.clone(), FolderEntry { path, kind: FolderEntryKind::File });
+                    let item =
+                        BrowsedItem::new(commit.clone(), FolderEntry { path: crate::git::plain(&path), kind: FolderEntryKind::File });
                     return Some(Target { item: Item::Browsed(item), caret: None });
                 }
                 if let Some((path, revision)) = editors.active_revision() {
-                    let folder = revision.path().parent().and_then(Path::file_name).unwrap_or_default();
+                    let folder = revision.path().parent().and_then(MachinePath::file_name).unwrap_or_default();
                     let item = RevisionItem {
                         path: path.to_owned(),
                         name: revision.name().into(),
@@ -222,7 +223,7 @@ impl Workbench {
             (Item::Log(_), _) => self.editors.update(cx, |editors, cx| editors.focus_active(window, cx)),
             (Item::Browsed(browsed), _) => {
                 let (commit, path) = (browsed.commit.clone(), browsed.entry.path.clone());
-                self.editors.update(cx, |editors, cx| editors.open_browsed(commit, vec![path], window, cx));
+                self.editors.update(cx, |editors, cx| editors.open_browsed(commit, vec![path.into()], window, cx));
             }
             (item, Some(symbol)) => {
                 let (path, start) = (item.path().to_owned(), symbol.start);
@@ -233,7 +234,7 @@ impl Workbench {
     }
 
     /// The file or folder selected in the bar while that has the focus (`NavBarBgtDataRule`).
-    pub(super) fn nav_bar_selection(&self, window: &Window, cx: &App) -> Option<PathBuf> {
+    pub(super) fn nav_bar_selection(&self, window: &Window, cx: &App) -> Option<MachinePathBuf> {
         let bar = self.nav_bar.read(cx);
         let item = bar.focus_handle(cx).is_focused(window).then(|| bar.selection(cx)).flatten()?;
         (item.symbol().is_none() && !matches!(item, Item::Log(_))).then(|| item.path().to_owned())

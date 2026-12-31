@@ -12,12 +12,11 @@
 
 //! The actions on the bookmark of a line, a file or a folder, with the questions they ask.
 
-use std::path::PathBuf;
-
 use gpui::{AnyWindowHandle, App, Entity, Window};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::input_dialog::InputDialogOptions;
 use jolt_ui::popup_menu::MenuItem;
+use jolt_util::machine_path::MachinePathBuf;
 
 use super::group_dialogs::{self, Asked};
 use super::manager::{BUNDLE, BookmarksManager};
@@ -33,7 +32,7 @@ type Manager = Entity<BookmarksManager>;
 pub(crate) enum BookmarkContext {
     One(Bookmark),
     /// Several files that are selected in the Project view.
-    Files(Vec<PathBuf>),
+    Files(Vec<MachinePathBuf>),
 }
 
 /// What the actions show for it.
@@ -225,7 +224,7 @@ fn toggle(manager: &Manager, context: BookmarkContext, selected: Option<String>,
     }
 }
 
-fn add_files(manager: &Manager, group: GroupId, files: Vec<PathBuf>, cx: &mut App) {
+fn add_files(manager: &Manager, group: GroupId, files: Vec<MachinePathBuf>, cx: &mut App) {
     manager.update(cx, |manager, cx| {
         manager.change(cx, |model| {
             for file in files {
@@ -236,7 +235,7 @@ fn add_files(manager: &Manager, group: GroupId, files: Vec<PathBuf>, cx: &mut Ap
 }
 
 /// `BookmarkOpenTabsAction`: a new list with the open `files`.
-pub(crate) fn bookmark_open_tabs(manager: &Manager, files: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
+pub(crate) fn bookmark_open_tabs(manager: &Manager, files: Vec<MachinePathBuf>, window: &mut Window, cx: &mut App) {
     let add_to = manager.clone();
     group_dialogs::show(manager, Asked::Create, false, window, cx, move |group, cx| add_files(&add_to, group, files, cx));
 }

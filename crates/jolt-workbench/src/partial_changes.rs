@@ -10,10 +10,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
 
 use gpui::Context;
 use jolt_editor::line_status::LineStatusRange;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 use ropey::Rope;
 
 /// What a commit takes of a change (`RangeExclusionState`).
@@ -293,22 +293,22 @@ impl Joined {
 /// The trackers of the files that are open, or that the commit takes a part of (`LineStatusTrackerManager`).
 #[derive(Default)]
 pub(crate) struct PartialChanges {
-    trackers: HashMap<PathBuf, Tracker>,
+    trackers: HashMap<MachinePathBuf, Tracker>,
     /// The files included that have no tracker.
-    included: HashSet<PathBuf>,
+    included: HashSet<MachinePathBuf>,
 }
 
 impl PartialChanges {
-    pub fn tracker(&self, path: &Path) -> Option<&Tracker> {
+    pub fn tracker(&self, path: &MachinePath) -> Option<&Tracker> {
         self.trackers.get(path)
     }
 
-    pub fn is_partly_included(&self, path: &Path) -> bool {
+    pub fn is_partly_included(&self, path: &MachinePath) -> bool {
         self.trackers.get(path).is_some_and(|tracker| tracker.inclusion() == FileInclusion::Partly)
     }
 
     /// A file's texts are these now.
-    pub fn compared(&mut self, path: &Path, base: &str, text: Rope, cx: &mut Context<Self>) {
+    pub fn compared(&mut self, path: &MachinePath, base: &str, text: Rope, cx: &mut Context<Self>) {
         let ranges = jolt_editor::line_status::compute(base, &text.to_string());
         self.compared_as(path, base, text, ranges, cx);
     }
@@ -316,7 +316,7 @@ impl PartialChanges {
     /// A file's texts are these now, with the changes between them.
     pub fn compared_as(
         &mut self,
-        path: &Path,
+        path: &MachinePath,
         base: &str,
         text: Rope,
         ranges: impl IntoIterator<Item = LineStatusRange>,
@@ -335,24 +335,24 @@ impl PartialChanges {
     }
 
     /// The file can't be taken in part.
-    pub fn remove(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub fn remove(&mut self, path: &MachinePath, cx: &mut Context<Self>) {
         if self.trackers.remove(path).is_some() {
             cx.notify();
         }
     }
 
     /// Lets go of the files that aren't open any more, but for those taken in part (`checkIfTrackerCanBeReleased`).
-    pub fn release(&mut self, is_open: impl Fn(&Path) -> bool) {
+    pub fn release(&mut self, is_open: impl Fn(&MachinePath) -> bool) {
         self.trackers.retain(|path, tracker| is_open(path) || tracker.inclusion() == FileInclusion::Partly);
     }
 
     /// The files that a new tracker takes all of.
-    pub fn set_included(&mut self, included: HashSet<PathBuf>) {
+    pub fn set_included(&mut self, included: HashSet<MachinePathBuf>) {
         self.included = included;
     }
 
     /// The files included were chosen in the tree; those in `partly` stay as they are.
-    pub fn choose(&mut self, included: HashSet<PathBuf>, partly: &HashSet<PathBuf>, cx: &mut Context<Self>) {
+    pub fn choose(&mut self, included: HashSet<MachinePathBuf>, partly: &HashSet<MachinePathBuf>, cx: &mut Context<Self>) {
         for (path, tracker) in self.trackers.iter_mut().filter(|(path, _)| !partly.contains(*path)) {
             tracker.include_all(included.contains(path));
         }
@@ -360,22 +360,22 @@ impl PartialChanges {
         cx.notify();
     }
 
-    fn change(&mut self, path: &Path, change: impl FnOnce(&mut Tracker), cx: &mut Context<Self>) {
+    fn change(&mut self, path: &MachinePath, change: impl FnOnce(&mut Tracker), cx: &mut Context<Self>) {
         if let Some(tracker) = self.trackers.get_mut(path) {
             change(tracker);
             cx.notify();
         }
     }
 
-    pub fn include_all(&mut self, path: &Path, is_included: bool, cx: &mut Context<Self>) {
+    pub fn include_all(&mut self, path: &MachinePath, is_included: bool, cx: &mut Context<Self>) {
         self.change(path, |tracker| tracker.include_all(is_included), cx);
     }
 
-    pub fn include_changes(&mut self, path: &Path, side: usize, lines: &[Range<usize>], is_included: bool, cx: &mut Context<Self>) {
+    pub fn include_changes(&mut self, path: &MachinePath, side: usize, lines: &[Range<usize>], is_included: bool, cx: &mut Context<Self>) {
         self.change(path, |tracker| tracker.include_changes(side, lines, is_included), cx);
     }
 
-    pub fn include_lines(&mut self, path: &Path, side: usize, lines: &[Range<usize>], is_included: bool, cx: &mut Context<Self>) {
+    pub fn include_lines(&mut self, path: &MachinePath, side: usize, lines: &[Range<usize>], is_included: bool, cx: &mut Context<Self>) {
         self.change(path, |tracker| tracker.include_lines(side, lines, is_included), cx);
     }
 }

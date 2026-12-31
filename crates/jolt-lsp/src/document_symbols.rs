@@ -5,8 +5,7 @@
 
 //! What a file declares (`textDocument/documentSymbol`).
 
-use std::path::Path;
-
+use jolt_util::machine_path::MachinePath;
 use lsp_types::*;
 
 use crate::client::Client;
@@ -42,12 +41,16 @@ impl Client {
     }
 
     /// Asks for what an open file declares; the answer is none if the server didn't give any.
-    pub fn file_symbols(&self, path: &Path) -> Option<impl Future<Output = Option<Vec<FileSymbol>>> + Send + use<>> {
+    pub fn file_symbols(&self, path: &MachinePath) -> Option<impl Future<Output = Option<Vec<FileSymbol>>> + Send + use<>> {
         self.symbols_of(path, self.text(path)?)
     }
 
     /// The same of a file that need not be open, whose text on the disk is `text`.
-    pub fn symbols_of(&self, path: &Path, text: ropey::Rope) -> Option<impl Future<Output = Option<Vec<FileSymbol>>> + Send + use<>> {
+    pub fn symbols_of(
+        &self,
+        path: &MachinePath,
+        text: ropey::Rope,
+    ) -> Option<impl Future<Output = Option<Vec<FileSymbol>>> + Send + use<>> {
         if !self.finds_file_symbols() {
             return None;
         }

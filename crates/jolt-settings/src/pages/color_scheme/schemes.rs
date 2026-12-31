@@ -8,8 +8,6 @@
 
 //! The row to choose an editor color scheme in, which the Color Scheme pages and the Appearance page have.
 
-use std::path::{Path, PathBuf};
-
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, IntoElement, Render, SharedString, Subscription, Window};
 use jolt_theme::{ImportError, Os};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
@@ -174,7 +172,7 @@ impl ColorSchemesPanel {
     /// `exportScheme`: into a file that the user chooses, at first in the home folder.
     fn export(&mut self, cx: &mut Context<Self>) {
         let scheme = self.model.read(cx).exported(cx);
-        let folder = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        let folder = std::env::home_dir().unwrap_or_else(|| std::path::PathBuf::from("/"));
         let chosen = cx.prompt_for_new_path(&folder, Some(&jolt_theme::exported_file_name(&scheme.name)));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = chosen.await else { return };
@@ -211,7 +209,7 @@ impl ColorSchemesPanel {
     }
 
     /// `doImport`: adds the scheme with a name of its own.
-    fn import_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+    fn import_file(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         let shown = path.to_string_lossy();
         let read = std::fs::read_to_string(path).map_err(|_| ImportError::Invalid);
         match read.and_then(|content| jolt_theme::import_scheme(&content, Os::current())) {

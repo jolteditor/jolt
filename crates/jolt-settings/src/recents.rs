@@ -3,8 +3,7 @@
 
 //! What was typed lately in a project's dialogs, by the field's key, the last first.
 
-use std::path::Path;
-
+use jolt_util::machine_path::MachinePath;
 use serde_json::{Value, json};
 
 use crate::ProjectProperties;
@@ -14,13 +13,13 @@ const KEPT: usize = 5;
 const PROPERTY: &str = "RecentsManager";
 
 /// `getRecentEntries`.
-pub fn entries(root: &Path, key: &str) -> Vec<String> {
+pub fn entries(root: &MachinePath, key: &str) -> Vec<String> {
     let saved = ProjectProperties::get(root, PROPERTY).unwrap_or_default();
     saved[key].as_array().into_iter().flatten().filter_map(|entry| Some(entry.as_str()?.to_owned())).collect()
 }
 
 /// `registerRecentEntry`.
-pub fn register(root: &Path, key: &str, entry: &str) {
+pub fn register(root: &MachinePath, key: &str, entry: &str) {
     let mut saved = ProjectProperties::get(root, PROPERTY).filter(Value::is_object).unwrap_or_else(|| json!({}));
     saved[key] = json!(with(entries(root, key), entry));
     ProjectProperties::set(root, PROPERTY, saved);

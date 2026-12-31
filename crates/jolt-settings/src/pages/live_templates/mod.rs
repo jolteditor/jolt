@@ -14,7 +14,6 @@ mod variables;
 
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -35,6 +34,7 @@ use jolt_ui::splitter::Splitter;
 use jolt_ui::table::Table;
 use jolt_ui::toolbar_decorator::{DecoratorButton, ToolbarDecorator};
 use jolt_ui::tree::{CellState, Dragging, TreeDrop, TreeEvent};
+use jolt_util::machine_path::MachinePath;
 
 use crate::single_page::SinglePage;
 use crate::text::message;
@@ -816,7 +816,7 @@ impl LiveTemplatesPage {
 
 /// "Edit live template settings": the page in a dialog of its own (`ShowSettingsUtil.editConfigurable`), with the
 /// template selected.
-pub fn edit_live_template(root: &Path, template: &LiveTemplate, window: &mut Window, cx: &mut App) {
+pub fn edit_live_template(root: &MachinePath, template: &LiveTemplate, window: &mut Window, cx: &mut App) {
     let page = cx.new(LiveTemplatesPage::new);
     page.update(cx, |page, cx| page.edit(&template.group, &template.key, cx));
     let (preferred, least) = page.update(cx, |page, cx| page.sizes(window, cx));
@@ -827,7 +827,7 @@ pub fn edit_live_template(root: &Path, template: &LiveTemplate, window: &mut Win
 
 /// "Save as Live Template…" (`SaveAsTemplateAction`): the page in a dialog that leaves the other windows usable, with a new
 /// template, to be given a key.
-pub fn save_as_live_template(root: &Path, title: SharedString, template: LiveTemplate, window: &mut Window, cx: &mut App) {
+pub fn save_as_live_template(root: &MachinePath, title: SharedString, template: LiveTemplate, window: &mut Window, cx: &mut App) {
     let page = cx.new(LiveTemplatesPage::new);
     // The dialog has its size from the page as it is without the template, which it gets once it shows.
     let (preferred, least) = page.update(cx, |page, cx| page.sizes(window, cx));

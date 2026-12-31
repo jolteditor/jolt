@@ -17,7 +17,6 @@
 //! The navigation bar: the folders, the file and the symbols around the caret, each opening a list of what is in it.
 
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -34,6 +33,7 @@ use jolt_ui::popup_menu::{ActionKeystrokes, ContextMenu};
 use jolt_ui::scrollbar::TabsScrollBar;
 use jolt_ui::text_metrics::java_text_width;
 use jolt_ui::{ActiveTheme as _, FontMetrics, Insets, icon};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::context_menus::FileInfo;
 use crate::language_servers::LanguageServers;
@@ -170,13 +170,13 @@ struct Popup {
 
 /// What a file declares, as of a version of its text.
 struct Declared {
-    path: PathBuf,
+    path: MachinePathBuf,
     version: Option<i32>,
     members: Option<Rc<Members>>,
 }
 
 pub(crate) struct NavBar {
-    root: PathBuf,
+    root: MachinePathBuf,
     place: Place,
     servers: Entity<LanguageServers>,
     menu: ItemMenu,
@@ -209,7 +209,7 @@ impl Focusable for NavBar {
 }
 
 impl NavBar {
-    pub fn new(root: PathBuf, servers: Entity<LanguageServers>, menu: ItemMenu, cx: &mut Context<Self>) -> Self {
+    pub fn new(root: MachinePathBuf, servers: Entity<LanguageServers>, menu: ItemMenu, cx: &mut Context<Self>) -> Self {
         let scroll = ScrollHandle::new();
         Self {
             place: Place::Bottom,
@@ -334,7 +334,7 @@ impl NavBar {
     }
 
     /// What `path` declares, as far as it is known; asks for it where that is out of date.
-    fn members(&mut self, path: &Path, cx: &mut Context<Self>) -> Option<Rc<Members>> {
+    fn members(&mut self, path: &MachinePath, cx: &mut Context<Self>) -> Option<Rc<Members>> {
         let client = self.servers.read(cx).clients_of(path).find(|client| client.finds_file_symbols()).cloned()?;
         let version = client.version(path);
         let known = self.declared.as_ref().filter(|declared| declared.path == path);

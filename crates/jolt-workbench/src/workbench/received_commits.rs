@@ -157,14 +157,14 @@ mod tests {
     #[gpui::test]
     fn tells_what_came(cx: &mut TestAppContext) {
         let (folder, repository) = test_support::repository(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
-        let head = || test_support::git(folder.path(), &["rev-parse", "HEAD"]);
+        let head = || test_support::git(MachinePath::new(folder.path()), &["rev-parse", "HEAD"]);
         let start = head();
-        test_support::commit(folder.path(), &[("a.txt", "1\n")], "second");
+        test_support::commit(MachinePath::new(folder.path()), &[("a.txt", "1\n")], "second");
         let at = test_support::on_worker(&repository, cx);
         let waiting = cx.clone();
         let between = |end: &str, paths: Option<&[String]>| test_support::wait(Received::between(&at, &start, end, paths), &waiting);
         let one = between(&head(), None);
-        test_support::commit(folder.path(), &[("a.txt", "2\n"), ("b.txt", "2\n")], "third");
+        test_support::commit(MachinePath::new(folder.path()), &[("a.txt", "2\n"), ("b.txt", "2\n")], "third");
         let two = between(&head(), None);
         let [some, none] = ["b.txt", "c/"].map(|path| between(&head(), Some(&[path.to_owned()])));
         assert_eq!(between(&start, None), None);

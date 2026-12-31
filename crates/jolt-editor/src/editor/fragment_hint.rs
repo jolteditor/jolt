@@ -462,7 +462,7 @@ mod tests {
         let mut document = Document::from_text(&format!(
             "class A {{\n    void method(int first, int second, int third,\n                int last) {{\n{body}    }}\n}}\n"
         ));
-        document.set_language(std::path::Path::new("A.java"));
+        document.set_language(jolt_util::machine_path::MachinePath::new("A.java"));
         assert!(document.parse(None));
         let window = cx.add_window(|window, cx| Editor::new(std::sync::Arc::new(document), window, cx));
         let acted = window.update(cx, |editor, window, cx| {

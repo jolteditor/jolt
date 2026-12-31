@@ -23,7 +23,7 @@ use crate::workers;
 #[derive(Default)]
 pub(super) struct Saved {
     /// The files that were written.
-    pub files: Vec<PathBuf>,
+    pub files: Vec<MachinePathBuf>,
     /// Whether one stays unsaved because of a conflict or the file's deletion (`SaveVetoException`).
     pub is_vetoed: bool,
     pub failures: Vec<(Stored, String)>,
@@ -319,7 +319,7 @@ impl EditorArea {
 
     /// Saves the unsaved files with a name.
     pub(crate) fn save_files_named(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let is_named = |path: &PathBuf| path.file_name().is_some_and(|own| own == name);
+        let is_named = |path: &MachinePathBuf| path.file_name().is_some_and(|own| own == name);
         let files = self.unsaved_paths().into_iter().filter(is_named).map(Stored::Disk).collect();
         self.save_then(files, window, cx, |_, _, _, _| {});
     }
@@ -361,14 +361,14 @@ impl EditorArea {
     }
 
     /// Saves a file that the actions on save changed, which don't run for it once more.
-    pub(crate) fn save_again(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn save_again(&mut self, path: &MachinePath, window: &mut Window, cx: &mut Context<Self>) {
         self.save_or_tell(vec![Stored::Disk(path.to_owned())], window, cx, |_, _, _, _| {});
     }
 
     /// Goes on once a file is saved with all that was typed until then, not if it can't be.
     pub(super) fn once_saved(
         &mut self,
-        path: PathBuf,
+        path: MachinePathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static,
@@ -389,7 +389,7 @@ mod tests {
     struct Project {
         folder: tempfile::TempDir,
         area: gpui::WindowHandle<EditorArea>,
-        file: PathBuf,
+        file: MachinePathBuf,
     }
 
     impl Project {
@@ -398,12 +398,12 @@ mod tests {
             workers::delay_in_test(if is_slow { 2_000 } else { 0 });
             let folder = tempfile::tempdir().unwrap();
             let root = dunce::canonicalize(folder.path()).unwrap();
-            jolt_settings::ProjectProperties::keep_in_memory(&root);
+            jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(&root));
             let file = root.join("file.txt");
             std::fs::write(&file, "one\ntwo\n").unwrap();
             cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
-            let area = cx.add_window(|_, cx| EditorArea::new(root, cx));
-            Self { folder, area, file }
+            let area = cx.add_window(|_, cx| EditorArea::new(root.into(), cx));
+            Self { folder, area, file: file.into() }
         }
 
         fn update<R>(
@@ -440,7 +440,7 @@ mod tests {
         }
 
         fn content(&self) -> String {
-            std::fs::read_to_string(&self.file).unwrap()
+            std::fs::read_to_string(&self.file.as_local().unwrap()).unwrap()
         }
 
         fn conflicts(&self, cx: &mut gpui::TestAppContext) -> usize {
@@ -465,7 +465,7 @@ mod tests {
             assert!(area.cached_editor(&project.file).is_none() && area.unsaved_paths().is_empty());
         });
         // It has changed by the time that it comes.
-        std::fs::write(&project.file, "one\nTWO\n").unwrap();
+        std::fs::write(&project.file.as_local().unwrap(), "one\nTWO\n").unwrap();
         project.update(cx, |area, window, cx| area.reload(std::slice::from_ref(&project.file), window, cx));
         cx.run_until_parked();
         assert_eq!(project.text(cx), ("one\nTWO\n".into(), false));
@@ -521,7 +521,7 @@ mod tests {
             let project = Project::new(is_slow, cx);
             project.open(cx);
             project.type_text("a", cx);
-            std::fs::write(&project.file, "theirs\n").unwrap();
+            std::fs::write(&project.file.as_local().unwrap(), "theirs\n").unwrap();
             project.save(cx);
             cx.run_until_parked();
             assert_eq!((project.text(cx), project.content()), (("aone\ntwo\n".into(), true), "theirs\n".into()));
@@ -533,20 +533,20 @@ mod tests {
         let project = Project::new(false, cx);
         let (folder, repository) = repository(&[("a", "one\n")]);
         let (path, repository) = (repository.root().join("a"), on_worker(&repository, cx));
-        let staged = wait(super::staged_documents::Staged::read_now(&repository, &path), cx).unwrap().unwrap();
+        let staged = wait(super::staged_documents::Staged::read_now(&repository, MachinePath::new(&path)), cx).unwrap().unwrap();
         let editor = project.update(cx, |area, window, cx| area.staged_editor(staged, window, cx)).unwrap();
         let mut save = |text: &str| {
             editor.update(cx, |editor, cx| editor.replace_text(0, 0, text, cx));
             project.save(cx);
             cx.run_until_parked();
-            project.update(cx, |area, _, _| area.is_staged_unsaved(&path))
+            project.update(cx, |area, _, _| area.is_staged_unsaved(MachinePath::new(&path)))
         };
-        let index = || git(folder.path(), &["show", ":a"]);
+        let index = || git(MachinePath::new(folder.path()), &["show", ":a"]);
         assert!(!save("b") && !save("a"));
         assert_eq!((index(), std::fs::read_to_string(folder.path().join("a")).unwrap()), ("abone".into(), "one\n".into()));
         // What others stage stays.
         std::fs::write(folder.path().join("a"), "theirs\n").unwrap();
-        git(folder.path(), &["add", "a"]);
+        git(MachinePath::new(folder.path()), &["add", "a"]);
         assert!(save("c"));
         assert_eq!(index(), "theirs");
     }

@@ -16,7 +16,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::{BTreeSet, HashSet};
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
@@ -26,6 +25,7 @@ use gpui::{
 use jolt_ui::colored_text::{ColoredCell, Fragment};
 use jolt_ui::tree::{CellState, Tree, TreeLayout, TreeNode, TreeRow};
 use jolt_ui::{ActiveTheme, FontMetrics, icon};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::editor_area::Kinds;
 use crate::project_files::Reader;
@@ -60,12 +60,12 @@ enum NodeState {
 /// `SelectionManager` over relative paths: the checked ones.
 #[derive(Default)]
 struct Selection {
-    selected: BTreeSet<PathBuf>,
+    selected: BTreeSet<MachinePathBuf>,
 }
 
 impl Selection {
     /// `getState`: selected, under a selected folder, above a selected path, or clear.
-    fn state(&self, path: &Path) -> NodeState {
+    fn state(&self, path: &MachinePath) -> NodeState {
         if self.selected.contains(path) {
             NodeState::Selected
         } else if path.ancestors().skip(1).any(|ancestor| self.selected.contains(ancestor)) {
@@ -84,7 +84,7 @@ impl Selection {
 
     /// `toggleSelection`: a path under a selected folder stays; a clear one is checked while
     /// there is room; a checked one is cleared; checking a folder drops what was checked under it.
-    fn toggle(&mut self, path: &Path) {
+    fn toggle(&mut self, path: &MachinePath) {
         match self.state(path) {
             NodeState::SelectedAbove => {}
             NodeState::Clear if !self.can_add() => {}
@@ -101,10 +101,10 @@ impl Selection {
 
 /// The dialog's content: the tree in its scroll pane, and the label under it.
 pub(crate) struct StructureChooser {
-    tree: Entity<Tree<PathBuf>>,
+    tree: Entity<Tree<MachinePathBuf>>,
     selection: Rc<RefCell<Selection>>,
-    dirs: Rc<HashSet<PathBuf>>,
-    root: PathBuf,
+    dirs: Rc<HashSet<MachinePathBuf>>,
+    root: MachinePathBuf,
     /// Where the last press on a check box was (`ClickListener.pressPoint`).
     press: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>>,
 }
@@ -112,7 +112,7 @@ pub(crate) struct StructureChooser {
 /// The tree's folders and tracked files (`FileSystemTreeImpl` with the chooser's descriptor: hidden
 /// files shown, the IDE's ignored names and Git's ignored and untracked files left out, the root
 /// itself not shown), folders first, then by path, case ignored.
-fn build_nodes(dir: &Path, files: &ProjectFolders, dirs: &mut HashSet<PathBuf>) -> Vec<TreeNode<PathBuf>> {
+fn build_nodes(dir: &MachinePath, files: &ProjectFolders, dirs: &mut HashSet<MachinePathBuf>) -> Vec<TreeNode<MachinePathBuf>> {
     let Some(entries) = files.folders.get(dir) else { return Vec::new() };
     entries
         .iter()
@@ -132,23 +132,23 @@ fn build_nodes(dir: &Path, files: &ProjectFolders, dirs: &mut HashSet<PathBuf>) 
 /// What the tree shows, by the folders' paths from the root.
 struct ProjectFolders {
     /// What each has, sorted, and whether that is a folder.
-    folders: HashMap<PathBuf, Vec<(bool, PathBuf)>>,
+    folders: HashMap<MachinePathBuf, Vec<(bool, MachinePathBuf)>>,
 }
 
 impl ProjectFolders {
-    async fn read(root: PathBuf, reader: Reader, repository: Option<crate::git::Repository>) -> Self {
+    async fn read(root: MachinePathBuf, reader: Reader, repository: Option<crate::git::Repository>) -> Self {
         let (tracked, ignored) = match &repository {
             Some(repository) => futures::join!(repository.tracked_files(), repository.ignored_paths()),
             None => (Ok(Vec::new()), Ok(Vec::new())),
         };
-        let set = |paths: jolt_git::Result<Vec<PathBuf>>| paths.unwrap_or_default().into_iter().collect::<HashSet<_>>();
+        let set = |paths: jolt_git::Result<Vec<MachinePathBuf>>| paths.unwrap_or_default().into_iter().collect::<HashSet<_>>();
         let (tracked, ignored) = (set(tracked), set(ignored));
         let mut folders = HashMap::new();
         let mut level = vec![root.clone()];
         while !level.is_empty() {
             let mut next = Vec::new();
             for (folder, entries) in reader.read_all(std::mem::take(&mut level)).await {
-                let mut children: Vec<(bool, PathBuf)> = Vec::new();
+                let mut children: Vec<(bool, MachinePathBuf)> = Vec::new();
                 for entry in entries {
                     let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
                     let Ok(relative) = entry.path.strip_prefix(&root) else { continue };
@@ -174,9 +174,9 @@ impl ProjectFolders {
 
 impl StructureChooser {
     /// The chooser for the repository at `root`, with the paths `initial` checked.
-    fn new(root: &Path, files: &ProjectFolders, initial: Vec<PathBuf>, cx: &mut Context<Self>) -> Self {
+    fn new(root: &MachinePath, files: &ProjectFolders, initial: Vec<MachinePathBuf>, cx: &mut Context<Self>) -> Self {
         let mut dirs = HashSet::new();
-        let nodes = build_nodes(Path::new(""), files, &mut dirs);
+        let nodes = build_nodes(MachinePath::new(""), files, &mut dirs);
         let selection = Rc::new(RefCell::new(Selection::default()));
         // `setSelection`.
         selection.borrow_mut().selected.extend(initial);
@@ -186,13 +186,13 @@ impl StructureChooser {
             // The tree's `BORDER` (a line at its top and left) is its insets.
             let layout = TreeLayout { inset_left: 1., inset_right: 0., inset_top: 1., inset_bottom: 0., ..TreeLayout::from_theme(cx) };
             let view = view.clone();
-            let renderer = move |row: &TreeRow<PathBuf>, state: CellState, window: &mut Window, cx: &mut App| match view.upgrade() {
+            let renderer = move |row: &TreeRow<MachinePathBuf>, state: CellState, window: &mut Window, cx: &mut App| match view.upgrade() {
                 Some(view) => view.read(cx).cell(row, state, view.downgrade(), window, cx),
                 None => jolt_ui::tree::paint_nothing(),
             };
             // `setExpandableItemsEnabled(false)`.
             let mut tree = Tree::new(layout, renderer, cx).expandable_items(false);
-            let name = |path: &PathBuf| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = |path: &MachinePathBuf| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             tree.set_cell_width(move |row, window, cx| {
                 let cell = ColoredCell::new(0.).ipad(RENDERER_IPAD, RENDERER_IPAD).icon(jolt_ui::icons::nodes::FOLDER);
                 CHECKBOX_WIDTH + cell.append(Fragment::new(name(&row.id), gpui::black())).preferred_width(window, cx)
@@ -225,7 +225,7 @@ impl StructureChooser {
         !self.selection.borrow().selected.is_empty()
     }
 
-    fn toggle(&mut self, path: &Path, cx: &mut Context<Self>) {
+    fn toggle(&mut self, path: &MachinePath, cx: &mut Context<Self>) {
         self.selection.borrow_mut().toggle(path);
         self.tree.update(cx, |_, cx| cx.notify());
         cx.notify();
@@ -236,7 +236,7 @@ impl StructureChooser {
     /// ignored).
     fn cell(
         &self,
-        row: &TreeRow<PathBuf>,
+        row: &TreeRow<MachinePathBuf>,
         state: CellState,
         view: gpui::WeakEntity<Self>,
         _window: &mut Window,
@@ -356,7 +356,7 @@ impl Render for StructureChooser {
             // `myTree.addKeyListener`: Space toggles the selected rows.
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "space" && event.keystroke.modifiers == Default::default() {
-                    let rows: Vec<PathBuf> = this.tree.read(cx).selection().into_iter().cloned().collect();
+                    let rows: Vec<MachinePathBuf> = this.tree.read(cx).selection().into_iter().cloned().collect();
                     for path in rows {
                         this.selection.borrow_mut().toggle(&path);
                     }
@@ -408,14 +408,14 @@ impl Render for StructureChooser {
 /// `SelectPathsInTreeAction.actionPerformed`: the dialog with the filter's paths checked; OK sets
 /// the filter to the checked paths.
 pub(crate) fn show(
-    root: &Path,
+    root: &MachinePath,
     initial: Vec<String>,
     window: &mut Window,
     cx: &mut App,
     on_ok: impl FnOnce(Vec<String>, &mut App) + 'static,
 ) {
     let root = root.to_path_buf();
-    let initial: Vec<_> = initial.iter().map(|path| PathBuf::from(path.trim_end_matches('/'))).collect();
+    let initial: Vec<_> = initial.iter().map(|path| MachinePathBuf::from(path.trim_end_matches('/'))).collect();
     let repository = crate::git::Repository::discover(&root, cx);
     let files = ProjectFolders::read(root.clone(), Reader::new(&root, cx), repository);
     let kinds = Kinds::read(&root, initial.iter().map(|path| root.join(path)).collect(), cx);
@@ -437,9 +437,9 @@ pub(crate) fn show(
 }
 
 fn open(
-    root: PathBuf,
+    root: MachinePathBuf,
     files: &ProjectFolders,
-    initial: Vec<PathBuf>,
+    initial: Vec<MachinePathBuf>,
     window: &mut Window,
     cx: &mut App,
     on_ok: impl FnOnce(Vec<String>, &mut App) + 'static,
@@ -480,17 +480,17 @@ mod tests {
     #[test]
     fn states_follow_the_selection_manager() {
         let mut selection = Selection::default();
-        selection.toggle(Path::new("src/a.rs"));
-        assert_eq!(selection.state(Path::new("src")), NodeState::SelectedBelow);
-        assert_eq!(selection.state(Path::new("src/a.rs")), NodeState::Selected);
+        selection.toggle(MachinePath::new("src/a.rs"));
+        assert_eq!(selection.state(MachinePath::new("src")), NodeState::SelectedBelow);
+        assert_eq!(selection.state(MachinePath::new("src/a.rs")), NodeState::Selected);
         // Checking the folder drops the file under it; the file is then under a checked folder.
-        selection.toggle(Path::new("src"));
+        selection.toggle(MachinePath::new("src"));
         assert_eq!(selection.selected.len(), 1);
-        assert_eq!(selection.state(Path::new("src/a.rs")), NodeState::SelectedAbove);
+        assert_eq!(selection.state(MachinePath::new("src/a.rs")), NodeState::SelectedAbove);
         // A path under a checked folder can't be toggled.
-        selection.toggle(Path::new("src/a.rs"));
+        selection.toggle(MachinePath::new("src/a.rs"));
         assert_eq!(selection.selected.len(), 1);
-        selection.toggle(Path::new("src"));
+        selection.toggle(MachinePath::new("src"));
         assert!(selection.selected.is_empty());
     }
 }

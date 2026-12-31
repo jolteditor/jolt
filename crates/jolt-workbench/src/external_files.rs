@@ -9,16 +9,18 @@
 //! file manager. Unlike in IntelliJ, a file that is in no open project doesn't go to the one last used, but to the scratch files
 //! ([`crate::opened_files`]).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gpui::{App, Global, WindowId};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::{OpenProjects, Showing, Workbench};
 
 /// A folder or file to open. In a file the caret goes to `line`, which starts at 1, and `column`, which starts at 0.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExternalPath {
+    /// The files that other programs name are on this computer.
     pub path: PathBuf,
     pub line: Option<usize>,
     pub column: usize,
@@ -42,7 +44,7 @@ pub enum Origin {
 /// A project to open, or to bring to the front, with files in it.
 #[derive(Debug, PartialEq)]
 struct Step {
-    root: PathBuf,
+    root: MachinePathBuf,
     files: Vec<ExternalPath>,
 }
 
@@ -66,24 +68,24 @@ pub(crate) fn init(cx: &mut App) {
 }
 
 /// What to open where, given the open projects and the folder of the scratch files.
-fn plan(paths: Vec<ExternalPath>, open: &[PathBuf], scratches: &Path, origin: Origin) -> Vec<Step> {
+fn plan(paths: Vec<ExternalPath>, open: &[MachinePathBuf], scratches: &MachinePath, origin: Origin) -> Vec<Step> {
     // `openOrImportFilesAsync` ends with the first project that it opens.
     if origin == Origin::FileManager
         && let Some(folder) = paths.iter().find(|path| path.path.is_dir())
     {
-        return vec![Step { root: folder.path.clone(), files: Vec::new() }];
+        return vec![Step { root: folder.path.clone().into(), files: Vec::new() }];
     }
     let mut steps: Vec<Step> = Vec::new();
     for path in paths {
         if path.path.is_dir() {
             if !steps.iter().any(|step| step.root == path.path) {
-                steps.push(Step { root: path.path, files: Vec::new() });
+                steps.push(Step { root: path.path.into(), files: Vec::new() });
             }
             continue;
         }
         // Those that are about to open count as open. A worktree can be in the folder of its repository, and has its files.
-        let known = steps.iter().map(|step| step.root.as_path()).chain(open.iter().map(PathBuf::as_path));
-        let containing = known.filter(|root| path.path.starts_with(root)).max_by_key(|root| root.components().count());
+        let known = steps.iter().map(|step| step.root.as_path()).chain(open.iter().map(MachinePathBuf::as_path));
+        let containing = known.filter(|root| MachinePath::new(&path.path).starts_with(root)).max_by_key(|root| root.components().count());
         let root = containing.unwrap_or(scratches).to_owned();
         match steps.iter_mut().find(|step| step.root == root) {
             Some(step) => step.files.push(path),
@@ -99,14 +101,14 @@ pub fn open_external(paths: Vec<ExternalPath>, origin: Origin, focus: bool, cx: 
     let (paths, missing): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| path.path.exists());
     let paths = paths.into_iter().map(|path| ExternalPath { path: dunce::canonicalize(&path.path).unwrap_or(path.path), ..path });
     let open = cx.try_global::<OpenProjects>().map(|projects| projects.0.clone()).unwrap_or_default();
-    let mut open: Vec<PathBuf> = open.into_iter().map(|project| project.root).collect();
+    let mut open: Vec<MachinePathBuf> = open.into_iter().map(|project| project.root).collect();
     if open.is_empty() {
         open = crate::projects_window::restored(cx);
     }
 
     let paths: Vec<_> = paths.collect();
     // Without a folder for the settings there are no scratch files.
-    let folder = || paths.iter().find_map(|path| path.path.parent()).map(Path::to_owned).unwrap_or_default();
+    let folder = || paths.iter().find_map(|path| path.path.parent()).map(MachinePathBuf::from).unwrap_or_default();
     let scratches = crate::scratches::place().unwrap_or_else(folder);
     let steps = plan(paths, &open, &scratches, origin);
     let count = steps.len();
@@ -114,7 +116,7 @@ pub fn open_external(paths: Vec<ExternalPath>, origin: Origin, focus: bool, cx: 
         let is_last = index + 1 == count;
         let open_files = move |workbench: &mut Workbench, window: &mut gpui::Window, cx: &mut gpui::Context<Workbench>| {
             for file in files {
-                workbench.open_file_at(file.path, file.line.and_then(|line| line.checked_sub(1)), file.column, window, cx);
+                workbench.open_file_at(file.path.into(), file.line.and_then(|line| line.checked_sub(1)), file.column, window, cx);
             }
         };
         match crate::projects_window::window_of(&root, cx) {
@@ -183,20 +185,22 @@ fn message(key: &str, arguments: &[&str], cx: &App) -> String {
 mod tests {
     use super::*;
 
-    fn step(root: &Path, files: &[&Path]) -> Step {
-        Step { root: root.to_owned(), files: files.iter().map(|file| file.to_path_buf().into()).collect() }
+    fn step(root: &MachinePath, files: &[&MachinePath]) -> Step {
+        Step { root: root.to_owned(), files: files.iter().map(|file| file.as_local().unwrap().to_path_buf().into()).collect() }
     }
 
     #[test]
     fn a_file_opens_in_the_best_project() {
-        let folder = std::env::temp_dir().join(format!("jolt-external-files-{}", std::process::id()));
+        let folder = MachinePathBuf::from(std::env::temp_dir().join(format!("jolt-external-files-{}", std::process::id())));
         let [one, two, inner] = ["one", "two", "one/inner"].map(|name| folder.join(name));
-        std::fs::create_dir_all(&inner).unwrap();
-        std::fs::create_dir_all(two.join("src")).unwrap();
+        std::fs::create_dir_all(&inner.as_local().unwrap()).unwrap();
+        std::fs::create_dir_all(two.join("src").as_local().unwrap()).unwrap();
         let [in_one, in_two] = [inner.join("a.txt"), two.join("src/b.txt")];
-        let paths = |paths: &[&Path]| paths.iter().map(|path| ExternalPath::from(path.to_path_buf())).collect::<Vec<_>>();
+        let paths = |paths: &[&MachinePath]| {
+            paths.iter().map(|path| ExternalPath::from(path.as_local().unwrap().to_path_buf())).collect::<Vec<_>>()
+        };
         let scratches = folder.join("scratches");
-        let plan = |given: &[&Path], open: &[PathBuf], origin| plan(paths(given), open, &scratches, origin);
+        let plan = |given: &[&MachinePath], open: &[MachinePathBuf], origin| plan(paths(given), open, &scratches, origin);
 
         // The open project that has it, the innermost of several, or else the scratch files.
         let open = [two.clone(), one.clone(), inner.clone()];
@@ -210,6 +214,6 @@ mod tests {
         assert_eq!(plan(&[&one, &in_one], &[], Origin::CommandLine), [step(&one, &[&in_one])]);
         assert_eq!(plan(&[&one, &two, &one, &in_one], &[], Origin::CommandLine), [step(&one, &[&in_one]), step(&two, &[])]);
         assert_eq!(plan(&[&in_one, &two, &one], &[], Origin::FileManager), [step(&two, &[])]);
-        std::fs::remove_dir_all(folder).unwrap();
+        std::fs::remove_dir_all(folder.as_local().unwrap()).unwrap();
     }
 }

@@ -32,6 +32,7 @@ mod closed_tabs;
 mod commands;
 pub(crate) use file_steps::{Done, FileStep, Kinds, back_in};
 use jolt_protocol::{ListSearchedFiles, SearchedFiles};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 use jolt_util::strings::system_independent;
 pub(crate) use patching::Contents;
 pub(crate) use patching::{ContentChange, FilePatch, Patched};
@@ -74,8 +75,6 @@ mod zoom_indicator;
 
 pub(crate) use file_events::FileEvents;
 use tab_strip::TabButton;
-
-use std::path::{Path, PathBuf};
 
 use futures::future::BoxFuture;
 use gpui::{
@@ -137,7 +136,7 @@ struct DiffTab {
     /// `VIRTUAL_FILE`).
     files: [Option<DiffFile>; 2],
     /// The file whose text in the index it shows, which is saved when the comparison goes.
-    staged: Option<PathBuf>,
+    staged: Option<MachinePathBuf>,
     places: crate::diff_places::DiffPlaces,
     _subscriptions: Vec<gpui::Subscription>,
 }
@@ -146,13 +145,13 @@ struct DiffTab {
 /// rather than a revision of it (a `LightVirtualFile`, outside the project).
 #[derive(Clone)]
 pub(crate) struct DiffFile {
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     pub icon: &'static str,
     pub local: bool,
 }
 
 impl DiffFile {
-    fn new(path: &Path, local: bool) -> Self {
+    fn new(path: &MachinePath, local: bool) -> Self {
         Self { path: path.to_path_buf(), icon: file_icon_for(path), local }
     }
 }
@@ -191,7 +190,7 @@ impl DiffSource {
     }
 
     /// The path of the preview's tab.
-    fn preview_key(&self) -> Option<PathBuf> {
+    fn preview_key(&self) -> Option<MachinePathBuf> {
         match self {
             Self::History(view, _) | Self::Log(view) => Some(diff_key(&format!("{} {}", self.preview()?, view.as_u64()))),
             _ => self.preview().map(diff_key),
@@ -217,16 +216,16 @@ impl DiffSource {
 }
 
 /// The path a comparison tab has among the tabs (its `DiffVirtualFile`): no file has it.
-fn diff_key(name: &str) -> PathBuf {
-    PathBuf::from(format!("diff:{name}"))
+fn diff_key(name: &str) -> MachinePathBuf {
+    MachinePathBuf::from(format!("diff:{name}"))
 }
 
-fn is_diff_key(path: &Path) -> bool {
+fn is_diff_key(path: &MachinePath) -> bool {
     path.to_str().is_some_and(|path| path.starts_with("diff:"))
 }
 
 /// Whether a tab's path is the key of a comparison or a log, not a file's.
-fn is_key_of_other(path: &Path) -> bool {
+fn is_key_of_other(path: &MachinePath) -> bool {
     is_diff_key(path) || path.to_str().is_some_and(|path| path.starts_with("log:"))
 }
 
@@ -238,7 +237,7 @@ struct EditorTab {
     mirrors: std::collections::BTreeMap<usize, TabContent>,
     file: Option<storage::FileState>,
     preview: bool,
-    path: PathBuf,
+    path: MachinePathBuf,
     name: SharedString,
     /// The file type's icon (`FileTypeManager`'s type, detected once from the content when the
     /// extension doesn't tell it).
@@ -279,7 +278,7 @@ impl EditorTab {
         }
     }
 
-    fn new(path: PathBuf, side: usize, preview: bool, content: TabContent) -> Self {
+    fn new(path: MachinePathBuf, side: usize, preview: bool, content: TabContent) -> Self {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         Self {
             side,
@@ -305,9 +304,9 @@ impl EditorTab {
         tabs: &mut Vec<Self>,
         side: usize,
         active: Option<usize>,
-        path: PathBuf,
+        path: MachinePathBuf,
         preview: bool,
-        load: impl FnOnce(&Path) -> TabContent,
+        load: impl FnOnce(&MachinePath) -> TabContent,
     ) -> usize {
         match tabs.iter().position(|tab| tab.path == path) {
             Some(index) => {
@@ -346,7 +345,7 @@ enum OpenMode {
 pub struct EditorArea {
     partial_changes: Entity<crate::partial_changes::PartialChanges>,
     /// The open files that can't be written, for their editors.
-    protected: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<PathBuf>>>,
+    protected: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<MachinePathBuf>>>,
     /// The commits of the project, for tabs of the log.
     log: Option<Entity<crate::log_data::LogData>>,
     bookmarks: Entity<crate::bookmarks::BookmarksManager>,
@@ -361,9 +360,9 @@ pub struct EditorArea {
     conflicts: Vec<files::Stored>,
     loading: loading::AfterLoading,
     /// The files to be read again in another encoding.
-    reloading: std::collections::HashMap<PathBuf, encodings::Reloading>,
-    recovery_dir: Option<PathBuf>,
-    root: PathBuf,
+    reloading: std::collections::HashMap<MachinePathBuf, encodings::Reloading>,
+    recovery_dir: Option<std::path::PathBuf>,
+    root: MachinePathBuf,
     tabs: Vec<EditorTab>,
     /// The documents of files changed without a tab (`documents`).
     documents: Vec<EditorTab>,
@@ -376,7 +375,7 @@ pub struct EditorArea {
     diffs_opened: usize,
     /// The change each comparison tab was last asked to show while its texts load: a later
     /// request replaces an earlier one.
-    diffs_requested: std::collections::HashMap<PathBuf, RequestedDiff>,
+    diffs_requested: std::collections::HashMap<MachinePathBuf, RequestedDiff>,
     diff_loads: usize,
     /// The change markers' commit field: its message, kept between popups, and each file's
     /// amend state and width (`CommitChunkService`'s components, one per tracker).
@@ -422,7 +421,7 @@ pub(crate) enum SaveReason {
 /// What the editor area asks of the window it is in.
 pub enum EditorAreaEvent {
     /// A file's text changed, in the editor given.
-    DocumentChanged(PathBuf, Entity<Editor>, jolt_editor::DocumentChange),
+    DocumentChanged(MachinePathBuf, Entity<Editor>, jolt_editor::DocumentChange),
     /// A search to show in the Find tool window: Find in Files' "Open in Find Window", or the usages
     /// of a name.
     ShowUsages(crate::usage_view::UsageSearch),
@@ -432,25 +431,25 @@ pub enum EditorAreaEvent {
     /// whether that one's had all the room.
     HideToolWindows(Option<bool>),
     /// A click on a file's inspection widget: its problems in the Problems tool window.
-    ToggleProblems(PathBuf),
+    ToggleProblems(MachinePathBuf),
     /// The caret of a file went to a problem.
-    WentToProblem(PathBuf, jolt_editor::Diagnostic),
+    WentToProblem(MachinePathBuf, jolt_editor::Diagnostic),
     /// A document has unsaved changes now, or none any more.
     UnsavedChanged,
     /// A file was saved.
-    Saved(PathBuf),
+    Saved(MachinePathBuf),
     /// All unsaved files were saved, these.
-    SavedAll(Vec<PathBuf>),
+    SavedAll(Vec<MachinePathBuf>),
     /// Search Everywhere's files with a name.
     FindFile(String),
     /// A link to a folder was followed.
-    SelectInProject(PathBuf),
+    SelectInProject(MachinePathBuf),
     /// Files were made, renamed or deleted.
     FilesChanged(FileEvents),
     /// A file's document took the text the file has now.
-    Refreshed(PathBuf),
+    Refreshed(MachinePathBuf),
     /// A file's document was replaced by another.
-    Reloaded(PathBuf),
+    Reloaded(MachinePathBuf),
     /// An operation here changed the repository (a commit from a change marker's popup): the Git
     /// views read it again.
     VcsChanged,
@@ -463,7 +462,7 @@ pub enum EditorAreaEvent {
     /// A tab of the log was opened, whose requests are to be heard.
     LogOpened(Entity<crate::log_view::GitLogView>),
     /// A file action was chosen in an editor's popup menu, for its file.
-    FileAction { id: gpui::SharedString, path: PathBuf, info: FileInfo },
+    FileAction { id: gpui::SharedString, path: MachinePathBuf, info: FileInfo },
 }
 
 impl gpui::EventEmitter<EditorAreaEvent> for EditorArea {}
@@ -481,7 +480,7 @@ impl EditorArea {
         jolt_settings::open_at(Some((name.into(), self.root.clone())), page, cx);
     }
 
-    pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn new(root: MachinePathBuf, cx: &mut Context<Self>) -> Self {
         // Tabs take their files' status colors as version control refreshes, and the editors
         // their markers against the new base.
         cx.observe_global::<FileStatuses>(|this: &mut Self, cx| {
@@ -584,7 +583,7 @@ impl EditorArea {
     }
 
     /// Whether the project excludes the file.
-    pub(crate) fn is_excluded(&self, path: &Path) -> bool {
+    pub(crate) fn is_excluded(&self, path: &MachinePath) -> bool {
         self.folders.is_excluded(path)
     }
 
@@ -602,7 +601,7 @@ impl EditorArea {
         &self.folders
     }
 
-    pub(crate) fn is_path_non_project(&self, path: &Path) -> bool {
+    pub(crate) fn is_path_non_project(&self, path: &MachinePath) -> bool {
         if path.starts_with(&self.root) {
             self.folders.is_excluded(path)
         } else if crate::scratches::is_place(&self.root) {
@@ -649,7 +648,7 @@ impl EditorArea {
     /// the request that is shown). The tab's index.
     fn keep_comparison(
         &mut self,
-        key: &Path,
+        key: &MachinePath,
         chain: &[crate::change_diff::ChangeRequest],
         index: usize,
         cx: &mut Context<Self>,
@@ -714,7 +713,7 @@ impl EditorArea {
     }
 
     /// A new comparison tab's path, or its preview's.
-    fn diff_key(&mut self, source: &DiffSource) -> PathBuf {
+    fn diff_key(&mut self, source: &DiffSource) -> MachinePathBuf {
         match source.preview_key() {
             Some(key) => key,
             None => {
@@ -727,7 +726,7 @@ impl EditorArea {
     #[allow(clippy::too_many_arguments)]
     fn load_change_diff(
         &mut self,
-        key: PathBuf,
+        key: MachinePathBuf,
         source: DiffSource,
         chain: Vec<crate::change_diff::ChangeRequest>,
         index: usize,
@@ -791,7 +790,7 @@ impl EditorArea {
                     let files = [&request.before, &request.after].map(|side| {
                         side.as_ref().map(|(revision, path)| DiffFile::new(path, *revision == crate::change_diff::Revision::Local))
                     });
-                    let staged = request.staged_path().map(Path::to_path_buf);
+                    let staged = request.staged_path().map(MachinePath::to_path_buf);
                     places.enter(request, start, &view, cx);
                     let diff = DiffTab { view, source, files, staged, places, _subscriptions: vec![go_to, jump, clipboard] };
                     this.put_diff(key, diff, focus, window, cx);
@@ -812,7 +811,7 @@ impl EditorArea {
     /// Shows a comparison in the tab with path `key`, opening one after the current tab as a file
     /// opens (`DiffEditorTabFilesManager.showDiffFile`), and selects it, or only updates its
     /// content when `focus` is false.
-    fn put_diff(&mut self, key: PathBuf, mut diff: DiffTab, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn put_diff(&mut self, key: MachinePathBuf, mut diff: DiffTab, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         // The menus and the status bar show the state of its sides.
         let sides = diff.view.read(cx).viewer().read(cx).editors().clone();
         diff._subscriptions.extend(sides.map(|editor| cx.observe(&editor, |_, _, cx| cx.notify())));
@@ -823,7 +822,7 @@ impl EditorArea {
     /// Puts a comparison, or why there is none, in the tab with path `key`.
     fn put_comparison(
         &mut self,
-        key: PathBuf,
+        key: MachinePathBuf,
         name: SharedString,
         content: TabContent,
         focus: bool,
@@ -857,7 +856,7 @@ impl EditorArea {
     pub(crate) fn show_diff(
         &mut self,
         view: Entity<crate::clipboard_diff::ClipboardDiff>,
-        files: [Option<&Path>; 2],
+        files: [Option<&MachinePath>; 2],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -948,7 +947,7 @@ impl EditorArea {
         }
     }
 
-    pub(crate) fn compare(&mut self, left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn compare(&mut self, left: MachinePathBuf, right: MachinePathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let kinds = Kinds::read(&self.root, vec![left.clone(), right.clone()], cx);
         workers::detach(workers::then_in(kinds, self, window, cx, move |this, kinds, window, cx| {
             if !kinds.is_same_file(&left, &right) {
@@ -957,7 +956,7 @@ impl EditorArea {
         }));
     }
 
-    fn compare_others(&mut self, left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn compare_others(&mut self, left: MachinePathBuf, right: MachinePathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.open(left.clone(), window, cx);
         let Some(TabContent::Editor(a)) = self.active.map(|i| &self.tabs[i].content) else { return };
         let a = a.clone();
@@ -967,7 +966,7 @@ impl EditorArea {
         self.update_formats(&view, cx);
         self.show_diff(view, [Some(&left), Some(&right)], window, cx);
     }
-    pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open(&mut self, path: MachinePathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if self.place(cx).is_some_and(|place| place.path != path) {
             self.remember(cx);
         }
@@ -975,7 +974,7 @@ impl EditorArea {
     }
 
     /// EditorTabActivation.SELECT leaves focus in the Project tree.
-    pub(crate) fn select_from_tree(&mut self, path: PathBuf, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn select_from_tree(&mut self, path: MachinePathBuf, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.open_at_path(path, if preview { OpenMode::Preview } else { OpenMode::Select }, window, cx)
     }
 
@@ -1322,8 +1321,8 @@ impl EditorArea {
     }
 
     /// The open files, in the order of the tabs of each group.
-    pub(crate) fn tab_paths(&self) -> Vec<PathBuf> {
-        let mut paths: Vec<PathBuf> = Vec::new();
+    pub(crate) fn tab_paths(&self) -> Vec<MachinePathBuf> {
+        let mut paths: Vec<MachinePathBuf> = Vec::new();
         for index in self.sides().into_iter().flat_map(|side| tab_order::unsorted_members(&self.tabs, side)) {
             if !paths.contains(&self.tabs[index].path) {
                 paths.push(self.tabs[index].path.clone());
@@ -1333,12 +1332,12 @@ impl EditorArea {
     }
 
     /// The files in the tabs.
-    pub(crate) fn files(&self) -> impl Iterator<Item = PathBuf> + '_ {
+    pub(crate) fn files(&self) -> impl Iterator<Item = MachinePathBuf> + '_ {
         self.tabs.iter().filter(|tab| tab.is_file()).map(|tab| self.root.join(&tab.path))
     }
 
     /// Closes the tabs of `files`, except where one can't be saved.
-    pub(crate) fn close_files(&mut self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_files(&mut self, files: &[MachinePathBuf], window: &mut Window, cx: &mut Context<Self>) {
         let root = self.root.clone();
         for side in self.sides() {
             self.close_where(side, |_, tab| tab.is_file() && files.contains(&root.join(&tab.path)), window, cx);
@@ -1372,7 +1371,7 @@ impl EditorArea {
     /// Closes the tabs `close` picks, keeping the others' order (`CloseAllEditorsAction.closeTabs`).
     fn close_where(&mut self, side: usize, close: impl Fn(usize, &EditorTab) -> bool, window: &mut Window, cx: &mut Context<Self>) {
         let place = self.place(cx);
-        let doomed: Vec<PathBuf> = self
+        let doomed: Vec<MachinePathBuf> = self
             .tabs
             .iter()
             .enumerate()
@@ -1380,7 +1379,7 @@ impl EditorArea {
             .map(|(_, tab)| tab.path.clone())
             .collect();
         // Those that another group shows, too, stay open.
-        let is_closed = |path: &&PathBuf| self.tabs.iter().any(|tab| tab.path == **path && tab.mirrors.is_empty());
+        let is_closed = |path: &&MachinePathBuf| self.tabs.iter().any(|tab| tab.path == **path && tab.mirrors.is_empty());
         let to_save = doomed.iter().filter(is_closed).cloned().map(files::Stored::Disk).collect();
         self.save_or_tell(to_save, window, cx, move |this, _, window, cx| {
             this.close_saved(side, doomed, cx);
@@ -1390,7 +1389,7 @@ impl EditorArea {
     }
 
     /// Closes the tabs of files in a group, up to one that isn't saved.
-    fn close_saved(&mut self, side: usize, doomed: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn close_saved(&mut self, side: usize, doomed: Vec<MachinePathBuf>, cx: &mut Context<Self>) {
         for path in doomed {
             if let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
                 self.select_neighbor(index, side, cx);
@@ -1435,7 +1434,7 @@ impl EditorArea {
 
     /// Follows a file or folder that moved from `old` to `new`: its editors, and those of the
     /// files in it, show the new path and name (the virtual file keeps its editors as it is renamed).
-    pub(crate) fn renamed(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
+    pub(crate) fn renamed(&mut self, old: &MachinePath, new: &MachinePath, cx: &mut Context<Self>) {
         for path in self
             .history
             .recent
@@ -1522,7 +1521,7 @@ impl EditorArea {
     fn show_gutter_popup_with(
         &mut self,
         editor: Entity<Editor>,
-        path: PathBuf,
+        path: MachinePathBuf,
         has_history: bool,
         line: usize,
         position: gpui::Point<Pixels>,
@@ -1553,7 +1552,7 @@ impl EditorArea {
     fn gutter_entries(
         &self,
         editor: &Entity<Editor>,
-        path: &Path,
+        path: &MachinePath,
         has_history: bool,
         line: usize,
         cx: &App,
@@ -1650,7 +1649,7 @@ impl EditorArea {
         editor: &Entity<Editor>,
         info: FileInfo,
         cx: &App,
-    ) -> (Vec<jolt_ui::popup_menu::MenuEntry>, std::collections::HashSet<gpui::SharedString>, Option<PathBuf>) {
+    ) -> (Vec<jolt_ui::popup_menu::MenuEntry>, std::collections::HashSet<gpui::SharedString>, Option<MachinePathBuf>) {
         let file = self.tab_of(editor).map(|tab| self.file_context(tab, info, cx));
         let editor = editor.read(cx);
         let (entries, file_actions) = crate::context_menus::editor_menu(
@@ -1796,7 +1795,7 @@ impl EditorArea {
     }
 
     /// Whether the editor of `path` shows its annotation.
-    pub(crate) fn is_annotated(&self, path: &Path, cx: &App) -> bool {
+    pub(crate) fn is_annotated(&self, path: &MachinePath, cx: &App) -> bool {
         self.tabs
             .iter()
             .any(|tab| tab.path == path && matches!(&tab.content, TabContent::Editor(editor) if editor.read(cx).has_annotation()))
@@ -1804,7 +1803,7 @@ impl EditorArea {
 
     /// The open file's path relative to the project root, for the status bar breadcrumbs.
     /// The selected tab's file from the project's folder; none for a comparison or a revision.
-    pub fn active_path(&self) -> Option<&Path> {
+    pub fn active_path(&self) -> Option<&MachinePath> {
         let tab = self.tabs.get(self.active?).filter(|tab| tab.is_file())?;
         Some(tab.path.strip_prefix(&self.root).unwrap_or(&tab.path))
     }
@@ -1824,7 +1823,7 @@ impl EditorArea {
     }
 
     /// The selected tab, by its file (a comparison's own path).
-    pub(crate) fn active_tab(&self) -> Option<&Path> {
+    pub(crate) fn active_tab(&self) -> Option<&MachinePath> {
         self.tabs.get(self.active?).map(|tab| tab.path.as_path())
     }
 
@@ -2006,7 +2005,7 @@ impl EditorArea {
     /// `CloseAllUnmodifiedEditorsAction` in the group of the tab in `side`, or of the selected one.
     pub(crate) fn close_unmodified(&mut self, side: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(side) = side.or_else(|| self.active.map(|index| self.tabs[index].side)) else { return };
-        let changed: Vec<PathBuf> = self.tabs.iter().filter(|tab| is_changed(&tab.path, cx)).map(|tab| tab.path.clone()).collect();
+        let changed: Vec<MachinePathBuf> = self.tabs.iter().filter(|tab| is_changed(&tab.path, cx)).map(|tab| tab.path.clone()).collect();
         self.close_unpinned(side, |_, tab| !changed.contains(&tab.path), window, cx);
     }
 
@@ -2634,7 +2633,7 @@ fn status_color(tab: &EditorTab, cx: &App) -> Option<Hsla> {
 }
 
 /// `FileEditorManager.isChanged`: neither unchanged in version control nor unversioned.
-fn is_changed(path: &Path, cx: &App) -> bool {
+fn is_changed(path: &MachinePath, cx: &App) -> bool {
     FileStatuses::is_changed(path, cx)
 }
 
@@ -2664,8 +2663,8 @@ mod preview_tests {
             EditorTab::open(&mut tabs, side, None, name.into(), true, |_| TabContent::Notice("fixture".into()));
         }
         assert_eq!(tabs.len(), 2);
-        assert_eq!(tabs[0].path, Path::new("left"));
-        assert_eq!(tabs[1].path, Path::new("replacement"));
+        assert_eq!(tabs[0].path, MachinePath::new("left"));
+        assert_eq!(tabs[1].path, MachinePath::new("replacement"));
         assert!(tabs[0].preview && tabs[1].preview);
     }
 
@@ -2719,7 +2718,7 @@ impl EditorArea {
 
     /// Shows the popup, searching in the folder of `context`, the file or folder it is asked for on
     /// outside an editor (`FindInProjectUtil.setDirectoryName`), or in the project.
-    pub(crate) fn find_in(&mut self, context: Option<PathBuf>, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn find_in(&mut self, context: Option<MachinePathBuf>, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         let directory = context.and_then(|path| crate::files::folder_of(&path, cx));
         let current = self.active.and_then(|index| self.tabs.get(index)).filter(|tab| matches!(tab.content, TabContent::Editor(_)));
         let mut model = self.find_model.clone();

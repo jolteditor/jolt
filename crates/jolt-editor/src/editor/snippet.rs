@@ -513,7 +513,7 @@ impl Editor {
         let end = self.position_of(range.end);
         let line = self.document.line_slice(start.line, 0, start.column)
             + &self.document.line_slice(end.line, end.column, self.document.line_len(end.line));
-        let path = self.document.path().map(std::path::Path::to_path_buf).unwrap_or_default();
+        let path = self.document.path().map(jolt_util::machine_path::MachinePath::to_path_buf).unwrap_or_default();
         move |name| {
             let text = |part: Option<&std::ffi::OsStr>| part.unwrap_or_default().to_string_lossy().into_owned();
             Some(match name {

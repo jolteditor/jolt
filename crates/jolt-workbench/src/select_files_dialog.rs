@@ -7,8 +7,6 @@
 //! The dialog that asks which of several files to do something with: a changes tree with check boxes, all of them checked at first.
 //! It can also show files only, which can be deleted there.
 
-use std::path::{Path, PathBuf};
-
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement as _, Render, Size, Styled as _,
     Subscription, WeakEntity, Window, div, px, size,
@@ -18,6 +16,7 @@ use jolt_ui::ActionButton;
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::dialog::DialogWrapper;
 use jolt_ui::multi_line_label::MultiLineLabel;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, Inclusion, TreeKind, browser_panel};
 use crate::file_statuses::FileStatuses;
@@ -32,7 +31,7 @@ const PROMPT_INSETS: (f32, f32) = (5., 1.);
 
 pub(crate) struct SelectFilesDialog {
     /// By path from the folder that all are in.
-    files: Vec<PathBuf>,
+    files: Vec<MachinePathBuf>,
     included: Inclusion,
     tree: Entity<ChangesTree>,
     prompt: Option<MultiLineLabel>,
@@ -41,8 +40,8 @@ pub(crate) struct SelectFilesDialog {
 
 /// What it takes to delete the files (`VirtualFileDeleteProvider`).
 struct Deletable {
-    root: PathBuf,
-    project: PathBuf,
+    root: MachinePathBuf,
+    project: MachinePathBuf,
     workbench: WeakEntity<Workbench>,
     _changes: [Subscription; 2],
 }
@@ -52,9 +51,9 @@ const DELETE: &str = "$Delete";
 /// A tree of files by their path from `root` (`AsyncChangesTreeImpl`), with check boxes for what is `included`, if they are given.
 pub(crate) fn files_tree(
     kind: Kind,
-    files: Vec<PathBuf>,
-    root: &Path,
-    project: &Path,
+    files: Vec<MachinePathBuf>,
+    root: &MachinePath,
+    project: &MachinePath,
     included: Option<Inclusion>,
     cx: &mut App,
 ) -> Entity<ChangesTree> {
@@ -75,7 +74,7 @@ pub(crate) fn files_tree(
     tree
 }
 
-fn show_files(tree: &Entity<ChangesTree>, kind: Kind, files: Vec<PathBuf>, root: &Path, project: &Path, cx: &mut App) {
+fn show_files(tree: &Entity<ChangesTree>, kind: Kind, files: Vec<MachinePathBuf>, root: &MachinePath, project: &MachinePath, cx: &mut App) {
     tree.update(cx, |tree, cx| {
         tree.set_nodes(Place::new(root, project), move |place, grouping| stage_tree::plain_files(kind, &files, place, grouping), cx);
     });
@@ -84,7 +83,7 @@ fn show_files(tree: &Entity<ChangesTree>, kind: Kind, files: Vec<PathBuf>, root:
 impl SelectFilesDialog {
     /// Over files by their path from `root`: the repository's folder, or one that several repositories are in. Their `kind` tells
     /// how they look.
-    pub fn new(kind: Kind, files: Vec<PathBuf>, root: &Path, project: &Path, cx: &mut Context<Self>) -> Self {
+    pub fn new(kind: Kind, files: Vec<MachinePathBuf>, root: &MachinePath, project: &MachinePath, cx: &mut Context<Self>) -> Self {
         let included = Inclusion::default();
         for file in &files {
             included.borrow_mut().set(file, true);
@@ -94,7 +93,13 @@ impl SelectFilesDialog {
     }
 
     /// Untracked files that can't be chosen but deleted (`selectableFiles` false, `deletableFiles` true).
-    pub fn to_look_at(files: Vec<PathBuf>, root: &Path, project: &Path, workbench: WeakEntity<Workbench>, cx: &mut Context<Self>) -> Self {
+    pub fn to_look_at(
+        files: Vec<MachinePathBuf>,
+        root: &MachinePath,
+        project: &MachinePath,
+        workbench: WeakEntity<Workbench>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let tree = files_tree(Kind::Unversioned, files.clone(), root, project, None, cx);
         let deletes = cx.subscribe(&tree, |this, _, event: &ChangesTreeEvent, cx| match event {
             ChangesTreeEvent::Perform(id) if id == DELETE => this.delete(cx),
@@ -109,7 +114,8 @@ impl SelectFilesDialog {
     /// Asks as deleting files elsewhere does.
     fn delete(&mut self, cx: &mut Context<Self>) {
         let Some(deletable) = &self.deletable else { return };
-        let files: Vec<PathBuf> = self.tree.read(cx).selected_files(cx).into_iter().map(|file| deletable.root.join(&file.path)).collect();
+        let files: Vec<MachinePathBuf> =
+            self.tree.read(cx).selected_files(cx).into_iter().map(|file| deletable.root.join(&file.path)).collect();
         let (view, workbench) = (cx.entity_id(), deletable.workbench.clone());
         // The dialog's window is being updated.
         cx.defer(move |cx| {
@@ -124,7 +130,8 @@ impl SelectFilesDialog {
     /// `VirtualFileList.buildTreeModel`: files that are gone don't show.
     fn leave_out_deleted(&mut self, cx: &mut Context<Self>) {
         let Some(deletable) = &self.deletable else { return };
-        let left: Vec<PathBuf> = self.files.iter().filter(|file| crate::files::exists(&deletable.root.join(file), cx)).cloned().collect();
+        let left: Vec<MachinePathBuf> =
+            self.files.iter().filter(|file| crate::files::exists(&deletable.root.join(file), cx)).cloned().collect();
         if left.len() < self.files.len() {
             show_files(&self.tree, Kind::Unversioned, left.clone(), &deletable.root, &deletable.project, cx);
             self.files = left;
@@ -151,7 +158,7 @@ impl SelectFilesDialog {
     }
 
     /// The checked files, in the order they were given.
-    pub fn chosen(&self) -> Vec<PathBuf> {
+    pub fn chosen(&self) -> Vec<MachinePathBuf> {
         let included = self.included.borrow();
         self.files.iter().filter(|file| included.contains(file)).cloned().collect()
     }

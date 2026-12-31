@@ -4,13 +4,13 @@
 //! The hints that language servers show in a file.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Task, WeakEntity, Window};
 use jolt_editor::{InlayHint, InlayHintProvider};
 use jolt_lsp::Client;
 use jolt_ui::documentation_pane::Documentation;
+use jolt_util::machine_path::MachinePathBuf;
 
 use crate::editor_area::EditorArea;
 use crate::language_servers::{LanguageServers, answers_of, shown_documentation};
@@ -18,7 +18,7 @@ use crate::language_servers::{LanguageServers, answers_of, shown_documentation};
 pub(crate) struct Hints {
     pub servers: WeakEntity<LanguageServers>,
     pub editors: WeakEntity<EditorArea>,
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     /// The last ones found, whose places here are their ids, with the servers that know them.
     pub found: Rc<RefCell<Vec<(Client, jolt_lsp::InlayHint)>>>,
 }

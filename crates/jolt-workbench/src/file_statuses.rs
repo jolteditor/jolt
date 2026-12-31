@@ -8,12 +8,12 @@
 //! What version control says of files, for the views that color them by it: the Project view, editor tabs, lists of files.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 
 use gpui::{App, Hsla};
 use jolt_git::FileStatus;
 use jolt_settings::vcs_configuration::{self, VcsOption};
 use jolt_ui::{ActiveTheme as _, Theme};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 /// `FileStatus`, of a file that isn't as in the last commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,13 +54,13 @@ impl PathStatus {
 /// `FileStatusManager`: the statuses of the project's files by absolute path.
 #[derive(Default)]
 pub(crate) struct FileStatuses {
-    project: PathBuf,
-    files: HashMap<PathBuf, PathStatus>,
+    project: MachinePathBuf,
+    files: HashMap<MachinePathBuf, PathStatus>,
     /// Ignored files, and ignored folders without what is in them.
-    ignored: HashSet<PathBuf>,
+    ignored: HashSet<MachinePathBuf>,
     /// `AffectedPathSet`: the folders with changed files, and with changed files at any depth.
-    direct_parents: HashSet<PathBuf>,
-    all_parents: HashSet<PathBuf>,
+    direct_parents: HashSet<MachinePathBuf>,
+    all_parents: HashSet<MachinePathBuf>,
 }
 
 impl gpui::Global for FileStatuses {}
@@ -68,10 +68,10 @@ impl gpui::Global for FileStatuses {}
 impl FileStatuses {
     /// Those of a project's files. `moved` are the old paths of changed ones.
     pub fn new(
-        project: PathBuf,
-        files: impl IntoIterator<Item = (PathBuf, PathStatus)>,
-        moved: impl IntoIterator<Item = PathBuf>,
-        ignored: impl IntoIterator<Item = PathBuf>,
+        project: MachinePathBuf,
+        files: impl IntoIterator<Item = (MachinePathBuf, PathStatus)>,
+        moved: impl IntoIterator<Item = MachinePathBuf>,
+        ignored: impl IntoIterator<Item = MachinePathBuf>,
     ) -> Self {
         let files: HashMap<_, _> = files.into_iter().collect();
         let mut statuses = Self { project, ignored: ignored.into_iter().collect(), ..Self::default() };
@@ -89,31 +89,31 @@ impl FileStatuses {
     }
 
     /// `getStatus`: none for a file that isn't changed, or that isn't in a repository.
-    pub fn of(path: &Path, cx: &App) -> Option<PathStatus> {
+    pub fn of(path: &MachinePath, cx: &App) -> Option<PathStatus> {
         let statuses = cx.try_global::<Self>()?;
         let ignored = || path.ancestors().any(|path| statuses.ignored.contains(path)).then_some(PathStatus::Ignored);
         statuses.files.get(path).copied().or_else(ignored)
     }
 
     /// Whether a file is changed, neither unversioned nor ignored.
-    pub fn is_changed(path: &Path, cx: &App) -> bool {
+    pub fn is_changed(path: &MachinePath, cx: &App) -> bool {
         matches!(Self::of(path, cx), Some(PathStatus::Changed(_)))
     }
 
     /// The changed files.
-    pub fn changed(cx: &App) -> impl Iterator<Item = &Path> {
+    pub fn changed(cx: &App) -> impl Iterator<Item = &MachinePath> {
         let files = cx.try_global::<Self>().into_iter().flat_map(|statuses| &statuses.files);
         files.filter(|(_, status)| matches!(status, PathStatus::Changed(_))).map(|(path, _)| path.as_path())
     }
 
     /// The color of a file's status (`FileStatus.getColor`), if it has one.
-    pub fn color(path: &Path, cx: &App) -> Option<Hsla> {
+    pub fn color(path: &MachinePath, cx: &App) -> Option<Hsla> {
         Self::of(path, cx).map(|status| status_color(status, cx.theme()))
     }
 
     /// `AbstractTreeNode.getFileStatusColor` of a folder: one with changed files has its own color if the settings say so
     /// (`getRecursiveStatus`).
-    pub fn folder_color(path: &Path, cx: &App) -> Option<Hsla> {
+    pub fn folder_color(path: &MachinePath, cx: &App) -> Option<Hsla> {
         if let Some(color) = Self::color(path, cx) {
             return Some(color);
         }
@@ -147,17 +147,18 @@ mod tests {
 
     #[gpui::test]
     fn knows_what_is_under_ignored_and_changed_folders(cx: &mut gpui::TestAppContext) {
-        let at = |path: &str| PathBuf::from("/project").join(path);
+        let at = |path: &str| MachinePathBuf::from("/project").join(path);
         let changed =
             [("src/deep/one", FileStatus::Modified.into()), ("top", FileStatus::Added.into()), ("new/file", PathStatus::Unversioned)];
         let changed = changed.map(|(path, status)| (at(path), status));
         let statuses = FileStatuses::new(at(""), changed, [at("old/place")], [at("target"), at("src/deep/log")]);
-        let sorted = |folders: &HashSet<PathBuf>| {
-            let mut folders: Vec<_> = folders.iter().filter_map(|path| path.strip_prefix("/project").ok()).map(Path::to_owned).collect();
+        let sorted = |folders: &HashSet<MachinePathBuf>| {
+            let mut folders: Vec<_> =
+                folders.iter().filter_map(|path| path.strip_prefix("/project").ok()).map(MachinePath::to_owned).collect();
             folders.sort();
             folders
         };
-        let paths = |paths: &[&str]| paths.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let paths = |paths: &[&str]| paths.iter().map(MachinePathBuf::from).collect::<Vec<_>>();
         assert_eq!(sorted(&statuses.direct_parents), paths(&["", "old", "src/deep"]));
         assert_eq!(sorted(&statuses.all_parents), paths(&["", "old", "src", "src/deep"]));
         cx.update(|cx| {

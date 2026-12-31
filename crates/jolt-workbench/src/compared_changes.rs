@@ -8,8 +8,6 @@
 
 //! What the Changes tool window shows of a comparison: the files that differ between two commits, or between a commit, a branch or a tag and those on the disk.
 
-use std::path::PathBuf;
-
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Task, Window, div, prelude::*,
@@ -21,6 +19,7 @@ use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::notification_balloon::escape_html;
 use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts, ActionTexts, MenuEntry, MenuItem};
 use jolt_ui::{ActionButton, ActiveTheme as _};
+use jolt_util::machine_path::MachinePathBuf;
 
 use crate::change_diff::{ChangeRequest, short_hash};
 use crate::change_patches::WantedVersion;
@@ -128,7 +127,7 @@ fn reversed(change: &Change) -> Change {
 /// The tool window's content (`MyLoadingChangesPanel`).
 pub(crate) struct ComparedChanges {
     of: Comparison,
-    project: PathBuf,
+    project: MachinePathBuf,
     /// The commit whose files are compared, once they have been read.
     from: Option<String>,
     /// As they show: a branch's are from the files on the disk to its own, unless the sides are swapped.
@@ -152,7 +151,7 @@ impl ComparedChanges {
         &self.tree
     }
 
-    pub fn new(of: Comparison, project: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn new(of: Comparison, project: MachinePathBuf, cx: &mut Context<Self>) -> Self {
         let options = ChangesTreeOptions {
             kind: TreeKind::Browser,
             project: project.clone(),
@@ -235,9 +234,9 @@ impl ComparedChanges {
     fn swap(&mut self, cx: &mut Context<Self>) {
         self.swapped = !self.swapped;
         jolt_settings::ProjectProperties::set(&self.project, SWAP_KEY, self.swapped.into());
-        let selected: Vec<PathBuf> = self.tree.read(cx).selected_files(cx).iter().map(|file| file.path.clone()).collect();
-        let is_selected = |change: &&Change| selected.contains(&change.path);
-        let selected: Vec<PathBuf> = self.changes.iter().filter(is_selected).map(|change| reversed(change).path).collect();
+        let selected: Vec<MachinePathBuf> = self.tree.read(cx).selected_files(cx).iter().map(|file| file.path.clone()).collect();
+        let is_selected = |change: &&Change| selected.iter().any(|path| *path == change.path);
+        let selected: Vec<MachinePathBuf> = self.changes.iter().filter(is_selected).map(|change| reversed(change).path.into()).collect();
         self.changes = self.changes.iter().map(reversed).collect();
         let (place, build) = self.nodes();
         self.tree.update(cx, |tree, cx| {
@@ -413,8 +412,8 @@ impl Render for ComparedChanges {
 
 #[cfg(test)]
 mod tests {
+    use jolt_util::machine_path::MachinePath;
     use std::cell::RefCell;
-    use std::path::Path;
     use std::rc::Rc;
 
     use gpui::TestAppContext;
@@ -450,11 +449,11 @@ mod tests {
         });
         let (folder, repository) = repository(&[("a", "one\n"), ("in/b", "b\n"), ("old", "1\n2\n3\n4\n5\n6\n")]);
         let at = crate::test_support::on_worker(&repository, cx);
-        let root = repository.root().to_path_buf();
+        let root = MachinePathBuf::from(repository.root());
         jolt_settings::ProjectProperties::keep_in_memory(&root);
-        let first = git(folder.path(), &["rev-parse", "HEAD"]).trim().to_owned();
-        commit(folder.path(), &[("a", "two\n"), ("in/c", "c\n")], "second");
-        let second = git(folder.path(), &["rev-parse", "HEAD"]).trim().to_owned();
+        let first = git(MachinePath::new(folder.path()), &["rev-parse", "HEAD"]).trim().to_owned();
+        commit(MachinePath::new(folder.path()), &[("a", "two\n"), ("in/c", "c\n")], "second");
+        let second = git(MachinePath::new(folder.path()), &["rev-parse", "HEAD"]).trim().to_owned();
         let views = cx.new(|cx| ChangesWindow::new(&root, cx));
         let events = Performed::default();
         let heard = events.clone();
@@ -488,9 +487,9 @@ mod tests {
         });
 
         // Only some paths, and with the files on the disk, of which git doesn't know the new ones.
-        std::fs::rename(root.join("old"), root.join("in/new")).unwrap();
-        std::fs::write(root.join("unknown"), "x\n").unwrap();
-        git(folder.path(), &["add", "-A", "old", "in/new"]);
+        std::fs::rename(root.join("old").as_local().unwrap(), root.join("in/new").as_local().unwrap()).unwrap();
+        std::fs::write(root.join("unknown").as_local().unwrap(), "x\n").unwrap();
+        git(MachinePath::new(folder.path()), &["add", "-A", "old", "in/new"]);
         let (title, files) = compare(&second, None, Some(&["in", "a"]), cx);
         assert_eq!(title, format!("Changes Between {second_hash} and local version in in, a"));
         assert_eq!(files, ["in/new"]);
@@ -499,7 +498,7 @@ mod tests {
         let view = shown(&views, cx);
         cx.read(|cx| {
             let change = &view.read(cx).changes[0];
-            assert_eq!((change.status, change.old_path.as_deref()), (FileStatus::Modified, Some(Path::new("old"))));
+            assert_eq!((change.status, change.old_path.as_deref()), (FileStatus::Modified, Some(std::path::Path::new("old"))));
             let request = &view.read(cx).chain(cx).0[0];
             assert_eq!(request.before, Some((Revision::Commit(second.clone()), root.join("old"))));
             assert_eq!(request.after, Some((Revision::Local, root.join("in/new"))));
@@ -510,7 +509,7 @@ mod tests {
         view.update(cx, |view, cx| view.tree.update(cx, |tree, cx| tree.select_files(&["in/new"], cx)));
         cx.run_until_parked();
         assert!(matches!(events.borrow_mut().pop(), Some(ChangesContentEvent::SelectionChanged { from_refresh: false })));
-        std::fs::write(root.join("a"), "three\n").unwrap();
+        std::fs::write(root.join("a").as_local().unwrap(), "three\n").unwrap();
         assert_eq!(read(&views, cx), ["in/new", "a"]);
         cx.read(|cx| {
             let view = view.read(cx);
@@ -521,7 +520,7 @@ mod tests {
         });
 
         // A branch's, from the files on the disk to its own at first.
-        git(folder.path(), &["branch", "other", &first]);
+        git(MachinePath::new(folder.path()), &["branch", "other", &first]);
         let of = Compared::Branch { revision: "refs/heads/other".into(), name: "other".into(), checked_out: "main".into() };
         views.update(cx, |views, cx| views.compare(Comparison { repository: at.clone(), of: of.clone() }, cx));
         let view = shown(&views, cx);
@@ -529,7 +528,7 @@ mod tests {
         assert_eq!(read(&views, cx), ["in/c", "a", "old"]);
         assert_eq!(cx.read(|cx| views.read(cx).contents().tabs[0].title.to_string()), "Changes Between other and Current Working Tree");
         let side = |request: &ChangeRequest| {
-            let name = |side: &Option<(Revision, PathBuf)>| {
+            let name = |side: &Option<(Revision, MachinePathBuf)>| {
                 let (revision, path) = side.as_ref()?;
                 let path = path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
                 Some(format!("{} {path}", if *revision == Revision::Local { "local" } else { "commit" }))
@@ -542,7 +541,7 @@ mod tests {
         view.update(cx, |view, cx| view.tree.update(cx, |tree, cx| tree.select_files(&["old", "in/c"], cx)));
         let wanted = |cx: &TestAppContext| {
             let files = cx.read(|cx| view.read(cx).wanted_versions(cx));
-            let relative = |path: &Path| path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+            let relative = |path: &MachinePath| path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
             let file = |file: WantedVersion| (relative(&file.path), file.version.map(|(_, path)| relative(&path)), file.moves_back);
             let mut files: Vec<_> = files.into_iter().map(file).collect();
             files.sort();

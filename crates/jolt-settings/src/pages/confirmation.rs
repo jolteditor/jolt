@@ -7,14 +7,13 @@
 //! Version Control | Confirmation: what git is told of created and deleted files, what is asked before some actions, and how
 //! changes are marked.
 
-use std::path::{Path, PathBuf};
-
 use gpui::{App, AppContext as _, Context, Entity, IntoElement, Render, SharedString, Subscription, Window};
 use jolt_editor::{ChangeMarks, EditorSettings};
 use jolt_ui::checkbox::CheckBox;
 use jolt_ui::combo_box::{ComboBox, ComboBoxEvent};
 use jolt_ui::spinner::Spinner;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::editor_general::field;
 use crate::form::{Cell, MEDIUM_ROW_GAP, Row, SMALL_GAP, layout};
@@ -137,7 +136,7 @@ struct Values {
 }
 
 impl Values {
-    fn read(root: Option<&Path>, cx: &App) -> Self {
+    fn read(root: Option<&MachinePath>, cx: &App) -> Self {
         let marks = cx.try_global::<EditorSettings>().map(|settings| settings.change_marks).unwrap_or_default();
         let on = |toggle: Toggle| match (toggle, root) {
             (Toggle::UpdateOptions, root) => root.is_none_or(stored::shows_update_options),
@@ -160,7 +159,7 @@ impl Values {
         self.boxes[toggle as usize]
     }
 
-    fn write(&self, root: &Path) {
+    fn write(&self, root: &MachinePath) {
         for toggle in Toggle::ALL {
             if let Some(option) = toggle.option() {
                 stored::set_on(root, option, self.is_on(toggle));
@@ -178,7 +177,7 @@ impl Values {
 
 /// `VcsGeneralSettingsConfigurable`.
 pub struct ConfirmationPage {
-    root: Option<PathBuf>,
+    root: Option<MachinePathBuf>,
     shown: Values,
     saved: Values,
     added: Entity<ComboBox>,
@@ -384,7 +383,7 @@ mod tests {
 
     #[gpui::test]
     fn keeps_what_is_applied(cx: &mut gpui::TestAppContext) {
-        let root = Path::new("/nowhere/confirmation-page");
+        let root = MachinePath::new("/nowhere/confirmation-page");
         crate::ProjectProperties::keep_in_memory(root);
         cx.update(|cx| {
             jolt_ui::init("Islands Dark", cx).expect("the theme");

@@ -29,14 +29,14 @@ pub(super) struct EditorLog {
 
 impl EditorLog {
     /// Forgets how the log looks, as its tab was closed (`installFilesListener`).
-    pub fn forget(&self, root: &Path) {
+    pub fn forget(&self, root: &MachinePath) {
         LogProperties::of_tab(root, self.number).forget();
     }
 }
 
 /// The path of the tab of a log: no file has it.
-fn log_key(number: u64) -> PathBuf {
-    PathBuf::from(format!("log:{number}"))
+fn log_key(number: u64) -> MachinePathBuf {
+    MachinePathBuf::from(format!("log:{number}"))
 }
 
 impl EditorTab {
@@ -192,20 +192,20 @@ mod tests {
         crate::test_support::connect(cx);
         let (_folder, repository) = crate::test_support::repository(&[("a.txt", "a\n")]);
         let root = repository.root().to_owned();
-        jolt_settings::ProjectProperties::keep_in_memory(&root);
+        jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(&root));
         cx.update(|cx| {
             jolt_ui::init("Islands Dark", cx).expect("the theme");
             crate::test_support::load_texts(cx);
             crate::test_support::load_groups(cx);
         });
-        let data = cx.new(|cx| LogData::new(root.clone(), cx));
+        let data = cx.new(|cx| LogData::new(root.clone().into(), cx));
         let area = cx.add_window(|_, cx| {
-            let mut area = EditorArea::new(root.clone(), cx);
+            let mut area = EditorArea::new(root.clone().into(), cx);
             area.set_log(data);
             area
         });
         let checks = |area: &mut EditorArea, window: &mut Window, cx: &mut Context<EditorArea>| {
-            area.open_at_path(root.join("a.txt"), OpenMode::Focus, window, cx);
+            area.open_at_path(root.join("a.txt").into(), OpenMode::Focus, window, cx);
             area.open_log(1, LogFilters::default(), window, cx);
             let menu = |index: usize, cx: &App| {
                 let entries =
@@ -224,7 +224,7 @@ mod tests {
             assert!(menu(1, cx).contains(&"CloseAllUnmodifiedEditors".to_owned()));
 
             let source = DiffSource::Log(area.logs().next().expect("the log").entity_id());
-            let change = crate::change_diff::ChangeRequest::unversioned(&root, &root.join("a.txt"));
+            let change = crate::change_diff::ChangeRequest::unversioned(MachinePath::new(&root), MachinePath::new(&root.join("a.txt")));
             area.show_change_diff(vec![change], 0, source, window, cx);
         };
         area.update(cx, checks).expect("the window");
@@ -249,15 +249,17 @@ mod tests {
     fn a_comparison_that_cannot_be_loaded(cx: &mut TestAppContext) {
         let (_folder, repository) = crate::test_support::repository(&[("a.txt", "a\n")]);
         let root = repository.root().to_owned();
-        jolt_settings::ProjectProperties::keep_in_memory(&root);
+        jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(&root));
         cx.update(|cx| {
             jolt_ui::init("Islands Dark", cx).expect("the theme");
             crate::test_support::load_texts(cx);
         });
-        let area = cx.add_window(|_, cx| EditorArea::new(root.clone(), cx));
+        let area = cx.add_window(|_, cx| EditorArea::new(root.clone().into(), cx));
         let mut show = |revision: Revision| {
-            let request =
-                ChangeRequest { after: Some((revision, root.join("a.txt"))), ..ChangeRequest::unversioned(&root, Path::new("a.txt")) };
+            let request = ChangeRequest {
+                after: Some((revision, root.join("a.txt").into())),
+                ..ChangeRequest::unversioned(MachinePath::new(&root), MachinePath::new("a.txt"))
+            };
             let show = |area: &mut EditorArea, window: &mut Window, cx: &mut Context<EditorArea>| {
                 area.show_change_diff(vec![request], 0, DiffSource::Changes, window, cx);
             };
@@ -276,16 +278,16 @@ mod tests {
     fn logs_in_tabs_come_back_with_their_filters(cx: &mut TestAppContext) {
         let (_folder, repository) = crate::test_support::repository(&[("a.txt", "a\n")]);
         let root = repository.root().to_owned();
-        jolt_settings::ProjectProperties::keep_in_memory(&root);
+        jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(&root));
         cx.update(|cx| {
             jolt_ui::init("Islands Dark", cx).expect("the theme");
             crate::test_support::load_texts(cx);
         });
-        let data = cx.new(|cx| LogData::new(root.clone(), cx));
+        let data = cx.new(|cx| LogData::new(root.clone().into(), cx));
         let mut new_area = || {
             let (root, data) = (root.clone(), data.clone());
             cx.add_window(move |_, cx| {
-                let mut area = EditorArea::new(root, cx);
+                let mut area = EditorArea::new(root.into(), cx);
                 area.set_log(data);
                 area
             })
@@ -296,7 +298,7 @@ mod tests {
             ..Default::default()
         };
         let open = |area: &mut EditorArea, window: &mut Window, cx: &mut Context<EditorArea>| {
-            area.open_at_path(root.join("a.txt"), OpenMode::Focus, window, cx);
+            area.open_at_path(root.join("a.txt").into(), OpenMode::Focus, window, cx);
             area.open_log(1, of_branch("main"), window, cx);
             area.open_log(2, LogFilters::default(), window, cx);
             area.open_log(5, LogFilters::default(), window, cx);
@@ -324,6 +326,6 @@ mod tests {
         assert_eq!(restored.expect("the window"), ("[Log: main] | a.txt | Log".to_owned(), vec![1, 2], true));
         let after = again.update(cx, |area, _, cx| tabs(area, cx));
         assert_eq!(after.expect("the window"), "[Log] | a.txt");
-        assert!(LogProperties::of_tab(&root, 2).texts("FILTERS.branch").is_none());
+        assert!(LogProperties::of_tab(MachinePath::new(&root), 2).texts("FILTERS.branch").is_none());
     }
 }

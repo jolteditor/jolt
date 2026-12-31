@@ -7,16 +7,22 @@
 //! file path and directory nodes all sort by): by name, then folders before files along the path.
 
 use std::cmp::Ordering;
-use std::path::Path;
 
 use jolt_ui::strings::{common_prefix_length, file_name_compare};
+use jolt_util::machine_path::MachinePath;
 use jolt_util::strings::system_independent;
 
 const SLASH: u16 = b'/' as u16;
 
 /// `ChangesComparator.comparePaths`: `flattened` (as the trees' nodes compare) compares the
 /// names first, then the paths as `HierarchicalFilePathComparator.NATURAL` does.
-pub(crate) fn compare_paths(path1: &Path, is_directory1: bool, path2: &Path, is_directory2: bool, flattened: bool) -> Ordering {
+pub(crate) fn compare_paths(
+    path1: &MachinePath,
+    is_directory1: bool,
+    path2: &MachinePath,
+    is_directory2: bool,
+    flattened: bool,
+) -> Ordering {
     let (path1, path2) = (system_independent(path1), system_independent(path2));
     if flattened {
         let name = |path: &str| path.rsplit('/').next().unwrap_or("").to_owned();
@@ -65,7 +71,7 @@ mod tests {
     use super::*;
 
     fn directories(a: &str, b: &str) -> Ordering {
-        compare_paths(Path::new(a), true, Path::new(b), true, true)
+        compare_paths(MachinePath::new(a), true, MachinePath::new(b), true, true)
     }
 
     #[test]
@@ -77,7 +83,7 @@ mod tests {
 
     #[test]
     fn names_come_first_when_flattened() {
-        let files = |a: &str, b: &str| compare_paths(Path::new(a), false, Path::new(b), false, true);
+        let files = |a: &str, b: &str| compare_paths(MachinePath::new(a), false, MachinePath::new(b), false, true);
         assert_eq!(files("z/a.rs", "a/b.rs"), Ordering::Less);
         assert_eq!(files("b/lib.rs", "a/lib.rs"), Ordering::Greater);
         assert_eq!(files("a/Lib.rs", "a/lib.rs"), Ordering::Less);

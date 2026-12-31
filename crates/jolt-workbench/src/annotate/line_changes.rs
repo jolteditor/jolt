@@ -16,6 +16,7 @@ use jolt_editor::Editor;
 use jolt_editor::markup::RangeHighlighter;
 use jolt_git::BlameLine;
 use jolt_ui::{ActiveTheme as _, Theme};
+use jolt_util::machine_path::MachinePath;
 
 use crate::diff_viewer::{DiffType, TOP_PRIORITY};
 use crate::git::Repository;
@@ -61,14 +62,14 @@ pub(super) fn show(repository: &Repository, line: BlameLine, shown: usize, cx: &
 
 impl LineChanges {
     async fn read(repository: &Repository, line: &BlameLine) -> Option<Self> {
-        let read = async |hash: &str, path: &std::path::Path| {
+        let read = async |hash: &str, path: &jolt_util::machine_path::MachinePath| {
             let path = repository.root().join(path);
             let bytes = repository.file_content(hash, &path).await.ok()?;
             Some(crate::encodings::text_of_revision(repository, &bytes, &path).await.encode_utf16().collect::<Vec<_>>())
         };
-        let after = read(&line.commit.hash, &line.commit.path).await?;
+        let after = read(&line.commit.hash, MachinePath::new(&line.commit.path)).await?;
         let before = match &line.commit.previous {
-            Some((hash, path)) => read(hash, path).await,
+            Some((hash, path)) => read(hash, MachinePath::new(path)).await,
             None => None,
         };
         Self::of(before.as_deref(), &after, line.original_line)

@@ -7,7 +7,6 @@
 
 //! A search in files for the Find tool window: everything it finds, without the popup's pages.
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{App, AsyncApp};
@@ -15,6 +14,7 @@ use jolt_editor::search::{Search, SearchOptions};
 use jolt_editor::{Document, DocumentChange};
 use jolt_protocol::{ConfigurationFiles, FindUsagesAt, MatchRows, SearchPattern, SearchedFiles, Watching};
 use jolt_ui::popup_menu::ActionTexts;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::searching::ask_usages_at;
 use super::{Buffers, FindModel, TextSearch, scope_of, these};
@@ -27,8 +27,8 @@ pub(crate) struct FindRequest {
     pub(crate) model: FindModel,
     pub(super) files: SearchedFiles,
     /// The folder searched, and the project's.
-    pub(super) folder: PathBuf,
-    pub(super) project: PathBuf,
+    pub(super) folder: MachinePathBuf,
+    pub(super) project: MachinePathBuf,
     /// `UsageViewPresentation.getScopeText` (`FindInProjectUtil.getTitleForScope`).
     pub(crate) scope: String,
     pub(crate) replace: bool,
@@ -46,7 +46,7 @@ fn message(key: &str, args: &[&str], cx: &App) -> String {
 
 impl FindRequest {
     /// `FindUtil.findAllAndShow`: the find bar's search, in all of its file.
-    pub fn in_file(path: PathBuf, project: PathBuf, text: String, options: SearchOptions, cx: &App) -> Self {
+    pub fn in_file(path: MachinePathBuf, project: MachinePathBuf, text: String, options: SearchOptions, cx: &App) -> Self {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let search = Search::new(&text, options).and_then(Result::ok).map(Arc::new);
         let mut model = FindModel::new(cx);
@@ -70,7 +70,7 @@ impl FindRequest {
     }
 
     /// A search that makes usages of whole files, those [`Self::in_files`] gives it (`UsageInfo(psi)`).
-    pub fn whole_files(project: PathBuf, cx: &App) -> Self {
+    pub fn whole_files(project: MachinePathBuf, cx: &App) -> Self {
         let model = FindModel { query: None, ..FindModel::new(cx) };
         Self {
             model,
@@ -86,7 +86,7 @@ impl FindRequest {
         }
     }
 
-    pub fn in_files(self, paths: Vec<PathBuf>) -> Self {
+    pub fn in_files(self, paths: Vec<MachinePathBuf>) -> Self {
         Self { files: these(paths), ..self }
     }
 
@@ -172,7 +172,7 @@ impl FindRequest {
     /// there are more in the project's configuration files, which were left out.
     pub async fn run(
         &self,
-        open: &[PathBuf],
+        open: &[MachinePathBuf],
         buffers: &Buffers,
         first: usize,
         take: &mut impl AsyncFnMut(Vec<Usage>) -> bool,
@@ -211,7 +211,13 @@ impl UsageScope {
     }
 
     /// Asks for the usages at places that a language server found (`LspReferencesQuery`), those in the scope.
-    pub fn usages_at(&self, places: Vec<jolt_lsp::Target>, project: &Path, buffers: &Buffers, cx: &mut App) -> Watching<FindUsagesAt> {
+    pub fn usages_at(
+        &self,
+        places: Vec<jolt_lsp::Target>,
+        project: &MachinePath,
+        buffers: &Buffers,
+        cx: &mut App,
+    ) -> Watching<FindUsagesAt> {
         ask_usages_at(places, project, self.files.clone(), buffers, cx)
     }
 }

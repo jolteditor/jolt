@@ -4,7 +4,6 @@
 //! The dialog for the message of a commit that is made anew: one that gets another message, or several that become one.
 
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
@@ -13,6 +12,7 @@ use gpui::{
 use jolt_settings::vcs_configuration::save_commit_message;
 use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper, ErrorCheck};
 use jolt_ui::form_layout::{Row, layout_dialog};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::labeled_message::LabeledMessage;
 use crate::log_view::GitLogView;
@@ -36,14 +36,14 @@ pub(crate) struct NewMessage {
 }
 
 impl NewCommitMessageDialog {
-    fn new(project: &Path, label: SharedString, message: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(project: &MachinePath, label: SharedString, message: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let message = cx.new(|cx| LabeledMessage::new(project, label, message, window, cx));
         cx.observe(&message, |_, _, cx| cx.notify()).detach();
         Self { message }
     }
 
     /// Asks for a message, and gives it to `done` when it is confirmed.
-    pub fn show(project: &Path, new: NewMessage, window: &mut Window, done: impl FnOnce(String, &mut App) + 'static, cx: &mut App) {
+    pub fn show(project: &MachinePath, new: NewMessage, window: &mut Window, done: impl FnOnce(String, &mut App) + 'static, cx: &mut App) {
         let NewMessage { title, label, message: original, problem, log } = new;
         let content = cx.new(|cx| Self::new(project, label.into(), &original, window, cx));
         content.update(cx, |_, cx| cx.observe(&log, |_, _, cx| cx.notify()).detach());
@@ -82,7 +82,7 @@ impl NewCommitMessageDialog {
             modal: false,
             ..DialogOptions::new(title, content, size(preferred.width.max(least.width), preferred.height.max(least.height)))
         };
-        let project: PathBuf = project.to_owned();
+        let project: MachinePathBuf = project.to_owned();
         let closed = move |result, cx: &mut App| {
             let text = message.read(cx).text(cx);
             // `dispose`, however it closes.

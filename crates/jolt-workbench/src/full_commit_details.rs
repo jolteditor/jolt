@@ -3,12 +3,11 @@
 
 //! What commits change, over their details, as a dialog shows them.
 
-use std::path::PathBuf;
-
 use gpui::{AppContext as _, Context, Entity, EntityId, IntoElement, Render, Window};
 use jolt_git::Commit;
 use jolt_settings::kept_splitter;
 use jolt_ui::action_toolbar::ActionToolbar;
+use jolt_util::machine_path::MachinePathBuf;
 
 use crate::changes_tree::browser_toolbar;
 use crate::commit_changes_browser::CommitChangesBrowser;
@@ -26,7 +25,7 @@ pub(crate) struct FullCommitDetails {
 
 impl FullCommitDetails {
     /// In the dialog that has `dialog` as its content.
-    pub fn new(repository: Repository, root: PathBuf, dialog: EntityId, cx: &mut Context<Self>) -> Self {
+    pub fn new(repository: Repository, root: MachinePathBuf, dialog: EntityId, cx: &mut Context<Self>) -> Self {
         let details = cx.new(|cx| CommitDetailsList::new(root.clone(), cx));
         // DiffBundle `diff.count.differences.status.text` for none.
         let changes = cx.new(|cx| CommitChangesBrowser::new(repository, root, dialog, "No differences".into(), cx));

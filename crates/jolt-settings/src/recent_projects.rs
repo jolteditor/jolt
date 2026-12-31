@@ -6,9 +6,9 @@
 //! The projects opened before (`RecentProjectsManagerBase`), most recently opened first, kept in
 //! the configuration directory's `recentProjects.json`.
 
-use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 use serde_json::{Value, json};
 
 const FILE: &str = "recentProjects.json";
@@ -16,14 +16,14 @@ const FILE: &str = "recentProjects.json";
 /// A recent project (`RecentProjectMetaInfo`): its path and when it was last activated.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecentProject {
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     /// `activationTimestamp`, in milliseconds since the epoch.
     pub activation_timestamp: u64,
     /// Whether it is a worktree beside the repository's own folder. Jolt's own.
     is_worktree: bool,
 }
 
-fn file() -> Option<PathBuf> {
+fn file() -> Option<std::path::PathBuf> {
     crate::storage::config_dir().map(|dir| dir.join(FILE))
 }
 
@@ -32,7 +32,7 @@ fn file() -> Option<PathBuf> {
 pub fn recent_projects() -> Vec<RecentProject> {
     let text = file().and_then(|file| std::fs::read_to_string(file).ok());
     let mut projects = text.map_or_else(Vec::new, |text| read(&text));
-    projects.retain(|project| !project.is_worktree || project.path.exists());
+    projects.retain(|project| !project.is_worktree || project.path.as_local().is_none_or(std::path::Path::exists));
     projects
 }
 
@@ -44,7 +44,7 @@ fn read(text: &str) -> Vec<RecentProject> {
             let path = entry.get("path")?.as_str()?;
             let activation_timestamp = entry.get("activationTimestamp").and_then(Value::as_u64).unwrap_or(0);
             let is_worktree = entry.get("isWorktree").and_then(Value::as_bool).unwrap_or(false);
-            Some(RecentProject { path: PathBuf::from(path), activation_timestamp, is_worktree })
+            Some(RecentProject { path: MachinePathBuf::from(path), activation_timestamp, is_worktree })
         })
         .collect();
     projects.sort_by(|a, b| b.activation_timestamp.cmp(&a.activation_timestamp));
@@ -52,15 +52,15 @@ fn read(text: &str) -> Vec<RecentProject> {
 }
 
 /// `projectOpened`: the project at `path` becomes the most recently activated.
-pub fn project_opened(path: &Path) {
+pub fn project_opened(path: &MachinePath) {
     // The scratch files' folder isn't a project, though it opens as one.
-    if crate::scratch_folder().is_some_and(|scratches| path == scratches) {
+    if crate::scratch_folder().is_some_and(|scratches| path.as_local() == Some(&scratches)) {
         return;
     }
     let mut projects = recent_projects();
     projects.retain(|project| project.path != path);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
-    let is_worktree = jolt_git::LinkedWorktree::at(path).is_some();
+    let is_worktree = crate::linked_worktree(path).is_some();
     projects.insert(0, RecentProject { path: path.to_path_buf(), activation_timestamp: now, is_worktree });
     // `trimRecentProjects`.
     projects.truncate(jolt_ui::advanced_settings::MAX_RECENT_PROJECTS.most());
@@ -68,7 +68,7 @@ pub fn project_opened(path: &Path) {
 }
 
 /// `removePath`: forgets the project at `path`.
-pub fn remove(path: &Path) {
+pub fn remove(path: &MachinePath) {
     let mut projects = recent_projects();
     projects.retain(|project| project.path != path);
     save(&projects);
@@ -86,7 +86,7 @@ fn save(projects: &[RecentProject]) {
 
 fn written(projects: &[RecentProject]) -> String {
     let entry = |project: &RecentProject| {
-        let mut entry = json!({ "path": project.path.to_string_lossy(), "activationTimestamp": project.activation_timestamp });
+        let mut entry = json!({ "path": project.path.to_stored(), "activationTimestamp": project.activation_timestamp });
         if project.is_worktree {
             entry["isWorktree"] = true.into();
         }

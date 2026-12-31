@@ -42,9 +42,9 @@ fn more_files(count: usize, window: &Window, cx: &App) -> (CellPainter, gpui::Si
 }
 
 /// What can be dragged in the project's tree, and where to. `cell` is a row's cell, whose first fragment is the name.
-pub(super) fn dragging(cell: impl Fn(&TreeRow<PathBuf>, f32, &App) -> ColoredCell + 'static) -> Dragging<PathBuf> {
+pub(super) fn dragging(cell: impl Fn(&TreeRow<MachinePathBuf>, f32, &App) -> ColoredCell + 'static) -> Dragging<MachinePathBuf> {
     // The node of the scratches is no folder of the project.
-    let is_file = |path: &PathBuf| !path.as_os_str().is_empty();
+    let is_file = |path: &MachinePathBuf| !path.as_os_str().is_empty();
     Dragging::new(move |mut rows, _| rows.any(is_file), |sources, target, _| !sources.contains(target))
         .with_image(move |rows, window, cx| {
             let height = TreeLayout::from_theme(cx).row_height.max(ColoredCell::preferred_height(cx));

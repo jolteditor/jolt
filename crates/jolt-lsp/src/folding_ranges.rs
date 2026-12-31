@@ -4,8 +4,8 @@
 //! The parts of a file that can be folded (`textDocument/foldingRange`).
 
 use std::ops::Range;
-use std::path::Path;
 
+use jolt_util::machine_path::MachinePath;
 use lsp_types::*;
 
 use crate::client::Client;
@@ -55,7 +55,7 @@ impl FoldingRange {
 
 impl Client {
     /// Asks what can be folded in an open file; the answer has none if the server can't say now.
-    pub fn folding_ranges(&self, path: &Path) -> Option<impl Future<Output = Option<Vec<FoldingRange>>> + Send + use<>> {
+    pub fn folding_ranges(&self, path: &MachinePath) -> Option<impl Future<Output = Option<Vec<FoldingRange>>> + Send + use<>> {
         match self.capabilities().folding_range_provider? {
             FoldingRangeProviderCapability::Simple(false) => return None,
             FoldingRangeProviderCapability::Simple(true)

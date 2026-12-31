@@ -23,7 +23,6 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -45,6 +44,7 @@ use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow};
 use jolt_ui::window_mouse::{WindowMouse, resize_zones};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
+use jolt_util::machine_path::MachinePathBuf;
 
 use crate::branch_actions::{self, BranchAction};
 use crate::compared_changes::{Compared, Comparison};
@@ -142,7 +142,7 @@ pub(crate) enum Node {
     /// Jolt's own group of the repository's folders, when it has worktrees.
     Worktrees,
     /// The one in this folder.
-    Worktree(PathBuf),
+    Worktree(MachinePathBuf),
     /// Shows the rest of them.
     MoreWorktrees,
 }
@@ -175,7 +175,7 @@ pub(crate) struct RefsState {
     pub in_out: HashMap<String, (usize, usize)>,
     pub has_remotes: bool,
     /// The branches that another worktree has checked out, with its folder.
-    pub elsewhere: HashMap<String, PathBuf>,
+    pub elsewhere: HashMap<String, MachinePathBuf>,
 }
 
 impl RefsState {
@@ -197,7 +197,7 @@ impl RefsState {
             if branch.incoming + branch.outgoing > 0 {
                 state.in_out.insert(name.clone(), (branch.incoming, branch.outgoing));
             }
-            state.elsewhere.extend(branch.worktree.and_then(|folder| Some((name.clone(), folder.to_path_buf()?))));
+            state.elsewhere.extend(branch.worktree.and_then(|folder| Some((name.clone(), crate::workers::path(&folder)))));
             state.locals.push(name);
         }
         state
@@ -276,7 +276,7 @@ const SETTINGS_KEY: &str = "Git.Branches.Popup.Settings";
 
 impl PopupSettings {
     /// All on, as `GitVcsSettings` starts.
-    fn load(root: &std::path::Path) -> Self {
+    fn load(root: &jolt_util::machine_path::MachinePath) -> Self {
         let saved = jolt_settings::ProjectProperties::get(root, SETTINGS_KEY);
         let flag = |key: &str| saved.as_ref().and_then(|value| value.get(key)).and_then(|value| value.as_bool()).unwrap_or(true);
         Self {
@@ -287,7 +287,7 @@ impl PopupSettings {
         }
     }
 
-    fn save(self, root: &std::path::Path) {
+    fn save(self, root: &jolt_util::machine_path::MachinePath) {
         let value = serde_json::json!({
             "filterActions": self.filter_actions,
             "grouping": self.grouping,
@@ -339,7 +339,7 @@ struct Model {
     actions: Vec<Option<ActionRow>>,
     refs: RefsState,
     /// The folder of the project that the popup is for.
-    here: PathBuf,
+    here: MachinePathBuf,
     folders: Vec<Folder>,
     /// "Show Actions in Search Results", "Group by Directory", "Show Recent Branches", "Show
     /// Tags" (`GitVcsSettings`).
@@ -726,7 +726,7 @@ impl BranchesPopup {
     /// centered in it (`GitBranchesAction`: `showCenteredInCurrentWindow`).
     pub fn show(
         repository: Repository,
-        root: std::path::PathBuf,
+        root: jolt_util::machine_path::MachinePathBuf,
         workbench: WeakEntity<Workbench>,
         position: Option<gpui::Point<gpui::Pixels>>,
         window: &mut Window,

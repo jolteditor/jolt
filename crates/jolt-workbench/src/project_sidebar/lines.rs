@@ -1,7 +1,6 @@
 //! The open list: the field that searches it, and its lines, which are a tree's as the project view's are.
 
 use std::cell::RefCell;
-use std::path::Path;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -20,6 +19,7 @@ use jolt_ui::search_field::{self, SearchFieldWithExtension};
 use jolt_ui::text_field::TextField;
 use jolt_ui::tree::{CellState, Dragging, HORIZONTAL_SELECTION_OFFSET, Tree, TreeLayout, paint_once};
 use jolt_ui::{ActionButton, ActiveTheme as _, icon};
+use jolt_util::machine_path::MachinePath;
 
 use super::found::{Texts, folder};
 use super::listing::{Item, name_of};
@@ -201,7 +201,7 @@ impl ProjectSidebar {
     }
 
     /// A project, muted unless it is open.
-    fn render_project(list: &Entity<Self>, root: &Path, state: &CellState, window: &mut Window, cx: &mut App) -> AnyElement {
+    fn render_project(list: &Entity<Self>, root: &MachinePath, state: &CellState, window: &mut Window, cx: &mut App) -> AnyElement {
         let this = list.read(cx);
         let theme = cx.theme();
         let (name, open) = (name_of(root), this.row(root).cloned());
@@ -265,7 +265,7 @@ impl ProjectSidebar {
     }
 
     /// A worktree, muted unless it is open.
-    fn render_worktree(list: &Entity<Self>, root: &Path, state: &CellState, window: &mut Window, cx: &mut App) -> AnyElement {
+    fn render_worktree(list: &Entity<Self>, root: &MachinePath, state: &CellState, window: &mut Window, cx: &mut App) -> AnyElement {
         let this = list.read(cx);
         let is_open = this.row(root).is_some();
         let muted = window_theme::info_foreground(cx.theme());
@@ -307,7 +307,7 @@ impl ProjectSidebar {
     }
 
     /// What follows a line's name: `usually`, or its group or the folder that it is in if the text of the field is only there.
-    fn note(&self, name: &str, branch: Option<&str>, root: &Path, usually: Option<SharedString>) -> Option<SharedString> {
+    fn note(&self, name: &str, branch: Option<&str>, root: &MachinePath, usually: Option<SharedString>) -> Option<SharedString> {
         let group = self.found.as_ref().and_then(|_| self.group_path(root));
         let texts = Texts { name, branch, root, group: group.as_deref() };
         match &self.found {

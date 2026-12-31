@@ -225,7 +225,9 @@ impl Workbench {
             crate::main_menu::SHOW_MENU => self.menu_bar.update(cx, |menu, cx| menu.toggle(window, cx)),
             "FindInPath" | "ReplaceInPath" => {
                 let focused = self.project_view.focus_handle(cx).contains_focused(window, cx);
-                let context = focused.then(|| self.project_view.read(cx).selected(cx).map(std::path::Path::to_path_buf)).flatten();
+                let context = focused
+                    .then(|| self.project_view.read(cx).selected(cx).map(jolt_util::machine_path::MachinePath::to_path_buf))
+                    .flatten();
                 self.editors.update(cx, |ed, cx| ed.find_in(context, action.id == "ReplaceInPath", window, cx));
             }
             // `SynchronizeAction`: saves every document, then refreshes the files.
@@ -260,7 +262,7 @@ impl Workbench {
     pub(super) fn perform_on_selected_file(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let in_project_view = self.project_view.focus_handle(cx).contains_focused(window, cx);
         let selected = match in_project_view {
-            true => self.project_view.read(cx).selected(cx).map(Path::to_owned),
+            true => self.project_view.read(cx).selected(cx).map(MachinePath::to_owned),
             false => self.nav_bar_selection(window, cx),
         };
         let Some(path) = selected else { return false };

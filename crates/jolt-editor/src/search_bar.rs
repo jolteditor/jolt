@@ -26,8 +26,6 @@
 
 use std::time::Duration;
 
-use std::path::{Path, PathBuf};
-
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _, FontWeight, Global, Hsla, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
@@ -42,6 +40,7 @@ use jolt_ui::strings::format_int;
 use jolt_ui::text_field::{TextField, TextFieldEvent, TextFieldStyle};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, PerformAction, Theme, icon};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::Editor;
 use crate::editor::find_next::FindNext;
@@ -117,8 +116,8 @@ pub type Recents = [Vec<String>; 3];
 /// The [`Recents`] of the projects open, by their folder, and the project that each window shows.
 #[derive(Default)]
 pub struct FindHistory {
-    projects: Vec<(PathBuf, Recents)>,
-    shown: Vec<(gpui::WindowId, PathBuf)>,
+    projects: Vec<(MachinePathBuf, Recents)>,
+    shown: Vec<(gpui::WindowId, MachinePathBuf)>,
 }
 impl Global for FindHistory {}
 impl FindHistory {
@@ -126,7 +125,7 @@ impl FindHistory {
     const MAX_RECENT_SIZE: usize = 300;
 
     /// Gives the project at `root` the texts it had when it was last open.
-    pub fn project_opened(root: &Path, mut recents: Recents, cx: &mut App) {
+    pub fn project_opened(root: &MachinePath, mut recents: Recents, cx: &mut App) {
         for texts in &mut recents {
             // `initializeComponent`: no duplicates.
             let mut seen = std::collections::HashSet::new();
@@ -137,14 +136,14 @@ impl FindHistory {
         projects.push((root.to_owned(), recents));
     }
 
-    pub fn project_closed(root: &Path, cx: &mut App) {
+    pub fn project_closed(root: &MachinePath, cx: &mut App) {
         let history = cx.default_global::<Self>();
         history.projects.retain(|(project, _)| project != root);
         history.shown.retain(|(_, project)| project != root);
     }
 
     /// From now on what is searched for in `window` belongs to the project at `root`.
-    pub fn project_shown(window: gpui::WindowId, root: &Path, cx: &mut App) {
+    pub fn project_shown(window: gpui::WindowId, root: &MachinePath, cx: &mut App) {
         let shown = &mut cx.default_global::<Self>().shown;
         shown.retain(|(id, _)| *id != window);
         shown.push((window, root.to_owned()));
@@ -163,7 +162,7 @@ impl FindHistory {
     }
 
     /// The texts of the project at `root`.
-    pub fn recents_of(root: &Path, cx: &App) -> Recents {
+    pub fn recents_of(root: &MachinePath, cx: &App) -> Recents {
         let projects = cx.try_global::<Self>().map(|history| history.projects.as_slice()).unwrap_or_default();
         projects.iter().find(|(project, _)| project == root).map(|(_, recents)| recents.clone()).unwrap_or_default()
     }
@@ -1372,7 +1371,7 @@ fn find_message(key: &str, cx: &App) -> String {
 
 #[cfg(test)]
 mod history_tests {
-    use std::path::Path;
+    use jolt_util::machine_path::MachinePath;
 
     use gpui::{Empty, TestAppContext};
 
@@ -1381,7 +1380,7 @@ mod history_tests {
     #[gpui::test]
     fn each_project_of_a_window_has_its_own_searches(cx: &mut TestAppContext) {
         let window = cx.add_window(|_, _| Empty).window_id();
-        let [one, two] = [Path::new("/one"), Path::new("/two")];
+        let [one, two] = [MachinePath::new("/one"), MachinePath::new("/two")];
         cx.update(|cx| {
             for root in [one, two] {
                 FindHistory::project_opened(root, Default::default(), cx);

@@ -9,11 +9,11 @@
 
 use std::cell::Cell;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{App, AsyncApp, SharedString};
 use jolt_protocol::FindFiles;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::found_files::FileItem;
 use super::ide_message_with;
@@ -27,7 +27,7 @@ pub(crate) struct TabResults {
     pub(super) query: String,
     /// The names of the sources searched (`SeItemsProvider.displayName`).
     pub(super) sources: Vec<SharedString>,
-    pub(super) root: PathBuf,
+    pub(super) root: MachinePathBuf,
     pub(super) files: Option<FileResults>,
     /// The classes and symbols the popup has found, which are all the servers gave.
     pub(super) symbols: Vec<jolt_lsp::Target>,
@@ -53,7 +53,7 @@ impl TabResults {
     /// usages. Files with text are usages of all of it; what has none, folders and binary files, are targets.
     pub async fn run(
         self,
-        open: &[PathBuf],
+        open: &[MachinePathBuf],
         buffers: &Buffers,
         first: usize,
         mut take: impl AsyncFnMut(Vec<Usage>, Vec<Target>) -> bool,
@@ -68,7 +68,7 @@ impl TabResults {
             if !others.is_empty() && !take(Vec::new(), others).await {
                 return;
             }
-            let paths: Vec<PathBuf> = texts.into_iter().map(|item| item.path).collect();
+            let paths: Vec<MachinePathBuf> = texts.into_iter().map(|item| item.path).collect();
             let (mut read, mut goes_on) = (HashSet::new(), true);
             let mut take_read = async |usages: Vec<Usage>| {
                 read.extend(usages.iter().map(|usage| usage.path.clone()));
@@ -101,7 +101,7 @@ impl TabResults {
 
 /// `PsiElement2UsageTargetAdapter.update`: a folder with its path (`DirectoryPresentationProvider`), a
 /// binary file by its name alone, having no presentation.
-fn target(path: &Path, folder: bool, root: &Path) -> Target {
+fn target(path: &MachinePath, folder: bool, root: &MachinePath) -> Target {
     let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
     let icon = match folder {
         true if path == root => jolt_ui::icons::nodes::MODULE,

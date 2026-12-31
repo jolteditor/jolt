@@ -12,12 +12,11 @@
 //! The Git operations behind the Git menu and the Git tool window's toolbars, with the
 //! notifications they report through (`VcsNotifier`).
 
-use std::path::Path;
-
 use gpui::App;
 use jolt_git::FetchResult;
 use jolt_protocol::GitPushed;
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationType};
+use jolt_util::machine_path::MachinePath;
 
 use crate::main_menu::message;
 
@@ -106,7 +105,7 @@ fn fetch_message(remotes: &[String], results: &[FetchResult]) -> String {
 
 /// `GitAutoFetchNotificationsService.shouldShow`: while fetching isn't automatic, the first three
 /// fetches suggest it.
-fn should_suggest_auto_fetch(root: &Path, auto_fetch: bool) -> bool {
+fn should_suggest_auto_fetch(root: &MachinePath, auto_fetch: bool) -> bool {
     !auto_fetch && jolt_settings::ProjectProperties::get_int(root, SUGGESTION_SHOWN_COUNTER, 0) < MAX_SUGGESTION_SHOW_COUNT
 }
 
@@ -114,7 +113,7 @@ fn should_suggest_auto_fetch(root: &Path, auto_fetch: bool) -> bool {
 /// errors, or "Fetch successful" with the pruned branches, or with the suggestion to fetch
 /// automatically and its actions (`GitAutoFetchNotificationsService.createActions`, which count
 /// it as shown).
-pub(crate) fn fetch_notification(root: &Path, remotes: &[String], results: &[FetchResult], auto_fetch: bool) -> Notification {
+pub(crate) fn fetch_notification(root: &MachinePath, remotes: &[String], results: &[FetchResult], auto_fetch: bool) -> Notification {
     let failed = results.iter().any(|result| result.error.is_some());
     if failed {
         let mut notification =

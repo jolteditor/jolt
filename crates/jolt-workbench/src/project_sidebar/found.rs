@@ -1,9 +1,8 @@
 //! What the text in the list's field finds: open projects, those that are being cloned, and closed ones.
 
-use std::path::Path;
-
 use jolt_ui::name_matcher::MinusculeMatcher;
 use jolt_ui::speed_search::{Comparator, HARD_SEPARATORS};
+use jolt_util::machine_path::MachinePath;
 
 use super::listing::Item;
 use crate::project_widget::path_to_display;
@@ -20,7 +19,7 @@ pub(super) struct Found {
 pub(super) struct Texts<'a> {
     pub name: &'a str,
     pub branch: Option<&'a str>,
-    pub root: &'a Path,
+    pub root: &'a MachinePath,
     /// The group that it is in, with those that this is in.
     pub group: Option<&'a str>,
 }
@@ -46,7 +45,7 @@ impl Found {
 
     /// Whether a worktree has the text in its line, its branch or the name of its folder. Its path has that of the project, which would
     /// find all of them.
-    pub fn has_worktree(&self, name: &str, branch: Option<&str>, root: &Path) -> bool {
+    pub fn has_worktree(&self, name: &str, branch: Option<&str>, root: &MachinePath) -> bool {
         let folder = super::listing::name_of(root);
         [Some(name), branch, Some(folder.as_ref())].into_iter().flatten().any(|text| self.matcher.matches(text))
     }
@@ -71,6 +70,6 @@ impl Found {
 }
 
 /// The folder that a project is in.
-pub(crate) fn folder(root: &Path) -> String {
+pub(crate) fn folder(root: &MachinePath) -> String {
     root.parent().map(path_to_display).unwrap_or_default()
 }

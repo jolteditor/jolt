@@ -15,7 +15,6 @@
 mod model;
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,6 +32,7 @@ use jolt_ui::popup_menu::{ActionGroups, ActionKeystrokes, ActionTexts, MenuEntry
 use jolt_ui::speed_search::SpeedSearchHost as _;
 use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeRow};
 use jolt_ui::{ActionButton, ActiveTheme as _, PerformAction, action_toolbar::ActionToolbar, splitter::Splitter};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::editor_area::EditorArea;
 use crate::language_servers::{LanguageServers, ProblemsChanged};
@@ -85,9 +85,9 @@ impl Tab {
 
 pub(crate) enum ProblemsViewEvent {
     /// Go to a place, or to a file, with the focus or without.
-    Open(PathBuf, Option<usize>, bool),
+    Open(MachinePathBuf, Option<usize>, bool),
     /// Show a place without the focus, in the preview tab or not.
-    Show(PathBuf, Option<usize>, bool),
+    Show(MachinePathBuf, Option<usize>, bool),
     ContextMenu(Point<Pixels>),
     /// The View Options popup, at its button.
     Options(Point<Pixels>),
@@ -110,7 +110,7 @@ fn action_text(id: &str, cx: &App) -> SharedString {
 
 /// The selected editor's file as the File tab shows it.
 struct CurrentFile {
-    path: Arc<PathBuf>,
+    path: Arc<MachinePathBuf>,
     editor: Entity<Editor>,
     /// What was listed: other problems are another list.
     listed: Rc<Vec<Diagnostic>>,
@@ -118,7 +118,7 @@ struct CurrentFile {
 }
 
 pub(crate) struct ProblemsView {
-    root: PathBuf,
+    root: MachinePathBuf,
     area: WeakEntity<EditorArea>,
     servers: Entity<LanguageServers>,
     state: State,
@@ -133,7 +133,7 @@ pub(crate) struct ProblemsView {
     asking: Option<Task<()>>,
     selection: Option<Task<()>>,
     /// The file without an editor whose document was read last, for the places of its problems, and the reading of the next one.
-    read: Option<(PathBuf, Arc<Document>)>,
+    read: Option<(MachinePathBuf, Arc<Document>)>,
     reading: Option<Task<()>>,
 }
 
@@ -174,7 +174,7 @@ impl Panel {
 impl EventEmitter<ProblemsViewEvent> for ProblemsView {}
 
 impl ProblemsView {
-    pub fn new(root: PathBuf, area: &Entity<EditorArea>, servers: Entity<LanguageServers>, cx: &mut Context<Self>) -> Self {
+    pub fn new(root: MachinePathBuf, area: &Entity<EditorArea>, servers: Entity<LanguageServers>, cx: &mut Context<Self>) -> Self {
         let state = State::load(&root);
         cx.observe(area, |this, _, cx| this.follow_editor(cx)).detach();
         cx.subscribe(&servers, |this, _, _: &ProblemsChanged, cx| this.list_errors(cx)).detach();
@@ -269,7 +269,7 @@ impl ProblemsView {
         }
     }
 
-    pub fn current_file(&self) -> Option<&Path> {
+    pub fn current_file(&self) -> Option<&MachinePath> {
         self.current.as_ref().map(|current| current.path.as_path())
     }
 
@@ -360,7 +360,7 @@ impl ProblemsView {
     }
 
     /// `ProblemsView.selectHighlighterIfVisible`.
-    pub fn select_problem(&mut self, path: &Path, problem: &Diagnostic, cx: &mut Context<Self>) {
+    pub fn select_problem(&mut self, path: &MachinePath, problem: &Diagnostic, cx: &mut Context<Self>) {
         let same = |found: &&Problem| {
             found.path.as_path() == path && found.place == Place::Characters(problem.range.clone()) && found.message == problem.message
         };
@@ -377,7 +377,7 @@ impl ProblemsView {
     }
 
     /// The document of a file, from its editor or as it was read last.
-    fn document(&self, path: &Path, cx: &App) -> Option<Arc<Document>> {
+    fn document(&self, path: &MachinePath, cx: &App) -> Option<Arc<Document>> {
         let open = self.area.upgrade()?.read(cx).cached_editor(path).map(|editor| editor.read(cx).document().clone());
         open.or_else(|| self.read.as_ref().filter(|(of, _)| of == path).map(|(_, document)| document.clone()))
     }
@@ -494,7 +494,13 @@ impl ProblemsView {
         self.panel_of(tab).preview.update(cx, |preview, cx| preview.set_problems(problems, cx));
     }
 
-    pub fn document_changed(&mut self, path: &Path, source: &Entity<Editor>, change: &jolt_editor::DocumentChange, cx: &mut Context<Self>) {
+    pub fn document_changed(
+        &mut self,
+        path: &MachinePath,
+        source: &Entity<Editor>,
+        change: &jolt_editor::DocumentChange,
+        cx: &mut Context<Self>,
+    ) {
         for panel in [&self.file, &self.project] {
             panel.preview.update(cx, |preview, cx| preview.document_changed(path, source, change, cx));
         }

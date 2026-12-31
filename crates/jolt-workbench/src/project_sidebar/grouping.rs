@@ -1,7 +1,5 @@
 //! The groups in the list: their lines, what their menus do, and naming one in its line.
 
-use std::path::{Path, PathBuf};
-
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, Entity, Focusable as _, IntoElement as _, ParentElement as _, Pixels, Point, SharedString, Styled as _,
@@ -14,6 +12,7 @@ use jolt_ui::icons::{general, nodes};
 use jolt_ui::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::tree::{CellState, Tree, TreeNode};
 use jolt_ui::{ActionButton, DropPlace};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::lines::{buttons, line, line_end, line_icon};
 use super::listing::Item;
@@ -41,7 +40,7 @@ pub(super) struct Naming {
 
 impl ProjectSidebar {
     /// Changes the groups. The projects that `change` gives are pinned from then on, and those that are in a group no longer.
-    fn change_groups(&mut self, change: impl FnOnce(&mut Groups) -> Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn change_groups(&mut self, change: impl FnOnce(&mut Groups) -> Vec<MachinePathBuf>, cx: &mut Context<Self>) {
         let mut groups = self.groups.clone();
         let out = change(&mut groups);
         groups.store();
@@ -54,11 +53,11 @@ impl ProjectSidebar {
     }
 
     /// The group that a project is in, with those that this is in.
-    pub(super) fn group_path(&self, root: &Path) -> Option<String> {
+    pub(super) fn group_path(&self, root: &MachinePath) -> Option<String> {
         self.groups.of(root).map(|group| self.groups.path(group.id))
     }
 
-    pub(super) fn is_grouped(&self, root: &Path) -> bool {
+    pub(super) fn is_grouped(&self, root: &MachinePath) -> bool {
         self.groups.of(root).is_some()
     }
 
@@ -136,12 +135,12 @@ impl ProjectSidebar {
     }
 
     /// The projects in a group that aren't open.
-    pub(crate) fn closed_in(&self, id: GroupId) -> Vec<PathBuf> {
+    pub(crate) fn closed_in(&self, id: GroupId) -> Vec<MachinePathBuf> {
         self.groups.projects(Some(id)).into_iter().filter(|root| self.row(root).is_none()).collect()
     }
 
     /// The projects in a group that are open, and their worktrees.
-    pub(crate) fn open_in(&self, id: GroupId) -> Vec<PathBuf> {
+    pub(crate) fn open_in(&self, id: GroupId) -> Vec<MachinePathBuf> {
         let projects = self.groups.projects(Some(id));
         self.rows.iter().filter(|row| projects.contains(row.owner())).map(|row| row.root.clone()).collect()
     }
@@ -155,7 +154,13 @@ impl ProjectSidebar {
     }
 
     /// Makes a group in `into`, or in none, with the project in it, and has the user name it.
-    pub(crate) fn new_group(&mut self, project: Option<PathBuf>, into: Option<GroupId>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn new_group(
+        &mut self,
+        project: Option<MachinePathBuf>,
+        into: Option<GroupId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut groups = self.groups.clone();
         let id = groups.add(into);
         if let Some(root) = project {
@@ -309,7 +314,7 @@ impl ProjectSidebar {
     }
 
     /// What says where a project is in the list: whether it is pinned, for one in no group, and the group.
-    pub(super) fn place_entries(&self, root: &Path) -> Vec<MenuEntry> {
+    pub(super) fn place_entries(&self, root: &MachinePath) -> Vec<MenuEntry> {
         let group = self.groups.of(root).map(|group| group.id);
         let pin = group.is_none().then(|| MenuEntry::Item(MenuItem::new(PIN, self.pin_text(root))));
         let to = |of: &Group| {
@@ -326,7 +331,7 @@ impl ProjectSidebar {
     }
 
     /// Does what one of [`Self::place_entries`] says.
-    pub(super) fn place_chosen(&mut self, root: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn place_chosen(&mut self, root: &MachinePath, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if id == PIN {
             return self.toggle_pinned(root, cx);
         }

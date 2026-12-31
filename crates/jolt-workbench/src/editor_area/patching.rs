@@ -29,9 +29,9 @@ const VCS: &str = "messages.VcsBundle";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FilePatch {
     /// Where it is, unless it is a new one.
-    pub before: Option<PathBuf>,
+    pub before: Option<MachinePathBuf>,
     /// Where it is to be, unless it is to go.
-    pub after: Option<PathBuf>,
+    pub after: Option<MachinePathBuf>,
     pub change: ContentChange,
     /// Whether it can be run then, where that is to change.
     pub executable: Option<bool>,
@@ -39,12 +39,12 @@ pub(crate) struct FilePatch {
 
 impl FilePatch {
     /// The one that it is known by (`chooseNotNull(getAfterName(), getBeforeName())`).
-    pub fn path(&self) -> &Path {
-        self.after.as_deref().or(self.before.as_deref()).unwrap_or(Path::new(""))
+    pub fn path(&self) -> &MachinePath {
+        self.after.as_deref().or(self.before.as_deref()).unwrap_or(MachinePath::new(""))
     }
 
     /// Where the file is now, or is to be if there is none.
-    fn source(&self) -> &Path {
+    fn source(&self) -> &MachinePath {
         self.before.as_deref().unwrap_or(self.path())
     }
 
@@ -74,7 +74,7 @@ pub(crate) enum ContentChange {
 pub(crate) enum Contents {
     File(Arc<[u8]>),
     /// Where it leads.
-    Link(PathBuf),
+    Link(MachinePathBuf),
 }
 
 /// How it went.
@@ -85,7 +85,7 @@ pub(crate) struct Patched {
     pub events: FileEvents,
     /// None without anything to do.
     pub status: Option<ApplyStatus>,
-    pub failed: Vec<PathBuf>,
+    pub failed: Vec<MachinePathBuf>,
     pub messages: Vec<String>,
 }
 
@@ -110,7 +110,7 @@ struct Found {
     read: Option<Read>,
 }
 
-fn cannot_save(path: &Path) -> String {
+fn cannot_save(path: &MachinePath) -> String {
     format!("cannot save {}", path.display())
 }
 
@@ -140,7 +140,7 @@ impl EditorArea {
                 Known { path: patch.source().to_owned(), stamp: None, hash }
             };
             let to_read = patches.iter().filter(|patch| patch.has_lines()).map(known).collect();
-            let (kinds, read) = (Kinds::read(&this.root, sources, cx), this.read_unlike(to_read, cx));
+            let (kinds, read) = (Kinds::read(&this.root, sources.into_iter().collect(), cx), this.read_unlike(to_read, cx));
             let found = Box::pin(futures::future::join(kinds, read));
             this.go_on(found, window, cx, move |this, (kinds, read), window, cx| {
                 let mut read = read.into_iter();
@@ -283,10 +283,10 @@ impl EditorArea {
         // A new file is new to version control too where it overwrote another.
         made.retain(|path| !failed.contains(path) && !events.created.contains(path));
         events.created.extend(made);
-        let changed: Vec<PathBuf> = texts.iter().map(|(file, ..)| file.path().to_owned()).collect();
+        let changed: Vec<MachinePathBuf> = texts.iter().map(|(file, ..)| file.path().to_owned()).collect();
         // No editor is in use, as this is done from a tool window. Beside a failure it has to be a command to take back here, even for
         // a single text, which being done from elsewhere makes it.
-        let used = (!failed.is_empty()).then(|| Stored::Disk(PathBuf::new()));
+        let used = (!failed.is_empty()).then(|| Stored::Disk(MachinePathBuf::new()));
         // `UndoConfirmationPolicy.DEFAULT`: only for what an undo in a single editor wouldn't show.
         let in_place = |step: &FileStep| matches!(step, FileStep::Write { .. } | FileStep::Executable);
         let asks = !steps.iter().all(in_place) || count > 1;
@@ -304,7 +304,7 @@ impl EditorArea {
             if has_steps {
                 this.files_changed(FileEvents::default(), had_focus, window, cx);
             }
-            then(this, Patched { command, events, status, failed, messages }, window, cx);
+            then(this, Patched { command, events, status, failed: failed.into_iter().collect(), messages }, window, cx);
         });
     }
 
@@ -332,7 +332,7 @@ mod tests {
     use crate::log_changes::CommitChanges;
 
     struct Project {
-        root: PathBuf,
+        root: MachinePathBuf,
         area: gpui::WindowHandle<EditorArea>,
     }
 
@@ -342,10 +342,10 @@ mod tests {
             fs::create_dir_all(&root).unwrap();
             let root = dunce::canonicalize(&root).unwrap();
             jolt_worker::use_test_trash(std::env::temp_dir().join(format!("jolt-patching-trash-{}", std::process::id())));
-            jolt_settings::ProjectProperties::keep_in_memory(&root);
+            jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(&root));
             cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
-            let area = cx.add_window(|_, cx| EditorArea::new(root.clone(), cx));
-            let project = Self { root, area };
+            let area = cx.add_window(|_, cx| EditorArea::new(root.clone().into(), cx));
+            let project = Self { root: root.into(), area };
             project.git(&["init", "-q", "-b", "main"]);
             for (key, value) in [("core.autocrlf", "false"), ("core.safecrlf", "false"), ("user.name", "A"), ("user.email", "a@b")] {
                 project.git(&["config", key, value]);
@@ -354,15 +354,15 @@ mod tests {
         }
 
         fn git(&self, args: &[&str]) -> String {
-            let output = std::process::Command::new("git").current_dir(&self.root).args(args).output().unwrap();
+            let output = std::process::Command::new("git").current_dir(&self.root.as_local().unwrap()).args(args).output().unwrap();
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
             String::from_utf8_lossy(&output.stdout).trim().to_owned()
         }
 
         fn write(&self, path: &str, contents: impl AsRef<[u8]>) {
             let path = self.root.join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, contents).unwrap();
+            fs::create_dir_all(path.parent().unwrap().as_local().unwrap()).unwrap();
+            fs::write(path.as_local().unwrap(), contents).unwrap();
         }
 
         fn commit(&self) -> String {
@@ -372,30 +372,30 @@ mod tests {
         }
 
         /// What the files have, and whether they can be run.
-        fn files(&self) -> BTreeMap<PathBuf, (Vec<u8>, bool)> {
-            fn read(folder: &Path, files: &mut BTreeMap<PathBuf, (Vec<u8>, bool)>) {
-                for entry in fs::read_dir(folder).unwrap() {
+        fn files(&self) -> BTreeMap<MachinePathBuf, (Vec<u8>, bool)> {
+            fn read(folder: &MachinePath, files: &mut BTreeMap<MachinePathBuf, (Vec<u8>, bool)>) {
+                for entry in fs::read_dir(folder.as_local().unwrap()).unwrap() {
                     let path = entry.unwrap().path();
                     // Git's maintenance goes on in there after a commit, with files that come and go.
                     if path.ends_with(".git") {
                         continue;
                     }
                     if path.is_dir() && !path.is_symlink() {
-                        read(&path, files);
+                        read(MachinePath::new(&path), files);
                     } else {
                         let link = fs::read_link(&path).map(|to| to.display().to_string().into_bytes());
-                        let is_run = link.is_err() && is_executable(&path);
-                        files.insert(path.clone(), (link.unwrap_or_else(|_| fs::read(&path).unwrap()), is_run));
+                        let is_run = link.is_err() && is_executable(MachinePath::new(&path));
+                        files.insert(path.clone().into(), (link.unwrap_or_else(|_| fs::read(&path).unwrap()), is_run));
                     }
                 }
             }
             #[cfg(unix)]
-            fn is_executable(path: &Path) -> bool {
+            fn is_executable(path: &MachinePath) -> bool {
                 use std::os::unix::fs::PermissionsExt;
-                fs::metadata(path).unwrap().permissions().mode() & 0o111 != 0
+                fs::metadata(path.as_local().unwrap()).unwrap().permissions().mode() & 0o111 != 0
             }
             #[cfg(not(unix))]
-            fn is_executable(_: &Path) -> bool {
+            fn is_executable(_: &MachinePath) -> bool {
                 false
             }
             let mut files = BTreeMap::new();
@@ -438,7 +438,7 @@ mod tests {
             self.area
                 .update(cx, |area, window, cx| {
                     let paths = area.document_paths();
-                    area.save_changed(paths, window, cx, |_, unsaved, _, _| assert_eq!(unsaved, Vec::<PathBuf>::new()));
+                    area.save_changed(paths, window, cx, |_, unsaved, _, _| assert_eq!(unsaved, Vec::<MachinePathBuf>::new()));
                 })
                 .unwrap();
             cx.run_until_parked();
@@ -463,7 +463,7 @@ mod tests {
 
     impl Drop for Project {
         fn drop(&mut self) {
-            fs::remove_dir_all(&self.root).ok();
+            fs::remove_dir_all(&self.root.as_local().unwrap()).ok();
         }
     }
 
@@ -473,7 +473,7 @@ mod tests {
 
     /// Two commits, the second of which changes something of every kind, with what there was after each.
     #[allow(clippy::type_complexity)]
-    fn changed(name: &str, cx: &mut gpui::TestAppContext) -> (Project, String, [BTreeMap<PathBuf, (Vec<u8>, bool)>; 2]) {
+    fn changed(name: &str, cx: &mut gpui::TestAppContext) -> (Project, String, [BTreeMap<MachinePathBuf, (Vec<u8>, bool)>; 2]) {
         let project = Project::new(name, cx);
         project.write("text", lines(1..=30));
         project.write("windows", "one\r\ntwo\r\n");
@@ -491,17 +491,17 @@ mod tests {
         project.write("wide", [0xff, 0xfe, b'b', 0, b'\n', 0]);
         project.write("picture", [0xff, 0xfe, 0, 0, 2]);
         project.write("becomes text", "a text now\n");
-        fs::remove_file(project.root.join("old")).unwrap();
+        fs::remove_file(project.root.join("old").as_local().unwrap()).unwrap();
         project.write("in/a/new", lines(1..=21));
-        fs::rename(project.root.join("moved only"), project.root.join("in/moved")).unwrap();
-        fs::remove_file(project.root.join("gone")).unwrap();
+        fs::rename(project.root.join("moved only").as_local().unwrap(), project.root.join("in/moved").as_local().unwrap()).unwrap();
+        fs::remove_file(project.root.join("gone").as_local().unwrap()).unwrap();
         project.write("made/of/bytes", [0, 159, 146, 150]);
         project.write("made/text", "\u{feff}made\r\n");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            fs::set_permissions(project.root.join("run"), fs::Permissions::from_mode(0o755)).unwrap();
-            std::os::unix::fs::symlink("text", project.root.join("made/link")).unwrap();
+            fs::set_permissions(project.root.join("run").as_local().unwrap(), fs::Permissions::from_mode(0o755)).unwrap();
+            std::os::unix::fs::symlink("text", project.root.join("made/link").as_local().unwrap()).unwrap();
         }
         let commit = project.commit();
         let after = project.files();
@@ -542,8 +542,8 @@ mod tests {
         let applied = project.apply(project.patches(&commit, true, cx), cx);
         assert_eq!(applied.status, Some(ApplyStatus::Success));
         let expected = lines(1..=30).replace("line 1\n", "mine\nline 1\n").replace('\n', "\r\n");
-        assert_eq!(String::from_utf8(fs::read(project.root.join("text")).unwrap()).unwrap(), expected);
-        assert_eq!(fs::read_to_string(project.root.join("old")).unwrap(), format!("mine\n{}", lines(1..=20)));
+        assert_eq!(String::from_utf8(fs::read(project.root.join("text").as_local().unwrap()).unwrap()).unwrap(), expected);
+        assert_eq!(fs::read_to_string(project.root.join("old").as_local().unwrap()).unwrap(), format!("mine\n{}", lines(1..=20)));
     }
 
     #[gpui::test]
@@ -602,7 +602,7 @@ mod tests {
         for (path, was) in [("windows", "windows"), ("text", "text"), ("in/a/new", "old"), ("gone", "gone")] {
             assert_eq!(now[&at(path)], before[&at(was)], "{path}");
         }
-        assert!(!at("made/text").exists() && !at("never").exists());
+        assert!(!at("made/text").as_local().unwrap().exists() && !at("never").as_local().unwrap().exists());
         assert_eq!((done.events.created, done.events.deleted), (vec![at("gone")], vec![at("made/text")]));
         assert_eq!(project.text("windows", cx), "one\ntwo\n");
         project.repeat(false, cx);
@@ -622,7 +622,7 @@ mod tests {
         let done = project.apply(patches.clone(), cx);
         assert_eq!((done.status, done.messages), (Some(ApplyStatus::Success), Vec::new()));
         assert_eq!(project.files()[&at("old")], before[&at("old")]);
-        assert!(!at("in/a/new").exists());
+        assert!(!at("in/a/new").as_local().unwrap().exists());
         project.repeat(false, cx);
         assert_eq!(project.files(), files);
         // Another file that is there now stays.
@@ -630,7 +630,7 @@ mod tests {
         let files = project.files();
         for is_there in [true, false] {
             if !is_there {
-                std::fs::remove_file(at("in/a/new")).unwrap();
+                std::fs::remove_file(at("in/a/new").as_local().unwrap()).unwrap();
             }
             let patches = crate::test_support::wait(change_patches::of_versions(&repository, &wanted, &project.root, &worker), cx).unwrap();
             let done = project.apply(patches, cx);

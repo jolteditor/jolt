@@ -428,7 +428,7 @@ mod tests {
 
     fn document(name: &str, text: &str) -> (Document, usize) {
         let mut doc = Document::from_text(&text.replace('¦', ""));
-        doc.set_language(std::path::Path::new(name));
+        doc.set_language(jolt_util::machine_path::MachinePath::new(name));
         doc.parse(None);
         (doc, text.chars().position(|c| c == '¦').unwrap())
     }

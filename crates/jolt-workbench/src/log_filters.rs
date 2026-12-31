@@ -15,9 +15,9 @@
 //! popups.
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
 
 use jolt_git::{Ref, RefKind};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 use jolt_vcs_log::filters::{ME, branch_names, is_full_hash, plain_path};
 use jolt_vcs_log::{BranchFilter, DateFilter, Filters};
 
@@ -66,12 +66,12 @@ fn format_date(millis: i64) -> String {
 
 /// What the current branch changed in folders of the repository at `root`, or in all of it (`VcsLogDirectoryHistoryProvider`);
 /// none for files, or for both at once.
-pub(crate) fn of_folders(root: &Path, folders: &[PathBuf], is_folder: impl Fn(&Path) -> bool) -> Option<Filters> {
+pub(crate) fn of_folders(root: &MachinePath, folders: &[MachinePathBuf], is_folder: impl Fn(&MachinePath) -> bool) -> Option<Filters> {
     let relative = folders.iter().map(|folder| folder.strip_prefix(root).ok().filter(|_| is_folder(folder)).map(system_independent));
     let relative: Vec<String> = relative.collect::<Option<_>>()?;
     let branch = Some(vec!["HEAD".to_owned()]);
     if !relative.is_empty() && relative.iter().all(String::is_empty) {
-        return Some(Filters { branch, root: Some(root.to_owned()), ..Filters::default() });
+        return Some(Filters { branch, root: Some(crate::git::plain(root)), ..Filters::default() });
     }
     if relative.iter().any(String::is_empty) || relative.is_empty() {
         return None;
@@ -330,16 +330,16 @@ mod tests {
     #[test]
     fn folders_are_filtered_by() {
         let folder = tempfile::tempdir().unwrap();
-        let root = folder.path().join("project");
+        let root = MachinePathBuf::from(folder.path().join("project"));
         for name in ["a", "b/c"] {
-            std::fs::create_dir_all(root.join(name)).unwrap();
+            std::fs::create_dir_all(root.join(name).as_local().unwrap()).unwrap();
         }
-        std::fs::write(root.join("file"), "").unwrap();
+        std::fs::write(root.join("file").as_local().unwrap(), "").unwrap();
         let of = |names: &[&str]| {
             let paths: Vec<_> = names.iter().map(|name| if name.is_empty() { root.clone() } else { root.join(name) }).collect();
-            of_folders(&root, &paths, Path::is_dir)
+            of_folders(&root, &paths, crate::test_support::is_folder)
         };
-        let nested = Path::new("b").join("c");
+        let nested = MachinePath::new("b").join("c");
         let both = of(&["a", nested.to_str().unwrap()]).unwrap();
         assert_eq!(both.paths, Some(vec!["a/".to_owned(), "b/c/".to_owned()]));
         assert_eq!(presentation(&both, None, false), "on HEAD for a, c");
@@ -348,7 +348,7 @@ mod tests {
         for others in [&[] as &[&str], &["file"], &["a", "file"], &["a", ""], &["gone"]] {
             assert_eq!(of(others), None);
         }
-        assert_eq!(of_folders(&root.join("a"), std::slice::from_ref(&root), Path::is_dir), None);
+        assert_eq!(of_folders(&root.join("a"), std::slice::from_ref(&root), crate::test_support::is_folder), None);
     }
 
     #[test]

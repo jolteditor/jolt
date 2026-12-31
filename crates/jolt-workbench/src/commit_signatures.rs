@@ -8,13 +8,13 @@
 //! for the commits in view, and kept for a while for all of them.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{App, BorrowAppContext as _, Context, Global, Task};
 use jolt_git::{Progress, Signature, Unverified};
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::notification_balloon::escape_html;
+use jolt_util::machine_path::MachinePathBuf;
 
 use crate::git::Repository;
 use crate::main_menu::git_message;
@@ -69,7 +69,7 @@ pub(crate) fn description(signature: &Signature, cx: &App) -> String {
 
 /// The signatures of all repositories read lately, with when each was last asked for.
 #[derive(Default)]
-struct Cache(HashMap<(PathBuf, String), (Signature, Instant)>);
+struct Cache(HashMap<(MachinePathBuf, String), (Signature, Instant)>);
 
 impl Global for Cache {}
 

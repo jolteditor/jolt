@@ -19,7 +19,6 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
@@ -37,6 +36,7 @@ use jolt_ui::status_text::StatusLine;
 use jolt_ui::tree::{ActivateSelected, CellPainter, CellState, HoverIcon, Tree, TreeEvent, TreeLayout, TreeRow};
 use jolt_ui::tree_state::TreeState;
 use jolt_ui::{ActionButton, ActiveTheme as _, PerformAction};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::changes_ui::{CHECKBOX_WIDTH, inclusion_cell};
 use crate::commit_files::COPY_REVISION;
@@ -51,22 +51,22 @@ pub(crate) type Inclusion = Rc<RefCell<Included>>;
 /// The files an operation takes, by path from the repository root (`InclusionModel`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Included {
-    files: HashSet<PathBuf>,
+    files: HashSet<MachinePathBuf>,
     /// Those of them that it takes only a part of (`ThreeStateCheckBox.State.DONT_CARE`): how many changes they have, and how many
     /// of these it takes.
-    partly: HashMap<PathBuf, (usize, usize)>,
+    partly: HashMap<MachinePathBuf, (usize, usize)>,
 }
 
 impl Included {
-    pub fn files(&self) -> &HashSet<PathBuf> {
+    pub fn files(&self) -> &HashSet<MachinePathBuf> {
         &self.files
     }
 
-    pub fn partly(&self) -> impl Iterator<Item = &PathBuf> {
+    pub fn partly(&self) -> impl Iterator<Item = &MachinePathBuf> {
         self.partly.keys()
     }
 
-    pub fn contains(&self, path: &Path) -> bool {
+    pub fn contains(&self, path: &MachinePath) -> bool {
         self.files.contains(path)
     }
 
@@ -79,11 +79,11 @@ impl Included {
     }
 
     /// Whether it takes all of the file, or nothing. None for a part.
-    pub fn state(&self, path: &Path) -> Option<bool> {
+    pub fn state(&self, path: &MachinePath) -> Option<bool> {
         if self.partly.contains_key(path) { None } else { Some(self.files.contains(path)) }
     }
 
-    pub fn set(&mut self, path: &Path, is_included: bool) {
+    pub fn set(&mut self, path: &MachinePath, is_included: bool) {
         self.partly.remove(path);
         if is_included {
             self.files.insert(path.to_path_buf());
@@ -92,12 +92,12 @@ impl Included {
         }
     }
 
-    pub fn set_partly(&mut self, path: &Path, count: (usize, usize)) {
+    pub fn set_partly(&mut self, path: &MachinePath, count: (usize, usize)) {
         self.files.insert(path.to_path_buf());
         self.partly.insert(path.to_path_buf(), count);
     }
 
-    pub fn retain(&mut self, keeps: impl Fn(&Path) -> bool) {
+    pub fn retain(&mut self, keeps: impl Fn(&MachinePath) -> bool) {
         self.files.retain(|path| keeps(path));
         self.partly.retain(|path, _| keeps(path));
     }
@@ -133,7 +133,7 @@ impl TreeKind {
         }
     }
 
-    fn read_keys(self, project: &Path) -> BTreeSet<String> {
+    fn read_keys(self, project: &MachinePath) -> BTreeSet<String> {
         let stored = |kind: TreeKind| {
             let keys = ProjectProperties::get(project, kind.grouping_property())?;
             Some(keys.as_array()?.iter().filter_map(|key| key.as_str().map(str::to_owned)).collect())
@@ -171,9 +171,9 @@ impl TreeKind {
 pub(crate) struct ChangesTreeOptions {
     pub kind: TreeKind,
     /// The project's folder, by which its settings are kept.
-    pub project: PathBuf,
+    pub project: MachinePathBuf,
     /// A file's icon, by its path.
-    pub icon: fn(&Path) -> &'static str,
+    pub icon: fn(&MachinePath) -> &'static str,
     /// What the check boxes include; none leaves them out (`isShowCheckboxes`).
     pub inclusion: Option<Inclusion>,
     /// The actions the owner performs on the selection, from the keyboard.
@@ -200,7 +200,7 @@ pub(crate) enum ChangesTreeEvent {
     /// A right click, whose row is selected (`installPopupHandler`).
     ContextMenu(Point<Pixels>),
     /// A press of a row's own button.
-    Operation(Operation, Vec<PathBuf>),
+    Operation(Operation, Vec<MachinePathBuf>),
     /// One of the owner's actions.
     Perform(SharedString),
     /// The ignored files are to be shown or not: the owner reads the status again.
@@ -559,13 +559,13 @@ impl ChangesTree {
     }
 
     /// The selected files that are there now (`VIRTUAL_FILE_ARRAY` of `VcsTreeModelData.uiDataSnapshot`).
-    pub fn files_on_disk(&self, cx: &App) -> Vec<PathBuf> {
+    pub fn files_on_disk(&self, cx: &App) -> Vec<MachinePathBuf> {
         let files = self.selected_files(cx).into_iter().filter(|file| file.status != Some(jolt_git::FileStatus::Deleted));
         files::existing(files.map(|file| self.place.root.join(&file.path)).collect(), cx)
     }
 
     /// The file or the folder of the row selected last, if it is there now (`VIRTUAL_FILE`: `findSelectedVirtualFile`).
-    pub fn lead_on_disk(&self, cx: &App) -> Option<PathBuf> {
+    pub fn lead_on_disk(&self, cx: &App) -> Option<MachinePathBuf> {
         let node = self.find(self.tree.read(cx).selected()?)?;
         let path = match &node.id {
             NodeId::Directory(_, path) => path,
@@ -610,8 +610,8 @@ impl ChangesTree {
     }
 
     /// Selects the files with these paths, and scrolls to one that is alone (`setSelectedChanges`).
-    pub(crate) fn select_files(&mut self, paths: &[impl AsRef<Path>], cx: &mut Context<Self>) {
-        fn find(nodes: &[Node], paths: &[impl AsRef<Path>], ids: &mut Vec<NodeId>) {
+    pub(crate) fn select_files(&mut self, paths: &[impl AsRef<MachinePath>], cx: &mut Context<Self>) {
+        fn find(nodes: &[Node], paths: &[impl AsRef<MachinePath>], ids: &mut Vec<NodeId>) {
             for node in nodes {
                 if node.file.as_ref().is_some_and(|file| paths.iter().any(|path| file.path == path.as_ref())) {
                     ids.push(node.id.clone());
@@ -644,7 +644,7 @@ impl ChangesTree {
     }
 
     /// `toggleChanges`: includes all of the files, or none of them when they are already.
-    fn toggle(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn toggle(&mut self, paths: Vec<MachinePathBuf>, cx: &mut Context<Self>) {
         let Some(inclusion) = self.options.inclusion.as_ref().filter(|_| !paths.is_empty()) else { return };
         {
             let mut included = inclusion.borrow_mut();
@@ -723,7 +723,7 @@ impl ChangesTree {
     fn hover_icon(&self, id: &NodeId, view: gpui::WeakEntity<Self>, cx: &App) -> Option<HoverIcon> {
         let node = self.find(id)?;
         let operation = Operation::of(node)?;
-        let paths: Vec<PathBuf> = node.all_files().into_iter().map(|file| file.path.clone()).collect();
+        let paths: Vec<MachinePathBuf> = node.all_files().into_iter().map(|file| file.path.clone()).collect();
         Some(HoverIcon {
             icon: operation.icon(),
             tooltip: operation.text().into(),
@@ -890,10 +890,10 @@ mod tests {
     fn a_folder_is_a_file_for_actions_on_one(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
         let folder = tempfile::tempdir().unwrap();
-        let root = folder.path().to_path_buf();
+        let root = MachinePathBuf::from(folder.path());
         ProjectProperties::keep_in_memory(&root);
-        std::fs::create_dir(root.join("in")).unwrap();
-        std::fs::write(root.join("in/there"), "").unwrap();
+        std::fs::create_dir(root.join("in").as_local().unwrap()).unwrap();
+        std::fs::write(root.join("in/there").as_local().unwrap(), "").unwrap();
         let _files = crate::test_support::know(&root, &["", "in"], cx);
         let options = ChangesTreeOptions {
             kind: TreeKind::Browser,

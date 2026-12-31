@@ -6,10 +6,9 @@
 //! The commit message while a commit is amended: the last commit's takes the place of the one written, which comes back when
 //! amending is switched off, unless the message was changed.
 
-use std::path::Path;
-
 use gpui::{App, Entity, Focusable as _, Window};
 use jolt_editor::Editor;
+use jolt_util::machine_path::MachinePath;
 
 use jolt_settings::vcs_configuration::save_commit_message;
 
@@ -37,7 +36,15 @@ impl AmendData {
 
     /// `amendCommitModeToggled`, with `setCommitMessageAndFocus`: all of the message is selected. Both messages go into the
     /// history of the project at `root`.
-    pub fn toggled(&mut self, amend: bool, root: &Path, last: Option<String>, message: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+    pub fn toggled(
+        &mut self,
+        amend: bool,
+        root: &MachinePath,
+        last: Option<String>,
+        message: &Entity<Editor>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let current = message_text(message, cx);
         let Some(text) = self.replacement(amend, current.clone(), || last) else { return };
         if amend {

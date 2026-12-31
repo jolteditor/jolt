@@ -6,7 +6,6 @@
 
 //! Surround With: a list of what can go around the selection or the caret's line, with what each would make of the text.
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{App, Context, Entity, Task, Window};
@@ -14,6 +13,7 @@ use jolt_editor::live_templates::{LiveTemplate, LiveTemplates};
 use jolt_editor::{ContextAction, Editor, EditorEvent};
 use jolt_ui::list_popup::{InlineButton, ListEntry, ListItem, ListStyle};
 use jolt_ui::popup_menu::ActionTexts;
+use jolt_util::machine_path::MachinePathBuf;
 
 use crate::action_list::show_with_previews;
 use crate::editor_area::EditorArea;
@@ -82,7 +82,7 @@ fn template_action(editor: &Entity<Editor>, template: LiveTemplate) -> ContextAc
 pub(crate) fn show_templates(
     area: &mut EditorArea,
     editor: &Entity<Editor>,
-    path: PathBuf,
+    path: MachinePathBuf,
     window: &mut Window,
     cx: &mut Context<EditorArea>,
 ) {
@@ -100,7 +100,13 @@ pub(crate) fn show_templates(
 }
 
 /// Shows the list at the caret of `editor`, the file at `path`.
-pub(crate) fn show(area: &mut EditorArea, editor: &Entity<Editor>, path: PathBuf, window: &mut Window, cx: &mut Context<EditorArea>) {
+pub(crate) fn show(
+    area: &mut EditorArea,
+    editor: &Entity<Editor>,
+    path: MachinePathBuf,
+    window: &mut Window,
+    cx: &mut Context<EditorArea>,
+) {
     let templates = editor.read(cx).templates_around(cx);
     let found = editor.update(cx, |editor, cx| {
         let found = editor.surroundings(cx);
@@ -156,7 +162,7 @@ fn show_list(
     actions: Vec<ContextAction>,
     area: &mut EditorArea,
     editor: &Entity<Editor>,
-    path: PathBuf,
+    path: MachinePathBuf,
     window: &mut Window,
     cx: &mut Context<EditorArea>,
 ) {

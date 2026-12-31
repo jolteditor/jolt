@@ -7,9 +7,10 @@
 //! A text field for a path, with a button in it that opens the system's chooser (`TextFieldWithBrowseButton`), completed as it
 //! is typed.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use gpui::{App, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, RenderOnce, SharedString, Window, div};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::field_extensions::Extension;
 use crate::form::{BorderedField, Outline};
@@ -34,29 +35,31 @@ pub fn choose_paths(
     what: Browse,
     several: bool,
     prompt: Option<SharedString>,
-    directory: Option<PathBuf>,
+    directory: Option<MachinePathBuf>,
     window: &mut Window,
     cx: &mut App,
-    chosen: impl FnOnce(Vec<PathBuf>, &mut Window, &mut App) + 'static,
+    chosen: impl FnOnce(Vec<MachinePathBuf>, &mut Window, &mut App) + 'static,
 ) {
     let folder = what == Browse::Folder || what == Browse::Any && cx.can_select_mixed_files_and_dirs();
+    // The system's chooser only has this computer's files.
+    let directory = directory.and_then(|directory| directory.as_local().map(Into::into));
     let options = gpui::PathPromptOptions { files: what != Browse::Folder, directories: folder, multiple: several, prompt, directory };
     let paths = cx.prompt_for_paths(options);
     window
         .spawn(cx, async move |cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
-            cx.update(|window, cx| chosen(paths, window, cx)).ok();
+            cx.update(|window, cx| chosen(paths.into_iter().map(Into::into).collect(), window, cx)).ok();
         })
         .detach();
 }
 
 /// Opens the system's chooser for a file to save as (`FileSaverDialog`), at first the one in `field`, else in `folder`, and puts
 /// the path chosen into the field.
-pub fn choose_new_path(field: &Entity<TextField>, folder: &Path, window: &mut Window, cx: &mut App) {
-    let path = PathBuf::from(expand_user_home(field.read(cx).text().trim()));
+pub fn choose_new_path(field: &Entity<TextField>, folder: &MachinePath, window: &mut Window, cx: &mut App) {
+    let path = MachinePathBuf::from(expand_user_home(field.read(cx).text().trim()));
     let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(folder);
     let name = path.file_name().map(|name| name.to_string_lossy());
-    let chosen = cx.prompt_for_new_path(folder, name.as_deref());
+    let chosen = cx.prompt_for_new_path(folder.as_local().unwrap_or(Path::new("")), name.as_deref());
     let field = field.downgrade();
     window
         .spawn(cx, async move |cx| {
@@ -68,12 +71,12 @@ pub fn choose_new_path(field: &Entity<TextField>, folder: &Path, window: &mut Wi
 
 /// Where a chooser starts to have `path` chosen (`BrowseFolderRunnable.getInitialFile`): there if it is a folder, else in the
 /// closest one above it that there is.
-pub fn initial_folder(path: &Path, cx: &App) -> Option<PathBuf> {
+pub fn initial_folder(path: &MachinePath, cx: &App) -> Option<MachinePathBuf> {
     if !path.is_absolute() {
         return None;
     }
     let around = answers::in_time(files::get(cx).around(path.to_owned()), cx).ok()?;
-    around.closest_folder().map(Path::to_owned)
+    around.closest_folder().map(MachinePath::to_owned)
 }
 
 /// `BrowseFolderRunnable`: opens the system's chooser, with `prompt` on its button, and puts the path chosen into `field`; `then`
@@ -88,7 +91,7 @@ pub fn browse(
 ) {
     let directory = initial_folder(expand_user_home(field.read(cx).text().trim()).as_ref(), cx);
     let field = field.clone();
-    let chosen = move |paths: Vec<PathBuf>, window: &mut Window, cx: &mut App| {
+    let chosen = move |paths: Vec<MachinePathBuf>, window: &mut Window, cx: &mut App| {
         let Some(path) = paths.into_iter().next() else { return };
         field.update(cx, |field, cx| {
             field.set_text(&path.display().to_string(), cx);
@@ -197,7 +200,7 @@ mod tests {
     /// A field for a new file, whose button opens a chooser of its own, in `folder` while the field is empty.
     struct NewFile {
         field: Entity<TextField>,
-        folder: PathBuf,
+        folder: MachinePathBuf,
     }
 
     impl Render for NewFile {
@@ -219,7 +222,7 @@ mod tests {
             cx.simulate_click(point(px(WIDTH - FIELD_INSETS - 6. - 10.), px(height / 2.)), Modifiers::default());
             cx.run_until_parked_with_frame();
             assert!(!cx.platform().did_prompt_for_paths());
-            let answer = answer.map(PathBuf::from);
+            let answer = answer.map(std::path::PathBuf::from);
             let mut opened = None;
             cx.platform().simulate_new_path_selection(|folder| {
                 opened = Some(folder.to_path_buf());

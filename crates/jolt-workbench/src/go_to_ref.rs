@@ -295,6 +295,8 @@ mod tests {
 
     use gpui::{TestAppContext, VisualTestContext};
 
+    use jolt_util::machine_path::MachinePath;
+
     use super::*;
     use crate::file_history_view::{FileHistoryView, HistoryOf, HistoryRequest};
     use crate::log_view::{GitLogView, LogRequest};
@@ -324,7 +326,7 @@ mod tests {
         })
     }
 
-    fn start(root: &std::path::Path, cx: &mut TestAppContext) {
+    fn start(root: &jolt_util::machine_path::MachinePath, cx: &mut TestAppContext) {
         jolt_settings::ProjectProperties::keep_in_memory(root);
         cx.update(|cx| {
             jolt_ui::init("Islands Dark", cx).expect("the theme");
@@ -337,12 +339,12 @@ mod tests {
     fn the_popup_leads_to_the_logs_commits(cx: &mut TestAppContext) {
         let (_folder, repository) = repository(&[("a.txt", "a\n")]);
         let root = repository.root().to_owned();
-        git(&root, &["branch", "topic/one"]);
-        commit(&root, &[("a.txt", "b\n")], "second");
-        git(&root, &["tag", "v1"]);
-        commit(&root, &[("a.txt", "c\n")], "third");
-        start(&root, cx);
-        let (view, mut cx) = cx.add_window_view(|_, cx| GitLogView::new(root.clone(), cx));
+        git(MachinePath::new(&root), &["branch", "topic/one"]);
+        commit(MachinePath::new(&root), &[("a.txt", "b\n")], "second");
+        git(MachinePath::new(&root), &["tag", "v1"]);
+        commit(MachinePath::new(&root), &[("a.txt", "c\n")], "third");
+        start(MachinePath::new(&root), cx);
+        let (view, mut cx) = cx.add_window_view(|_, cx| GitLogView::new(root.clone().into(), cx));
         let cx = &mut cx;
         let told: Rc<RefCell<Vec<String>>> = Rc::default();
         let _events = cx.update(|_, cx| {
@@ -362,7 +364,7 @@ mod tests {
         assert_eq!(selected(&view, cx), "first");
         assert!(go_to(&view, " v1;", cx));
         assert_eq!(selected(&view, cx), "second");
-        let first = git(&root, &["rev-parse", "topic/one"]).trim().to_owned();
+        let first = git(MachinePath::new(&root), &["rev-parse", "topic/one"]).trim().to_owned();
         assert!(go_to(&view, &first[..9].to_uppercase(), cx));
         assert_eq!(selected(&view, cx), "first");
         assert!(cx.update(|window, cx| view.read(cx).commits().focus_handle(cx).is_focused(window)));
@@ -378,7 +380,7 @@ mod tests {
         });
         cx.run_until_parked_with_frame();
         assert!(go_to(&view, "v1", cx));
-        let tag = git(&root, &["rev-parse", "v1"]);
+        let tag = git(MachinePath::new(&root), &["rev-parse", "v1"]);
         assert!(go_to(&view, &tag[..10], cx));
         assert_eq!(told.take(), [format!("Commit '{}' true", &tag[..8]), format!("Commit or reference '{}' true", &tag[..8])]);
         assert_eq!(selected(&view, cx), "first");
@@ -388,15 +390,15 @@ mod tests {
     fn the_popup_leads_to_a_historys_commits(cx: &mut TestAppContext) {
         let (_folder, repository) = repository(&[("a.txt", "a\n")]);
         let root = repository.root().to_owned();
-        commit(&root, &[("b.txt", "b\n")], "another file");
-        git(&root, &["tag", "v1"]);
-        commit(&root, &[("a.txt", "c\n")], "third");
-        start(&root, cx);
-        let _files = crate::test_support::know(&root, &[""], cx);
-        let of = HistoryOf { repository_root: root.clone(), path: "a.txt".into(), revision: None };
+        commit(MachinePath::new(&root), &[("b.txt", "b\n")], "another file");
+        git(MachinePath::new(&root), &["tag", "v1"]);
+        commit(MachinePath::new(&root), &[("a.txt", "c\n")], "third");
+        start(MachinePath::new(&root), cx);
+        let _files = crate::test_support::know(MachinePath::new(&root), &[""], cx);
+        let of = HistoryOf { repository_root: root.clone().into(), path: "a.txt".into(), revision: None };
         let (view, mut cx) = cx.add_window_view(|window, cx| {
-            let data = cx.new(|cx| crate::log_data::LogData::new(root.clone(), cx));
-            FileHistoryView::new(of, &root, data, window, cx)
+            let data = cx.new(|cx| crate::log_data::LogData::new(root.clone().into(), cx));
+            FileHistoryView::new(of, MachinePath::new(&root), data, window, cx)
         });
         let cx = &mut cx;
         let told: Rc<RefCell<Vec<String>>> = Rc::default();
@@ -412,7 +414,7 @@ mod tests {
         });
         cx.run_until_parked_with_frame();
         assert_eq!(selected(&view, cx), "third");
-        let first = git(&root, &["rev-parse", "HEAD~2"]);
+        let first = git(MachinePath::new(&root), &["rev-parse", "HEAD~2"]);
         assert!(go_to(&view, &first[..7], cx));
         assert_eq!(selected(&view, cx), "first");
         assert!(go_to(&view, "main", cx));
@@ -420,7 +422,7 @@ mod tests {
         assert!(told.borrow().is_empty());
         // One that the history doesn't have, and one that nothing has.
         assert!(go_to(&view, "v1", cx) && go_to(&view, "0000001", cx) && go_to(&view, "x", cx));
-        let tag = git(&root, &["rev-parse", "v1"]);
+        let tag = git(MachinePath::new(&root), &["rev-parse", "v1"]);
         assert_eq!(told.take(), [format!("Commit '{}' true", &tag[..8]), "Commit or reference '0000001' false".into(), "x".into()]);
         assert_eq!(selected(&view, cx), "third");
     }

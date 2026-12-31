@@ -2,7 +2,6 @@
 //! computer's projects runs in Jolt.
 
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,10 +10,9 @@ use futures::future::BoxFuture;
 use futures::{FutureExt as _, StreamExt as _};
 use gpui::{App, AsyncApp, BackgroundExecutor, Global};
 use jolt_git::{Error, Progress};
-use jolt_protocol::{
-    Ask, Client, Clock, GitRepository, MachinePath, ReadGitRepositories, Sessions, Speaker, Talk, Watch, Watching, WorkerPath, pipe,
-};
+use jolt_protocol::{Ask, Client, Clock, GitRepository, ReadGitRepositories, Sessions, Speaker, Talk, Watch, Watching, WorkerPath, pipe};
 pub(crate) use jolt_ui::answers::{detach, in_time, in_time_on, then, then_in};
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 use jolt_worker::ChangesOnDisk;
 
 #[cfg(test)]
@@ -54,7 +52,11 @@ pub fn disturb(how: &str, cx: &App) -> bool {
 
 /// Asks the worker that has the project at `root`. `request` is given the project's folder as that worker has it. There is no
 /// answer if the connection ends.
-pub(crate) fn ask<R: Ask>(root: &Path, request: impl FnOnce(WorkerPath) -> R, cx: &mut App) -> BoxFuture<'static, Option<R::Answer>> {
+pub(crate) fn ask<R: Ask>(
+    root: &MachinePath,
+    request: impl FnOnce(WorkerPath) -> R,
+    cx: &mut App,
+) -> BoxFuture<'static, Option<R::Answer>> {
     ask_local(request(folder(root)), cx)
 }
 
@@ -82,37 +84,37 @@ impl ProjectWorker {
     }
 }
 
-pub(crate) fn of_project(root: &Path, cx: &mut App) -> ProjectWorker {
+pub(crate) fn of_project(root: &MachinePath, cx: &mut App) -> ProjectWorker {
     ProjectWorker { client: client(cx).clone(), folder: folder(root) }
 }
 
 /// Watches something of the project at `root`, for as long as what this gives is kept.
-pub(crate) fn watch<R: Watch>(root: &Path, request: impl FnOnce(WorkerPath) -> R, cx: &mut App) -> Watching<R> {
+pub(crate) fn watch<R: Watch>(root: &MachinePath, request: impl FnOnce(WorkerPath) -> R, cx: &mut App) -> Watching<R> {
     client(cx).watch(request(folder(root)))
 }
 
 /// The same for what is also told more later.
-pub(crate) fn talk<R: Talk>(root: &Path, request: impl FnOnce(WorkerPath) -> R, cx: &mut App) -> (Watching<R>, Speaker<R>) {
+pub(crate) fn talk<R: Talk>(root: &MachinePath, request: impl FnOnce(WorkerPath) -> R, cx: &mut App) -> (Watching<R>, Speaker<R>) {
     client(cx).talk(request(folder(root)))
 }
 
 /// The folder of a project, or of another worktree, as its worker has it.
-pub(crate) fn folder(root: &Path) -> WorkerPath {
-    MachinePath::local(root).on_machine().clone()
+pub(crate) fn folder(root: &MachinePath) -> WorkerPath {
+    root.on_machine()
 }
 
 /// A path of the worker's as it is known here.
-pub(crate) fn path(path: &WorkerPath) -> PathBuf {
-    path.to_path_buf().unwrap_or_default()
+pub(crate) fn path(path: &WorkerPath) -> MachinePathBuf {
+    MachinePathBuf::on(&Machine::Local, path)
 }
 
 /// The folders of projects on this computer as its worker has them.
-pub(crate) fn folders(roots: &[PathBuf]) -> Vec<WorkerPath> {
+pub(crate) fn folders(roots: &[MachinePathBuf]) -> Vec<WorkerPath> {
     roots.iter().map(|root| folder(root)).collect()
 }
 
 /// The repository that the project at `root` is in, with its worktrees.
-pub(crate) fn repository(root: &Path, with_commits: bool, cx: &mut App) -> BoxFuture<'static, Option<GitRepository>> {
+pub(crate) fn repository(root: &MachinePath, with_commits: bool, cx: &mut App) -> BoxFuture<'static, Option<GitRepository>> {
     let answer = ask(root, |folder| ReadGitRepositories { folders: vec![folder], with_commits }, cx);
     Box::pin(async move { answer.await?.pop()? })
 }
@@ -120,7 +122,7 @@ pub(crate) fn repository(root: &Path, with_commits: bool, cx: &mut App) -> BoxFu
 /// Has the worker that has the project at `root` change something. It is done though nobody may wait for the answer, unless
 /// `progress` is cancelled.
 pub(crate) fn change<R: Ask>(
-    root: &Path,
+    root: &MachinePath,
     request: impl FnOnce(WorkerPath) -> R,
     progress: &Progress,
     cx: &mut App,

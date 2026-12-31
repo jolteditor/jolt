@@ -1,7 +1,6 @@
 //! How much memory Jolt and its projects use, and how full the computer's memory and disk are, on this computer's home.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
@@ -12,6 +11,7 @@ use jolt_ui::ActiveTheme as _;
 use jolt_ui::application_activation::ApplicationActivation;
 use jolt_ui::current_theme::window as window_theme;
 use jolt_ui::progress_bar::ProgressBar;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::{NoProject, PADDING};
 use crate::{OpenProjects, workers};
@@ -38,12 +38,12 @@ struct Shown {
     /// Of a hundred.
     values: [i32; 3],
     /// The memory of the projects whose language servers run.
-    projects: HashMap<PathBuf, SharedString>,
+    projects: HashMap<MachinePathBuf, SharedString>,
 }
 
 impl Shown {
     /// `own` is what Jolt uses, with all that it started.
-    fn new(own: u64, usage: MachineUsage, projects: Vec<PathBuf>) -> Self {
+    fn new(own: u64, usage: MachineUsage, projects: Vec<MachinePathBuf>) -> Self {
         let MachineUsage { memory, disk, projects: used } = usage;
         let share =
             |space: Option<MachineSpace>| space.filter(|space| space.total > 0).map_or(0, |space| (space.used * 100 / space.total) as i32);
@@ -104,13 +104,13 @@ impl Usage {
     }
 
     /// The memory of a project's language servers.
-    pub fn of_project(&self, root: &Path) -> Option<SharedString> {
+    pub fn of_project(&self, root: &MachinePath) -> Option<SharedString> {
         self.shown.projects.get(root).cloned()
     }
 }
 
 /// The folders of the projects that are loaded.
-fn projects(cx: &App) -> Vec<PathBuf> {
+fn projects(cx: &App) -> Vec<MachinePathBuf> {
     let projects = cx.try_global::<OpenProjects>().map(|open| open.0.as_slice()).unwrap_or_default();
     projects.iter().filter(|project| project.workbench.upgrade().is_some()).map(|project| project.root.clone()).collect()
 }

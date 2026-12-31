@@ -11,7 +11,6 @@
 //! cancels it.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -28,6 +27,7 @@ use jolt_ui::text_metrics::{clip_string, java_string_width};
 use jolt_ui::title_panel::TitlePanel;
 use jolt_ui::window_mouse::WindowMouse;
 use jolt_ui::{ActiveTheme, FontMetrics, icon, popup_window};
+use jolt_util::machine_path::MachinePathBuf;
 
 use crate::background_processes::{BackgroundProcesses, Process, ProcessId};
 use crate::progress_panel::{STOP, STOP_HOVERED, stopping};
@@ -72,7 +72,7 @@ struct Row {
 
 pub(crate) struct ProcessPopup {
     processes: Entity<BackgroundProcesses>,
-    root: PathBuf,
+    root: MachinePathBuf,
     rows: HashMap<ProcessId, Row>,
     /// The last task ended and none has started since.
     finished: bool,
@@ -147,7 +147,7 @@ fn place(frame: Bounds<f32>, (width, height): (f32, f32), empty: bool, title: f3
 }
 
 impl ProcessPopup {
-    pub fn new(processes: Entity<BackgroundProcesses>, root: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn new(processes: Entity<BackgroundProcesses>, root: MachinePathBuf, cx: &mut Context<Self>) -> Self {
         cx.observe(&processes, |this, _, cx| this.processes_changed(cx)).detach();
         let scroll = ScrollHandle::new();
         let scrollbar = jolt_ui::scrollbar::for_handle(&scroll, cx);

@@ -34,8 +34,6 @@
 //! presents itself for it (`AnAction.update`): hidden where it does not apply, its text for the
 //! selection, and disabled until Jolt does what it does.
 
-use std::path::{Path, PathBuf};
-
 use crate::bookmarks::BookmarkState;
 use crate::files;
 use crate::git::Repository;
@@ -50,12 +48,13 @@ use jolt_protocol::{FileExclusion, FindExclusion, FindGitRoots, GitFileState, Gi
 use jolt_ui::files::FileKind;
 use jolt_ui::input_popup::InputMessage;
 use jolt_ui::popup_menu::{ActionGroups, ActionShortcuts, ActionTexts, MenuEntry, MenuIcon, MenuItem, present};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 use jolt_util::strings::system_independent;
 
 /// The selection a popup menu acts on (`CommonDataKeys.VIRTUAL_FILE`) and what the IDE knows about
 /// it.
 pub(crate) struct FileContext {
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     pub is_directory: bool,
     pub vcs: Option<VcsContext>,
     /// Whether the file's editor shows its annotation (`AnnotateToggleAction.isSelected`).
@@ -67,9 +66,9 @@ pub(crate) struct FileContext {
     /// The name that a tab without a file (a comparison or the log) goes by.
     pub tab_name: Option<gpui::SharedString>,
     /// The selected editor's file (`FileEditorManager.getSelectedFiles`), where it matters.
-    pub active_editor: Option<PathBuf>,
+    pub active_editor: Option<MachinePathBuf>,
     /// All the selected files (`VIRTUAL_FILE_ARRAY`) when there are more than `path`.
-    pub selection: Vec<PathBuf>,
+    pub selection: Vec<MachinePathBuf>,
     /// What excludes the file, in the Project view.
     pub exclusion: Exclusion,
     /// The bookmark of what is selected.
@@ -92,9 +91,9 @@ pub(crate) struct Exclusion {
 #[derive(Clone)]
 pub(crate) struct VcsContext {
     /// The repository's folder.
-    pub root: PathBuf,
+    pub root: MachinePathBuf,
     /// The file's path from there.
-    pub relative: PathBuf,
+    pub relative: MachinePathBuf,
     /// Whether it is the project's repository, whose log there is.
     pub has_log: bool,
     pub tracked: bool,
@@ -125,7 +124,7 @@ impl VcsContext {
 /// What is known already of a repository, so that git needn't be asked for each of its files.
 #[derive(Clone)]
 pub(crate) struct KnownRepository {
-    root: PathBuf,
+    root: MachinePathBuf,
     status: GitRepositoryStatus,
 }
 
@@ -140,7 +139,7 @@ pub(crate) struct FileInfo {
 
 impl FileInfo {
     /// Has it read. Nothing is known of the file if there is no answer.
-    pub fn read(path: &Path, known: Option<KnownRepository>, cx: &mut App) -> BoxFuture<'static, Self> {
+    pub fn read(path: &MachinePath, known: Option<KnownRepository>, cx: &mut App) -> BoxFuture<'static, Self> {
         let staging = crate::VcsSettings::get(cx).staging_area;
         let root = known.as_ref().map(|known| workers::folder(&known.root));
         let answer = workers::ask(path, |path| ReadGitFileState { path, known: root }, cx);
@@ -148,7 +147,7 @@ impl FileInfo {
     }
 
     /// Also with what excludes it in the project at `root`.
-    pub fn read_in(root: &Path, path: &Path, cx: &mut App) -> BoxFuture<'static, Self> {
+    pub fn read_in(root: &MachinePath, path: &MachinePath, cx: &mut App) -> BoxFuture<'static, Self> {
         let on_worker = workers::folder(path);
         let default_exclusions = crate::project_files::default_lines();
         let exclusion = workers::ask(root, |project| FindExclusion { project, path: on_worker, default_exclusions }, cx);
@@ -158,7 +157,7 @@ impl FileInfo {
 
     fn of(state: GitFileState, known: Option<KnownRepository>, staging: bool) -> Self {
         let vcs = state.in_repository.and_then(|file| {
-            let root = file.root.to_path_buf()?;
+            let root = workers::path(&file.root);
             let (has_log, known) = known.map_or((true, None), |known| (known.root == root, Some(known.status)));
             Some(VcsContext {
                 has_log,
@@ -169,8 +168,8 @@ impl FileInfo {
                 staging,
                 ignored: file.is_ignored,
                 repository: file.repository.or(known)?,
-                relative: file.path,
-                root,
+                relative: file.path.into(),
+                root: root,
             })
         });
         Self { is_directory: state.is_folder, vcs, exclusion: None }
@@ -198,24 +197,24 @@ impl FileContext {
         Some(KnownRepository { root: vcs.root.clone(), status: vcs.repository })
     }
 
-    pub fn new(path: &Path, info: FileInfo, annotated: bool) -> Self {
+    pub fn new(path: &MachinePath, info: FileInfo, annotated: bool) -> Self {
         let FileInfo { is_directory, vcs, exclusion } = info;
         let exclusion = Exclusion { excluded: exclusion.is_some(), cancel: exclusion };
         Self { is_directory, vcs, exclusion, annotated, ..Self::of(path) }
     }
 
     /// A file as a commit has it: it isn't under version control itself.
-    pub fn of_revision(path: &Path) -> Self {
+    pub fn of_revision(path: &MachinePath) -> Self {
         Self { is_revision: true, ..Self::of(path) }
     }
 
     /// A tab that has no file.
-    pub fn of_tab(path: &Path, name: gpui::SharedString) -> Self {
+    pub fn of_tab(path: &MachinePath, name: gpui::SharedString) -> Self {
         Self { is_revision: true, tab_name: Some(name), ..Self::of(path) }
     }
 
     /// A file of which no more is known.
-    pub fn of(path: &Path) -> Self {
+    pub fn of(path: &MachinePath) -> Self {
         Self {
             path: path.to_path_buf(),
             is_directory: false,
@@ -234,13 +233,13 @@ impl FileContext {
     }
 
     /// The files and folders it is about.
-    pub fn paths(&self) -> &[PathBuf] {
+    pub fn paths(&self) -> &[MachinePathBuf] {
         if self.selection.is_empty() { std::slice::from_ref(&self.path) } else { &self.selection }
     }
 
     /// Whether the history of `paths`, which start with this one, can be shown (`TabbedShowHistoryAction.isEnabled`): that of a
     /// file that git has, or of folders.
-    pub fn can_show_history(&self, paths: &[PathBuf], cx: &App) -> bool {
+    pub fn can_show_history(&self, paths: &[MachinePathBuf], cx: &App) -> bool {
         self.vcs.as_ref().is_some_and(|vcs| match paths {
             [_] if self.is_file() => vcs.has_history(),
             _ => vcs.has_log && !vcs.ignored && log_filters::of_folders(&vcs.root, paths, |path| files::is_folder(path, cx)).is_some(),
@@ -257,14 +256,14 @@ const PROJECT_VIEW_POPUP: &str = "ProjectViewPopup";
 
 /// What New has in the project at `root`. Where the scratch files are the project, File and Scratch File would make one in the same
 /// folder, so only File is there.
-fn new_group(entries: Vec<MenuEntry>, root: Option<&Path>) -> Vec<MenuEntry> {
+fn new_group(entries: Vec<MenuEntry>, root: Option<&MachinePath>) -> Vec<MenuEntry> {
     let is_scratch = root.is_some_and(crate::scratches::is_place);
     let is_left_out = |entry: &MenuEntry| is_scratch && matches!(entry, MenuEntry::Item(item) if item.id == "NewScratchFile");
     entries.into_iter().filter(|entry| !is_left_out(entry)).collect()
 }
 
 /// The Project view's popup menu (`IdeActions.GROUP_PROJECT_VIEW_POPUP`) for a file or folder of the project at `root`.
-pub(crate) fn project_view_menu(context: &FileContext, root: &Path, cx: &App) -> Vec<MenuEntry> {
+pub(crate) fn project_view_menu(context: &FileContext, root: &MachinePath, cx: &App) -> Vec<MenuEntry> {
     let new_group = new_group(ActionGroups::entries_at("NewGroup", PROJECT_VIEW_POPUP, cx), Some(root));
     let git_group = ActionGroups::entries_at("Git.ContextMenu", PROJECT_VIEW_POPUP, cx);
     present(ActionGroups::entries_at("ProjectViewPopupMenu", PROJECT_VIEW_POPUP, cx), &|item| match item.id.as_ref() {
@@ -291,7 +290,7 @@ fn present_change_language(item: &mut MenuItem, context: &FileContext, cx: &App)
 
 /// The main menu's New (`NewActionGroup` with `WeighingNewActionGroup`): what the Project view's has, `ActionPlaces.MAIN_MENU`'s
 /// texts.
-pub(crate) fn new_menu(root: Option<&Path>, cx: &App) -> Vec<MenuEntry> {
+pub(crate) fn new_menu(root: Option<&MachinePath>, cx: &App) -> Vec<MenuEntry> {
     present(new_group(ActionGroups::entries_at("NewGroup", "MainMenu", cx), root), &|item| match item.id.as_ref() {
         "NewFile" => {
             item.set_enabled(true);
@@ -314,7 +313,7 @@ pub(crate) fn new_menu(root: Option<&Path>, cx: &App) -> Vec<MenuEntry> {
     })
 }
 
-pub(crate) fn new_items(context: &FileContext, root: &Path, cx: &App) -> Vec<jolt_ui::list_popup::ListEntry> {
+pub(crate) fn new_items(context: &FileContext, root: &MachinePath, cx: &App) -> Vec<jolt_ui::list_popup::ListEntry> {
     let entries = new_group(ActionGroups::entries("NewGroup", cx), Some(root));
     let items = present(entries, &|item| present_project_view(item, context, &[], &[], cx) && item.enabled);
     jolt_ui::list_popup::from_menu(items)
@@ -796,7 +795,7 @@ fn present_open_in(item: &mut MenuItem, path_popup: bool) {
 /// around it.
 pub(crate) struct TabContext {
     /// The path the tab is found by.
-    pub tab: PathBuf,
+    pub tab: MachinePathBuf,
     pub file: FileContext,
     pub tabs: crate::main_menu::TabsState,
 }
@@ -1010,9 +1009,9 @@ pub(crate) fn is_ignore_action(id: &str) -> bool {
 /// `.gitignore` files that cover them all (named from the project's folder), or else a new one in the
 /// repository's root, and `.git/info/exclude` (`AddToGitExcludeAction`). One action shows as
 /// itself (`isPerformGroup`), more as a submenu.
-pub(crate) fn present_ignore_group(item: &mut MenuItem, paths: &[PathBuf], root: &Path, cx: &App) -> bool {
+pub(crate) fn present_ignore_group(item: &mut MenuItem, paths: &[MachinePathBuf], root: &MachinePath, cx: &App) -> bool {
     // `findSuitableIgnoreFiles`: those in a file's folder or a folder above it, for every file.
-    let suitable = |path: &Path| {
+    let suitable = |path: &MachinePath| {
         let mut found = Vec::new();
         let mut folder = path.parent();
         while let Some(dir) = folder.filter(|dir| dir.starts_with(root)) {
@@ -1067,33 +1066,33 @@ pub(crate) struct ChangesSelection {
     /// Whether the project has changes, selected or not.
     pub has_changes: bool,
     /// The changed files under the selected nodes (`CHANGES`), and the unversioned ones (`UNVERSIONED_FILE_PATHS_DATA_KEY`).
-    pub changes: Vec<PathBuf>,
-    pub unversioned: Vec<PathBuf>,
+    pub changes: Vec<MachinePathBuf>,
+    pub unversioned: Vec<MachinePathBuf>,
     /// Whether there are ignored ones among them (`IGNORED_FILE_PATHS_DATA_KEY`).
     pub has_ignored: bool,
     /// Those of them that are on disk (`VIRTUAL_FILE_ARRAY`).
-    pub on_disk: Vec<PathBuf>,
+    pub on_disk: Vec<MachinePathBuf>,
     /// The unversioned files selected themselves (`EXACTLY_SELECTED_FILES_DATA_KEY`: a change isn't mapped to its file).
-    pub exact: Vec<PathBuf>,
+    pub exact: Vec<MachinePathBuf>,
     /// The file on disk of the row that the keyboard moves from (`VIRTUAL_FILE`).
     pub lead: Option<Lead>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct Lead {
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     /// Whether a commit has it: it is neither unversioned nor added.
     pub has_history: bool,
 }
 
 impl ChangesSelection {
     /// Every selected file.
-    pub fn files(&self) -> Vec<PathBuf> {
+    pub fn files(&self) -> Vec<MachinePathBuf> {
         self.changes.iter().chain(&self.unversioned).cloned().collect()
     }
 
     /// The files that the ignore actions take (`IgnoreFileAction`'s `getSelectedFiles`).
-    pub fn to_ignore(&self) -> &[PathBuf] {
+    pub fn to_ignore(&self) -> &[MachinePathBuf] {
         if self.exact.is_empty() { &self.on_disk } else { &self.exact }
     }
 }
@@ -1224,7 +1223,7 @@ pub(crate) struct StageContext {
     pub untracked: bool,
     pub conflicted: bool,
     /// The selected nodes' files that are on disk.
-    pub on_disk: Vec<PathBuf>,
+    pub on_disk: Vec<MachinePathBuf>,
     /// Just one file is selected, which a commit has.
     pub has_history: bool,
     pub repository: Option<crate::git::Repository>,
@@ -1444,7 +1443,7 @@ pub(crate) fn action_icon(reference: &str) -> MenuIcon {
 /// parts go down (`..` up, `~` to the home folder at its start), and none of them may be a file
 /// already, nor the last one a folder. An ignored name is an error for a file and a warning for
 /// a directory.
-pub(crate) fn check_new_name(input: &str, directory: &Path, is_directory: bool, cx: &App) -> Option<InputMessage> {
+pub(crate) fn check_new_name(input: &str, directory: &MachinePath, is_directory: bool, cx: &App) -> Option<InputMessage> {
     let error = |text: String| Some(InputMessage::Error(text.into()));
     let tokens: Vec<&str> = input.split(['/', '\\']).filter(|token| !token.is_empty()).collect();
     // `CreateFileAction.getFileName`: the part after the last separator.
@@ -1458,12 +1457,12 @@ pub(crate) fn check_new_name(input: &str, directory: &Path, is_directory: bool, 
         }
         if let Some(current) = folder.clone() {
             if index == 0 && *token == "~" {
-                folder = std::env::var_os("HOME").map(PathBuf::from);
+                folder = std::env::var_os("HOME").map(MachinePathBuf::from);
                 if folder.is_none() {
                     return error("User home directory not found".into());
                 }
             } else if *token == ".." {
-                folder = current.parent().map(Path::to_path_buf);
+                folder = current.parent().map(MachinePath::to_path_buf);
                 if folder.is_none() {
                     return error(format!("Invalid directory: '{}{}..'", current.display(), std::path::MAIN_SEPARATOR));
                 }
@@ -1492,7 +1491,13 @@ pub(crate) fn check_new_name(input: &str, directory: &Path, is_directory: bool, 
 /// `line` is the caret's in the file's editor, from one, where that has the focus. Copying a source root's path or a code
 /// reference needs what Jolt does not have (source roots, PSI).
 /// The paths from a root have slashes on every system, as `VfsUtilCore.getRelativePath` gives them.
-fn copy_reference(id: &str, path: &Path, project_root: &Path, repository_root: Option<&Path>, line: Option<usize>) -> Option<String> {
+fn copy_reference(
+    id: &str,
+    path: &MachinePath,
+    project_root: &MachinePath,
+    repository_root: Option<&MachinePath>,
+    line: Option<usize>,
+) -> Option<String> {
     match id {
         // `CopyFileWithLineNumberPathProvider`, and `CopyReferenceAction` without a language's names: `FqnUtil.getVirtualFileFqn`
         // and the line.
@@ -1529,12 +1534,14 @@ pub(crate) fn reveal_text() -> String {
 }
 
 /// `RevealFileAction.openFile`: the system's file manager, showing `path` selected where it can, or a root's contents.
-pub(crate) fn reveal(path: &Path, cx: &App) {
+pub(crate) fn reveal(path: &MachinePath, cx: &App) {
+    let Some(path) = path.as_local() else { return };
     if path.parent().is_some() { cx.reveal_path(path) } else { cx.open_with_system(path) }
 }
 
 /// `OpenInAssociatedApplicationAction`: the application the system opens the file with.
-pub(crate) fn open_in_associated_application(path: &Path, cx: &App) {
+pub(crate) fn open_in_associated_application(path: &MachinePath, cx: &App) {
+    let Some(path) = path.as_local() else { return };
     cx.open_with_system(path);
 }
 
@@ -1574,7 +1581,7 @@ mod tests {
         }
     }
 
-    fn message(input: &str, directory: &Path, is_directory: bool, cx: &mut gpui::TestAppContext) -> Option<String> {
+    fn message(input: &str, directory: &MachinePath, is_directory: bool, cx: &mut gpui::TestAppContext) -> Option<String> {
         cx.update(|cx| check_new_name(input, directory, is_directory, cx)).map(|message| match message {
             InputMessage::Error(text) => format!("error: {text}"),
             InputMessage::Warning(text) => format!("warning: {text}"),
@@ -1586,31 +1593,40 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("jolt-new-name-test-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("a.txt"), "").unwrap();
-        let _files = crate::test_support::know(&dir, &["", "sub"], cx);
-        assert_eq!(message("b.txt", &dir, false, cx), None);
-        assert_eq!(message("sub/b.txt", &dir, false, cx), None);
-        assert_eq!(message("a.txt", &dir, false, cx).as_deref(), Some("error: A file with the name 'a.txt' already exists"));
-        assert_eq!(message("sub", &dir, false, cx).as_deref(), Some("error: A directory with the name 'sub' already exists"));
-        assert_eq!(message("a.txt/c", &dir, true, cx).as_deref(), Some("error: A file with the name 'a.txt' already exists"));
-        assert_eq!(message("sub/..", &dir, false, cx).as_deref(), Some("error: '..' is an invalid file name"));
-        assert_eq!(message("sub/..", &dir, true, cx).as_deref(), Some("error: '..' is an invalid directory name"));
-        assert_eq!(message("sub/new", &dir, true, cx), None);
-        assert_eq!(message("", &dir, false, cx), None);
+        let _files = crate::test_support::know(MachinePath::new(&dir), &["", "sub"], cx);
+        assert_eq!(message("b.txt", MachinePath::new(&dir), false, cx), None);
+        assert_eq!(message("sub/b.txt", MachinePath::new(&dir), false, cx), None);
+        assert_eq!(
+            message("a.txt", MachinePath::new(&dir), false, cx).as_deref(),
+            Some("error: A file with the name 'a.txt' already exists")
+        );
+        assert_eq!(
+            message("sub", MachinePath::new(&dir), false, cx).as_deref(),
+            Some("error: A directory with the name 'sub' already exists")
+        );
+        assert_eq!(
+            message("a.txt/c", MachinePath::new(&dir), true, cx).as_deref(),
+            Some("error: A file with the name 'a.txt' already exists")
+        );
+        assert_eq!(message("sub/..", MachinePath::new(&dir), false, cx).as_deref(), Some("error: '..' is an invalid file name"));
+        assert_eq!(message("sub/..", MachinePath::new(&dir), true, cx).as_deref(), Some("error: '..' is an invalid directory name"));
+        assert_eq!(message("sub/new", MachinePath::new(&dir), true, cx), None);
+        assert_eq!(message("", MachinePath::new(&dir), false, cx), None);
         let ignored = "Trying to create a directory with an ignored name ('.git'); the result will not be visible";
-        assert_eq!(message(".git", &dir, false, cx), Some(format!("error: {ignored}")));
-        assert_eq!(message(".git", &dir, true, cx), Some(format!("warning: {ignored}")));
+        assert_eq!(message(".git", MachinePath::new(&dir), false, cx), Some(format!("error: {ignored}")));
+        assert_eq!(message(".git", MachinePath::new(&dir), true, cx), Some(format!("warning: {ignored}")));
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn copies_a_files_paths() {
-        let root = Path::new("/work/demo");
+        let root = MachinePath::new("/work/demo");
         let path = root.join("src/main.rs");
-        let copy = |id: &str, repository: Option<&Path>| copy_reference(id, &path, root, repository, None);
-        assert_eq!(copy("CopyAbsolutePath", None).map(PathBuf::from), Some(PathBuf::from("/work/demo/src/main.rs")));
+        let copy = |id: &str, repository: Option<&MachinePath>| copy_reference(id, &path, root, repository, None);
+        assert_eq!(copy("CopyAbsolutePath", None).map(MachinePathBuf::from), Some(MachinePathBuf::from("/work/demo/src/main.rs")));
         assert_eq!(copy("CopyFileName", None).as_deref(), Some("main.rs"));
         assert_eq!(copy("CopyContentRootPath", None).as_deref(), Some("src/main.rs"));
-        assert_eq!(copy("CopyPathFromRepositoryRootProvider", Some(Path::new("/work"))).as_deref(), Some("demo/src/main.rs"));
+        assert_eq!(copy("CopyPathFromRepositoryRootProvider", Some(MachinePath::new("/work"))).as_deref(), Some("demo/src/main.rs"));
         // Outside an editor there is no line, without a repository no path from its root.
         assert_eq!(copy("CopyPathWithLineNumber", None), None);
         assert_eq!(copy_reference("CopyPathWithLineNumber", &path, root, None, Some(3)).as_deref(), Some("src/main.rs:3"));
@@ -1629,8 +1645,8 @@ const COPY_POPUP_TITLE: &str = "Copy";
 pub(crate) fn show_copy_reference<V: 'static>(
     view: &mut V,
     menu: fn(&mut V) -> &mut jolt_ui::popup_menu::ContextMenu,
-    files: &[PathBuf],
-    root: PathBuf,
+    files: &[MachinePathBuf],
+    root: MachinePathBuf,
     line: Option<usize>,
     position: gpui::Point<gpui::Pixels>,
     window: &mut gpui::Window,
@@ -1646,7 +1662,7 @@ pub(crate) fn show_copy_reference<V: 'static>(
     let roots = workers::ask(&root, |_| FindGitRoots { paths: workers::folders(&files) }, cx);
     let show = move |view: &mut V, roots: Option<Vec<Option<WorkerPath>>>, window: &mut Window, cx: &mut Context<V>| {
         let mut roots = roots.unwrap_or_default().into_iter();
-        let in_repository = |path| (path, roots.next().flatten().and_then(|root| root.to_path_buf()));
+        let in_repository = |path| (path, roots.next().flatten().map(|root| workers::path(&root)));
         let files = files.into_iter().map(in_repository).collect();
         show_references(view, menu, files, &root, line, position, window, cx);
     };
@@ -1658,8 +1674,8 @@ pub(crate) fn show_copy_reference<V: 'static>(
 fn show_references<V: 'static>(
     view: &mut V,
     menu: fn(&mut V) -> &mut jolt_ui::popup_menu::ContextMenu,
-    files: Vec<(PathBuf, Option<PathBuf>)>,
-    root: &Path,
+    files: Vec<(MachinePathBuf, Option<MachinePathBuf>)>,
+    root: &MachinePath,
     line: Option<usize>,
     position: gpui::Point<gpui::Pixels>,
     window: &mut Window,

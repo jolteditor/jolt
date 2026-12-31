@@ -76,7 +76,7 @@ impl Workbench {
 
     /// What can show the file or folder at `path`, in the order of `StandardTargetWeights`. `is_plain` says that nothing but
     /// its path is known (`FileSelectInContext` without an editor).
-    fn select_in_targets(&self, path: &Path, is_plain: bool, cx: &mut App) -> Vec<ListEntry> {
+    fn select_in_targets(&self, path: &MachinePath, is_plain: bool, cx: &mut App) -> Vec<ListEntry> {
         let is_file = crate::files::is_file(path, cx);
         self.project_view.update(cx, |view, cx| view.look_up(path, cx));
         let shows_it = self.project_view.read(cx).panes_with(path, self.editors.read(cx).tab_paths(), cx);
@@ -109,7 +109,7 @@ impl Workbench {
         .into()
     }
 
-    pub(super) fn show_select_in(&mut self, path: PathBuf, place: PopupPlace, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_select_in(&mut self, path: MachinePathBuf, place: PopupPlace, window: &mut Window, cx: &mut Context<Self>) {
         let is_plain = self.commit_view.focus_handle(cx).contains_focused(window, cx);
         let entries = self.select_in_targets(&path, is_plain, cx);
         let style =
@@ -130,7 +130,7 @@ impl Workbench {
         );
     }
 
-    pub(super) fn select_in(&mut self, target: &str, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn select_in(&mut self, target: &str, path: &MachinePath, window: &mut Window, cx: &mut Context<Self>) {
         match target {
             PROJECT_VIEW => self.select_in_first_pane(path, |_| true, window, cx),
             SCOPE => self.select_in_first_pane(path, is_scope, window, cx),
@@ -176,7 +176,7 @@ impl Workbench {
     /// Selects in the first pane that has the file, of those `is_wanted`: the one that shows, then for a scope the other scopes
     /// (`SelectInProjectViewImpl.doSelectInScopeViewPane`), then the others in their order
     /// (`LegacyProjectViewSelectInTargetProvider`, `selectInAnyTarget`).
-    fn select_in_first_pane(&mut self, path: &Path, is_wanted: fn(&Pane) -> bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn select_in_first_pane(&mut self, path: &MachinePath, is_wanted: fn(&Pane) -> bool, window: &mut Window, cx: &mut Context<Self>) {
         self.project_view.update(cx, |view, cx| view.look_up(path, cx));
         let view = self.project_view.read(cx);
         let (shown, shows_it) = (view.pane(), view.panes_with(path, self.editors.read(cx).tab_paths(), cx));
@@ -198,7 +198,7 @@ impl Workbench {
     }
 
     /// `ProjectViewSelectInTarget.select`.
-    fn select_in_pane(&mut self, pane: Pane, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    fn select_in_pane(&mut self, pane: Pane, path: &MachinePath, window: &mut Window, cx: &mut Context<Self>) {
         self.show_tool_window(layout::PROJECT, window, cx);
         let tabs = self.editors.read(cx).tab_paths();
         self.project_view.update(cx, |view, cx| {

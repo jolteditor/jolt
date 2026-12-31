@@ -6,8 +6,6 @@
 
 //! The popups of the bookmarked lines, with a preview, and of the bookmarks with a digit or letter.
 
-use std::path::PathBuf;
-
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement, Pixels, Point,
     Render, Size, Task, Window, div, prelude::*, px, size,
@@ -19,6 +17,7 @@ use jolt_ui::speed_search::highlight;
 use jolt_ui::title_panel::TitlePanel;
 use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow, paint_element};
 use jolt_ui::window_mouse::{WindowMouse, resize_zones};
+use jolt_util::machine_path::MachinePathBuf;
 
 use super::manager::BUNDLE;
 use super::model::{Bookmark, BookmarkType};
@@ -53,7 +52,7 @@ fn sign_of(stroke: &gpui::Keystroke) -> Option<BookmarkType> {
 
 /// `ShowLineBookmarksAction`'s popup.
 pub(crate) struct LineBookmarks {
-    root: PathBuf,
+    root: MachinePathBuf,
     view: Entity<BookmarksView>,
     frame: AnyWindowHandle,
     window: Option<AnyWindowHandle>,
@@ -67,7 +66,7 @@ pub(crate) struct LineBookmarks {
 impl EventEmitter<BookmarksPopupEvent> for LineBookmarks {}
 
 pub(crate) fn show_line_bookmarks(
-    root: PathBuf,
+    root: MachinePathBuf,
     area: &Entity<EditorArea>,
     project_view: &Entity<ProjectView>,
     window: &mut Window,
@@ -103,7 +102,7 @@ pub(crate) fn show_line_bookmarks(
 
 impl LineBookmarks {
     fn new(
-        root: PathBuf,
+        root: MachinePathBuf,
         area: &Entity<EditorArea>,
         project_view: &Entity<ProjectView>,
         frame: AnyWindowHandle,
@@ -248,7 +247,7 @@ pub(crate) struct SignBookmarks {
 impl EventEmitter<BookmarksPopupEvent> for SignBookmarks {}
 
 pub(crate) fn show_sign_bookmarks(
-    root: PathBuf,
+    root: MachinePathBuf,
     area: &Entity<EditorArea>,
     window: &mut Window,
     cx: &mut App,

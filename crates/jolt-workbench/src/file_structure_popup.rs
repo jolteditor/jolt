@@ -6,7 +6,6 @@
 //! The File Structure popup: what the file declares, as a tree that typing narrows down.
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
@@ -24,6 +23,7 @@ use jolt_ui::title_panel::TitlePanel;
 use jolt_ui::tree::{Tree, TreeEvent, TreeLayout};
 use jolt_ui::window_mouse::{WindowMouse, resize_zones};
 use jolt_ui::{ActiveTheme as _, icon};
+use jolt_util::machine_path::MachinePathBuf;
 
 use crate::editor_area::EditorArea;
 use crate::structure::{EXPANDED_LEVELS, Nodes, cell, expand};
@@ -57,8 +57,8 @@ struct Shared {
 }
 
 pub(crate) struct FileStructurePopup {
-    root: PathBuf,
-    path: PathBuf,
+    root: MachinePathBuf,
+    path: MachinePathBuf,
     title: SharedString,
     shared: Rc<Shared>,
     tree: Entity<Tree<usize>>,
@@ -87,7 +87,14 @@ fn narrows_down() -> bool {
 
 /// Shows what the file at `path` declares, which `client` knows (`ViewStructureAction`). Without one it says that there is no structure
 /// (`ViewStructureActionBase.isPopupAvailableFor`: the popup shows for every file).
-pub(crate) fn show(path: PathBuf, client: Option<&Client>, area: &Entity<EditorArea>, root: PathBuf, window: &mut Window, cx: &mut App) {
+pub(crate) fn show(
+    path: MachinePathBuf,
+    client: Option<&Client>,
+    area: &Entity<EditorArea>,
+    root: MachinePathBuf,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let symbols = client.and_then(|client| client.file_symbols(&path));
     let caret = area.read(cx).cached_editor(&path).map_or(0, |editor| editor.read(cx).caret_offset());
     let frame = window.window_handle();
@@ -140,7 +147,13 @@ fn minimum_size(cx: &App) -> gpui::Size<f32> {
 }
 
 impl FileStructurePopup {
-    fn new(path: PathBuf, area: WeakEntity<EditorArea>, root: PathBuf, frame: AnyWindowHandle, cx: &mut Context<Self>) -> Self {
+    fn new(
+        path: MachinePathBuf,
+        area: WeakEntity<EditorArea>,
+        root: MachinePathBuf,
+        frame: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let shared: Rc<Shared> = Rc::default();
         let tree = cx.new(|cx| {
             let (nodes, texts, picks) = (shared.clone(), shared.clone(), shared.clone());

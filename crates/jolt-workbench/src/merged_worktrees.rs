@@ -1,13 +1,13 @@
 //! Deletes the worktrees of a repository whose commits are all in its main branch, except those that are open or have changed files.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 
 use futures::StreamExt as _;
 use gpui::{App, AsyncApp, Global, SharedString};
 use jolt_git::{Error, Progress};
 use jolt_protocol::{DeleteUnchangedGitWorktree, GitWorktreeDeletion, ReadGitWorktreePending};
 use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::OpenProjects;
 use crate::projects_window;
@@ -19,7 +19,7 @@ const AT_ONCE: usize = 4;
 
 /// Those that go on, by the folders that the repositories' worktrees share.
 #[derive(Default)]
-pub(crate) struct Sweeps(HashMap<PathBuf, Sweep>);
+pub(crate) struct Sweeps(HashMap<MachinePathBuf, Sweep>);
 
 impl Global for Sweeps {}
 
@@ -30,7 +30,7 @@ pub(crate) struct Sweep {
     done: usize,
     total: usize,
     is_stopped: bool,
-    pub gone: HashSet<PathBuf>,
+    pub gone: HashSet<MachinePathBuf>,
 }
 
 impl Sweep {
@@ -44,19 +44,19 @@ impl Sweep {
 }
 
 /// What goes on in the repository whose worktrees share the folder `shared`.
-pub(crate) fn sweep<'a>(shared: &Path, cx: &'a App) -> Option<&'a Sweep> {
+pub(crate) fn sweep<'a>(shared: &MachinePath, cx: &'a App) -> Option<&'a Sweep> {
     cx.try_global::<Sweeps>()?.0.get(shared)
 }
 
 /// Stops before the next worktree.
-pub(crate) fn stop(shared: &Path, cx: &mut App) {
+pub(crate) fn stop(shared: &MachinePath, cx: &mut App) {
     if let Some(sweep) = cx.default_global::<Sweeps>().0.get_mut(shared) {
         sweep.is_stopped = true;
     }
 }
 
 /// Stops if nothing is being deleted, as nobody waits for the question.
-pub(crate) fn stop_checking(shared: &Path, cx: &mut App) {
+pub(crate) fn stop_checking(shared: &MachinePath, cx: &mut App) {
     if sweep(shared, cx).is_some_and(|sweep| !sweep.is_deleting) {
         stop(shared, cx);
     }
@@ -65,7 +65,7 @@ pub(crate) fn stop_checking(shared: &Path, cx: &mut App) {
 /// A worktree that can go.
 #[derive(Clone)]
 struct Merged {
-    folder: PathBuf,
+    folder: MachinePathBuf,
     /// Its last commit.
     commit: String,
     branch: Option<String>,
@@ -96,7 +96,7 @@ fn question(count: usize, main: &str, kept: Kept) -> String {
 
 /// Looks for the merged worktrees of the repository of the project in `root`, which share the folder `shared`, asks whether to delete
 /// them, and does it.
-pub(crate) fn delete_merged(root: PathBuf, shared: PathBuf, cx: &mut App) {
+pub(crate) fn delete_merged(root: MachinePathBuf, shared: MachinePathBuf, cx: &mut App) {
     let sweeps = &mut cx.default_global::<Sweeps>().0;
     if sweeps.contains_key(&shared) {
         return;
@@ -118,24 +118,24 @@ pub(crate) fn delete_merged(root: PathBuf, shared: PathBuf, cx: &mut App) {
 }
 
 /// The merged worktrees that can go, after the name of the main branch, and why others can't.
-async fn find(root: &Path, shared: &Path, cx: &mut AsyncApp) -> Option<(String, Vec<Merged>, Kept)> {
+async fn find(root: &MachinePath, shared: &MachinePath, cx: &mut AsyncApp) -> Option<(String, Vec<Merged>, Kept)> {
     let repository = cx.update(|cx| workers::repository(root, true, cx)).await?;
     let mut kept = Kept::default();
     let folders: Vec<_> = repository.worktrees.iter().map(|worktree| worktree.folder.clone()).collect();
     let is_open = cx.update(|cx| {
-        let open: Vec<PathBuf> = cx.default_global::<OpenProjects>().0.iter().map(|project| project.root.clone()).collect();
-        move |folder: &Path| open.iter().any(|root| root.starts_with(folder))
+        let open: Vec<MachinePathBuf> = cx.default_global::<OpenProjects>().0.iter().map(|project| project.root.clone()).collect();
+        move |folder: &MachinePath| open.iter().any(|root| root.starts_with(folder))
     });
     let mut merged = Vec::new();
     for worktree in repository.worktrees.into_iter().filter(|worktree| worktree.is_merged && !worktree.is_main) {
         let has_others = folders.iter().any(|folder| *folder != worktree.folder && folder.starts_with(&worktree.folder));
         let (Some(folder), Some(commit)) = (worktree.folder.to_path_buf(), worktree.commit) else { continue };
-        if is_open(&folder) {
+        if is_open(MachinePath::new(&folder)) {
             kept.open += 1;
         } else if worktree.is_locked {
             kept.locked += 1;
         } else if !has_others && worktree.is_there {
-            merged.push(Merged { folder, commit, branch: worktree.branch });
+            merged.push(Merged { folder: folder.into(), commit, branch: worktree.branch });
         }
     }
     cx.update(|cx| {
@@ -173,7 +173,7 @@ async fn find(root: &Path, shared: &Path, cx: &mut AsyncApp) -> Option<(String, 
     Some((repository.main_branch.unwrap_or_default(), merged, kept))
 }
 
-fn ask(root: PathBuf, shared: PathBuf, main: String, merged: Vec<Merged>, kept: Kept, cx: &mut App) {
+fn ask(root: MachinePathBuf, shared: MachinePathBuf, main: String, merged: Vec<Merged>, kept: Kept, cx: &mut App) {
     let count = merged.len();
     let is_any = count > 0;
     let message = match kept.text() {
@@ -204,7 +204,7 @@ fn ask(root: PathBuf, shared: PathBuf, main: String, merged: Vec<Merged>, kept: 
 }
 
 /// Deletes them one after the other. One that was opened or has changed in the meantime stays.
-fn delete_all(root: PathBuf, shared: PathBuf, merged: Vec<Merged>, with_branches: bool, cx: &mut App) {
+fn delete_all(root: MachinePathBuf, shared: MachinePathBuf, merged: Vec<Merged>, with_branches: bool, cx: &mut App) {
     let protected = crate::update_process::git_options(cx).protected_branches;
     let sweep = Sweep { is_deleting: true, total: merged.len(), ..Sweep::default() };
     cx.default_global::<Sweeps>().0.insert(shared.clone(), sweep);

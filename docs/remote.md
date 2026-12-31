@@ -93,11 +93,17 @@ often. Terminals and runs have to outlive that, which is why each has a holder.
 A path such as `/Users/me/project` can exist on both computers. If one place in the code forgot that a project is remote,
 it would change the local file, without an error. So the compiler has to find these places:
 
-- **A type for the paths of projects** has the machine and the path on it. It is used for local projects too. It has
-  `join`, `parent`, `file_name` and so on, and can't be turned into a `Path` outside the worker.
-- **It follows the rules of its machine:** separators, whether case matters, and names that aren't valid Unicode, which
-  Linux allows. `PathBuf` follows those of the computer it runs on, so it would be wrong for a Linux project in Jolt on
-  Windows.
+- **A type for the paths of projects** has the machine and the path on it: `MachinePath` and `MachinePathBuf` in `jolt-util`.
+  It is used for local projects too. It has the functions of `Path` and `PathBuf` (`join`, `parent`, `file_name` and so on), but
+  the compiler refuses it where a `Path` is wanted, so it can't be given to `std::fs` by mistake. `as_local` gives the `Path` of a
+  file on this computer, and nothing for one on a server.
+- **As text** a path on a server is `ssh://SERVER/home/me/project`, in the settings and in the arguments of a restart
+  (`to_stored`). What the user sees or copies is `/home/me/project`.
+- **A worker knows no machines.** The messages have a `WorkerPath`: a path on the worker's computer, with the rules of its system:
+  separators, whether case matters, and names that aren't valid Unicode, which Linux allows. `PathBuf` follows the rules of the
+  computer it runs on, so it would be wrong for a Linux project in Jolt on Windows.
+- **In one place each way** a path becomes a worker's (`on_machine`) and a worker's answer gets its machine (`workers::path`).
+  Git's own types keep a `PathBuf`, mostly relative to the repository.
 - **Files are reached through the machine**, by messages to its worker.
 - **Copying between machines names both.**
 - **Jolt's settings, logs, updates and recovery files** are always local and keep `PathBuf`. What is stored for a project
@@ -105,8 +111,9 @@ it would change the local file, without an error. So the compiler has to find th
 - **A test rejects `std::fs`, `Path::exists` and `process::Command`** in the crates that are for the UI, but for a list of
   exceptions: `only_the_worker_uses_the_disk.rs` in `jolt-worker`.
 
-This is the largest part of the work. In `jolt-workbench` about 340 lines use the disk directly and about 1,950 mention a
-path.
+To do with the connection to servers: `workers::path` takes every answer to be about this computer, paths that the user types in
+a dialog or a search are taken to be on this computer (`on_same_machine` is for them), and a worktree on a server counts as a project
+of its own in the settings (`linked_worktree`).
 
 ## Protocol
 

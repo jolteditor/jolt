@@ -9,7 +9,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _, WeakEntity, Window};
@@ -25,6 +24,7 @@ use jolt_ui::gui_form::{GridForm, bounds, label, label_size, nested_bounds, plac
 use jolt_ui::jb_list::JbList;
 use jolt_ui::popup_menu::ActionTexts;
 use jolt_ui::{Insets, Size};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::editor_area::{EditorArea, Kinds, disk};
 use crate::main_menu::control_text;
@@ -46,14 +46,14 @@ const LABEL_SIZE: Size = Size { width: 34, height: 14 };
 /// `ReadonlyStatusHandler`: makes files writable, with the user's consent.
 #[derive(Clone)]
 pub(crate) struct ReadonlyStatusHandler {
-    root: PathBuf,
+    root: MachinePathBuf,
     area: WeakEntity<EditorArea>,
     /// The open files that can't be written.
-    protected: Rc<RefCell<HashSet<PathBuf>>>,
+    protected: Rc<RefCell<HashSet<MachinePathBuf>>>,
 }
 
 impl ReadonlyStatusHandler {
-    pub fn new(root: &Path, area: WeakEntity<EditorArea>, protected: Rc<RefCell<HashSet<PathBuf>>>) -> Self {
+    pub fn new(root: &MachinePath, area: WeakEntity<EditorArea>, protected: Rc<RefCell<HashSet<MachinePathBuf>>>) -> Self {
         Self { root: root.to_owned(), area, protected }
     }
 
@@ -65,7 +65,7 @@ impl ReadonlyStatusHandler {
     /// (`ensureFilesWritable`): at once unless there is something to ask.
     pub fn ensure_writable<T: 'static>(
         &self,
-        paths: Vec<PathBuf>,
+        paths: Vec<MachinePathBuf>,
         this: &mut T,
         then: impl FnOnce(&mut T, Result<(), String>, &mut Window, &mut Context<T>) + 'static,
         window: &mut Window,
@@ -80,8 +80,8 @@ impl ReadonlyStatusHandler {
 
     fn ask<T: 'static>(
         &self,
-        paths: Vec<PathBuf>,
-        mut protected: Vec<PathBuf>,
+        paths: Vec<MachinePathBuf>,
+        mut protected: Vec<MachinePathBuf>,
         this: &mut T,
         then: impl FnOnce(&mut T, Result<(), String>, &mut Window, &mut Context<T>) + 'static,
         window: &mut Window,
@@ -111,13 +111,13 @@ impl ReadonlyStatusHandler {
     }
 
     /// Has the editor of a file ask this one.
-    pub fn give(&self, path: &Path, editor: &Entity<Editor>, cx: &mut App) {
+    pub fn give(&self, path: &MachinePath, editor: &Entity<Editor>, cx: &mut App) {
         let access = FileAccess { handler: self.clone(), path: path.to_owned() };
         editor.update(cx, |editor, _| editor.set_write_access(Some(Rc::new(access))));
     }
 
     /// `HandleType.USE_FILE_SYSTEM.processFiles`: leaves the files that stay as they are.
-    fn make_writable(&self, paths: &mut Vec<PathBuf>, cx: &mut App) {
+    fn make_writable(&self, paths: &mut Vec<MachinePathBuf>, cx: &mut App) {
         // The dialog closes with the answer, so this waits for it.
         let toggled = disk::toggle_read_only(&self.root, paths, cx);
         let toggled = cx.foreground_executor().block_on(toggled);
@@ -143,7 +143,7 @@ impl ReadonlyStatusHandler {
     }
 
     /// `ReadOnlyStatusDialog.show`, with OK's checks in `doOKAction`.
-    fn show_dialog(&self, protected: Vec<PathBuf>, closed: impl FnOnce(&mut App) + 'static, window: &mut Window, cx: &mut App) {
+    fn show_dialog(&self, protected: Vec<MachinePathBuf>, closed: impl FnOnce(&mut App) + 'static, window: &mut Window, cx: &mut App) {
         let content = cx.new(|cx| ReadOnlyStatusDialog::new(protected.clone(), window, cx));
         let (content_size, min_size) = content.update(cx, |dialog, cx| {
             let form = dialog.form(window, cx);
@@ -199,7 +199,7 @@ impl ReadonlyStatusHandler {
 }
 
 /// The files whose texts the changes are to change.
-pub(crate) fn edited_files(changes: &[FileChange]) -> Vec<PathBuf> {
+pub(crate) fn edited_files(changes: &[FileChange]) -> Vec<MachinePathBuf> {
     let edited = |change: &FileChange| match change {
         FileChange::Edit { path, .. } => Some(path.clone()),
         _ => None,
@@ -209,7 +209,7 @@ pub(crate) fn edited_files(changes: &[FileChange]) -> Vec<PathBuf> {
 
 /// `OperationStatusImpl.getReadonlyFilesMessage` of the files that are still protected (CoreBundle
 /// `failed.to.make.file.writable.error.message` and `failed.to.make.the.following.files.writable.error.message`).
-pub(crate) fn failed_message(paths: &[PathBuf]) -> String {
+pub(crate) fn failed_message(paths: &[MachinePathBuf]) -> String {
     match paths {
         [path] => format!("Failed to make {} writable.", path.display()),
         paths => {
@@ -220,7 +220,7 @@ pub(crate) fn failed_message(paths: &[PathBuf]) -> String {
 }
 
 /// What `doOKAction` says of the files that it couldn't make writable.
-fn failure(paths: &[PathBuf], cx: &App) -> SharedString {
+fn failure(paths: &[MachinePathBuf], cx: &App) -> SharedString {
     let names: Vec<_> = paths.iter().take(NAMED_FILES).map(|path| path.display().to_string()).collect();
     let mut names = names.join("<br>");
     if paths.len() > NAMED_FILES {
@@ -232,7 +232,7 @@ fn failure(paths: &[PathBuf], cx: &App) -> SharedString {
 /// The file of an editor.
 pub(crate) struct FileAccess {
     pub handler: ReadonlyStatusHandler,
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
 }
 
 impl WriteAccess for FileAccess {
@@ -289,7 +289,7 @@ impl Texts {
 }
 
 impl ReadOnlyStatusDialog {
-    fn new(files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(files: Vec<MachinePathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (cell_width, list_width) = (Rc::new(Cell::new(0.)), Rc::new(Cell::new(0.)));
         let list = Self::list(&files, &cell_width, &list_width, window, cx);
         let changelist = cx.new(|cx| {
@@ -303,7 +303,7 @@ impl ReadOnlyStatusDialog {
 
     /// `initFileList`.
     fn list(
-        files: &[PathBuf],
+        files: &[MachinePathBuf],
         cell_width: &Rc<Cell<f32>>,
         list_width: &Rc<Cell<f32>>,
         window: &mut Window,
@@ -323,7 +323,7 @@ impl ReadOnlyStatusDialog {
         })
     }
 
-    fn set_files(&mut self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+    fn set_files(&mut self, files: &[MachinePathBuf], window: &mut Window, cx: &mut Context<Self>) {
         self.list = Self::list(files, &self.cell_width, &self.list_width, window, cx);
         cx.notify();
     }
@@ -393,7 +393,7 @@ impl ReadOnlyStatusDialog {
 }
 
 /// `createPresentableFileInfos`.
-fn presentation(path: &Path) -> TargetPresentation {
+fn presentation(path: &MachinePath) -> TargetPresentation {
     TargetPresentation {
         icon: crate::project_view::file_icon_for(path),
         text: path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -417,7 +417,7 @@ mod tests {
 
     #[gpui::test]
     fn only_files_that_exist_and_cannot_be_written_are_asked_about(cx: &mut gpui::TestAppContext) {
-        let protected = |paths: &[PathBuf], cx: &mut gpui::TestAppContext| {
+        let protected = |paths: &[MachinePathBuf], cx: &mut gpui::TestAppContext| {
             let kinds = cx.update(|cx| Kinds::read(&paths[4], paths.to_vec(), cx));
             crate::test_support::wait(kinds, cx).protected(paths)
         };
@@ -433,9 +433,9 @@ mod tests {
             std::fs::set_permissions(&locked, permissions).unwrap();
         };
         lock(true);
-        let paths = [locked.clone(), open, locked.clone(), folder.join("missing"), folder.clone()];
+        let paths = [locked.clone(), open, locked.clone(), folder.join("missing"), folder.clone()].map(MachinePathBuf::from);
         assert_eq!(protected(&paths, cx), [locked.clone()]);
-        assert_eq!(failed_message(&[locked.clone()]), format!("Failed to make {} writable.", locked.display()));
+        assert_eq!(failed_message(&[locked.clone().into()]), format!("Failed to make {} writable.", locked.display()));
         lock(false);
         assert!(protected(&paths, cx).is_empty());
         std::fs::remove_dir_all(folder).unwrap();

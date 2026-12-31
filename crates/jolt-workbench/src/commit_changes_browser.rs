@@ -6,7 +6,6 @@
 //! The files that the commits selected in a dialog change, all together, and their comparisons.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EntityId, InteractiveElement as _, IntoElement as _, ParentElement as _,
@@ -17,6 +16,7 @@ use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::loading_decorator::{DEFAULT_DELAY, LoadingDecorator, LoadingPlace};
 use jolt_ui::popup_menu::ContextMenu;
 use jolt_ui::{ActionButton, ActiveTheme as _};
+use jolt_util::machine_path::MachinePathBuf;
 
 use crate::change_diff::ChangeRequest;
 use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, TreeKind, show_browser_menu, under_toolbar};
@@ -26,7 +26,7 @@ use crate::stage_tree::{self, Place};
 
 pub(crate) struct CommitChangesBrowser {
     repository: Repository,
-    root: PathBuf,
+    root: MachinePathBuf,
     /// The dialog's content.
     dialog: EntityId,
     tree: Entity<ChangesTree>,
@@ -40,7 +40,7 @@ pub(crate) struct CommitChangesBrowser {
 
 impl CommitChangesBrowser {
     /// In the dialog that has `dialog` as its content, saying `empty` until commits are shown.
-    pub fn new(repository: Repository, root: PathBuf, dialog: EntityId, empty: SharedString, cx: &mut Context<Self>) -> Self {
+    pub fn new(repository: Repository, root: MachinePathBuf, dialog: EntityId, empty: SharedString, cx: &mut Context<Self>) -> Self {
         let options = ChangesTreeOptions {
             kind: TreeKind::Browser,
             project: root.clone(),
@@ -138,7 +138,8 @@ impl CommitChangesBrowser {
     pub fn show_diff(&mut self, cx: &mut Context<Self>) {
         let (chain, index) = {
             let (files, index) = self.tree.read(cx).selection_or_all(cx);
-            let changes: HashMap<PathBuf, &LogChange> = self.shown.iter().map(|change| (change.as_change().path, change)).collect();
+            let changes: HashMap<MachinePathBuf, &LogChange> =
+                self.shown.iter().map(|change| (change.as_change().path.into(), change)).collect();
             let changes = files.into_iter().filter_map(|file| changes.get(&file.path));
             let request = |change: &&LogChange| ChangeRequest::compared(self.repository.root(), change);
             (changes.map(request).collect::<Vec<_>>(), index)

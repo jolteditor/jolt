@@ -9,12 +9,11 @@
 //! A comparison in a window of its own (`DiffWindow`), as Show Diff opens one from a dialog: a modal dialog without buttons over
 //! that one, which Escape closes. Jumping to the source closes both.
 
-use std::path::Path;
-
 use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Window, div,
 };
 use jolt_ui::dialog::{DialogOptions, DialogWrapper};
+use jolt_util::machine_path::MachinePath;
 
 use crate::change_diff::ChangeRequest;
 use crate::change_preview::{ChangePreview, ChangePreviewEvent, editors};
@@ -71,7 +70,7 @@ impl Render for DiffWindow {
 
 /// Compares the change at `index` of `chain` over the dialog showing `over`, in the project at `root`
 /// (`DiffWindowBase.init`; `DiffUtil.getWindowMode`: modal under a dialog).
-pub(crate) fn open(chain: Vec<ChangeRequest>, index: usize, root: &Path, over: gpui::EntityId, cx: &mut App) {
+pub(crate) fn open(chain: Vec<ChangeRequest>, index: usize, root: &MachinePath, over: gpui::EntityId, cx: &mut App) {
     if chain.is_empty() {
         return;
     }

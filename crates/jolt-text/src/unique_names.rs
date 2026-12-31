@@ -7,11 +7,9 @@
 //! What tells files of the same name apart (`UniqueVFilePathBuilder`): the name with the folders
 //! that differ, `a/x/same.txt` and `b/x/same.txt`.
 
-use std::{
-    collections::HashMap,
-    path::{MAIN_SEPARATOR, Path},
-};
+use std::{collections::HashMap, path::MAIN_SEPARATOR};
 
+use jolt_util::machine_path::MachinePath;
 use jolt_util::strings::system_independent;
 
 /// A part of a path in the trie of paths from their ends, with its leading separator.
@@ -31,20 +29,20 @@ struct UniqueNameBuilder {
 }
 
 impl UniqueNameBuilder {
-    fn new(root: &Path) -> Self {
+    fn new(root: &MachinePath) -> Self {
         let root_node = Node { text: String::new(), parent: ROOT, children: HashMap::new(), nested_children: 0 };
         Self { root: system_independent(root), nodes: vec![root_node] }
     }
 
     /// `PathComponentsIterator` over the path below the root: its parts from the last, each with
     /// the separator before it.
-    fn components(&self, path: &Path) -> Vec<String> {
+    fn components(&self, path: &MachinePath) -> Vec<String> {
         let path = system_independent(path);
         let path = path.strip_prefix(&self.root).unwrap_or(&path);
         path.trim_start_matches('/').rsplit('/').map(|part| format!("/{part}")).collect()
     }
 
-    fn add_path(&mut self, path: &Path) {
+    fn add_path(&mut self, path: &MachinePath) {
         let mut current = ROOT;
         for text in self.components(path) {
             current = match self.nodes[current].children.get(&text) {
@@ -67,7 +65,7 @@ impl UniqueNameBuilder {
     }
 
     /// The name of a path added before.
-    fn short_path(&self, path: &Path) -> String {
+    fn short_path(&self, path: &MachinePath) -> String {
         let node = |index: usize| &self.nodes[index];
         let siblings = |index: usize| node(node(index).parent).children.len();
         let mut current = ROOT;
@@ -114,8 +112,8 @@ impl UniqueNameBuilder {
 
 /// `getUniqueNameAmongFiles`: the name of the file at `path`, with folders where others of
 /// `files` have the same name. `root` is the project's folder.
-pub fn unique_name<'a>(root: &Path, path: &'a Path, files: impl IntoIterator<Item = &'a Path>) -> String {
-    let mut same: Vec<&Path> = files.into_iter().filter(|file| file.file_name() == path.file_name()).collect();
+pub fn unique_name<'a>(root: &MachinePath, path: &'a MachinePath, files: impl IntoIterator<Item = &'a MachinePath>) -> String {
+    let mut same: Vec<&MachinePath> = files.into_iter().filter(|file| file.file_name() == path.file_name()).collect();
     same.push(path);
     same.sort_unstable();
     same.dedup();
@@ -123,8 +121,8 @@ pub fn unique_name<'a>(root: &Path, path: &'a Path, files: impl IntoIterator<Ite
 }
 
 /// The same where `files` has the file itself, and others of the same path (a file and its revisions) count as others.
-pub fn unique_name_among<'a>(root: &Path, path: &'a Path, files: impl IntoIterator<Item = &'a Path>) -> String {
-    let same: Vec<&Path> = files.into_iter().filter(|file| file.file_name() == path.file_name()).collect();
+pub fn unique_name_among<'a>(root: &MachinePath, path: &'a MachinePath, files: impl IntoIterator<Item = &'a MachinePath>) -> String {
+    let same: Vec<&MachinePath> = files.into_iter().filter(|file| file.file_name() == path.file_name()).collect();
     if same.len() < 2 {
         return path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     }
@@ -140,9 +138,9 @@ mod tests {
     use super::*;
 
     fn names<const N: usize>(paths: [&str; N]) -> [String; N] {
-        let files = paths.map(|path| Path::new("/work").join(path));
+        let files = paths.map(|path| MachinePath::new("/work").join(path));
         std::array::from_fn(|index| {
-            unique_name(Path::new("/work"), &files[index], files.iter().map(|file| file.as_path())).replace(MAIN_SEPARATOR, "/")
+            unique_name(MachinePath::new("/work"), &files[index], files.iter().map(|file| file.as_path())).replace(MAIN_SEPARATOR, "/")
         })
     }
 

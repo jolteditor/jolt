@@ -20,7 +20,6 @@ mod staging;
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -37,6 +36,7 @@ use jolt_settings::vcs_configuration;
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::popup_menu::ContextMenu;
 use jolt_ui::{ActionButton, ActiveTheme as _};
+use jolt_util::machine_path::MachinePathBuf;
 
 use crate::amend_commit::AmendData;
 use crate::commit_input_border;
@@ -132,9 +132,9 @@ pub(crate) struct PopupHost {
 /// popup closes (`saveTempChunkCommitMessage`), and each file's field (one per tracker).
 pub(crate) struct ChunkCommitState {
     /// The project's folder.
-    root: PathBuf,
+    root: MachinePathBuf,
     message: String,
-    files: HashMap<PathBuf, ChunkFile>,
+    files: HashMap<MachinePathBuf, ChunkFile>,
 }
 
 /// A file's commit field: whether it amends, the messages amending swapped (`AmendData`), and
@@ -162,7 +162,7 @@ struct CommitField {
 }
 
 impl ChunkCommitState {
-    pub fn new(root: PathBuf) -> Self {
+    pub fn new(root: MachinePathBuf) -> Self {
         let message = vcs_configuration::chunk_commit_message(&root);
         Self { root, message, files: HashMap::new() }
     }
@@ -174,7 +174,7 @@ impl ChunkCommitState {
 
     /// The field for `path` as a popup opens (`setPopup`): the kept message, and the file's field
     /// back to its default width when the message is blank (`resetSize`).
-    fn open(&mut self, path: &std::path::Path) -> (String, ChunkFile) {
+    fn open(&mut self, path: &jolt_util::machine_path::MachinePath) -> (String, ChunkFile) {
         let file = self.files.entry(path.to_path_buf()).or_default();
         if self.message.trim().is_empty() {
             file.width = COMMIT_DEFAULT_WIDTH;
@@ -186,7 +186,7 @@ impl ChunkCommitState {
 pub(crate) struct LineStatusPopup {
     editor: WeakEntity<Editor>,
     owner: WeakEntity<crate::editor_area::EditorArea>,
-    path: PathBuf,
+    path: MachinePathBuf,
     range: LineStatusRange,
     ranges: Vec<LineStatusRange>,
     /// The base's lines of the range.
@@ -205,7 +205,7 @@ pub(crate) struct LineStatusPopup {
     commit_init: Option<(String, ChunkFile)>,
     commit: Option<CommitField>,
     /// The project's folder, for its messages.
-    project: PathBuf,
+    project: MachinePathBuf,
     /// The last messages, which show over the message.
     menu: ContextMenu,
     _history: Option<gpui::Subscription>,
@@ -216,7 +216,7 @@ impl LineStatusPopup {
     pub fn new(
         editor: WeakEntity<Editor>,
         owner: WeakEntity<crate::editor_area::EditorArea>,
-        (path, base): (PathBuf, Arc<String>),
+        (path, base): (MachinePathBuf, Arc<String>),
         (range, ranges): (LineStatusRange, Vec<LineStatusRange>),
         (origin, anchor): (gpui::Point<gpui::Pixels>, Option<gpui::Point<gpui::Pixels>>),
         staging: Option<Staging>,
@@ -518,7 +518,7 @@ impl LineStatusPopup {
         let content = owner.read_with(cx, |area, cx| area.encoded(&path, &content, cx)).unwrap_or_else(|_| content.into_bytes());
         let task = cx.background_spawn({
             let message = message.clone();
-            let part = jolt_git::PartialFile { path: path.clone(), old_path: None, content };
+            let part = jolt_git::PartialFile { path: crate::git::plain(&path), old_path: None, content };
             let content = jolt_git::CommitContent { parts: vec![part], ..Default::default() };
             async move {
                 let content = GitCommitted::Files { unversioned: Vec::new(), content };

@@ -6,9 +6,8 @@
 //! What a server shows between a file's characters, such as types that aren't written
 //! (`textDocument/inlayHint`).
 
-use std::path::Path;
-
 use futures::FutureExt as _;
+use jolt_util::machine_path::{Machine, MachinePath};
 use lsp_types::*;
 
 use crate::client::Client;
@@ -24,6 +23,8 @@ pub struct InlayHint {
     /// Whether there is space before and after it.
     pub padding: (bool, bool),
     hint: lsp_types::InlayHint,
+    /// Where the places are that it leads to.
+    machine: Machine,
 }
 
 pub(crate) fn capabilities() -> InlayHintClientCapabilities {
@@ -36,13 +37,13 @@ pub(crate) fn capabilities() -> InlayHintClientCapabilities {
 }
 
 impl InlayHint {
-    fn new(hint: lsp_types::InlayHint, text: &ropey::Rope) -> Option<Self> {
+    fn new(hint: lsp_types::InlayHint, text: &ropey::Rope, machine: &Machine) -> Option<Self> {
         let parts = match &hint.label {
             InlayHintLabel::String(text) => vec![text.clone()],
             InlayHintLabel::LabelParts(parts) => parts.iter().map(|part| part.value.clone()).collect(),
         };
         let padding = (hint.padding_left == Some(true), hint.padding_right == Some(true));
-        Some(Self { offset: to_offset(text, hint.position)?, parts, padding, hint })
+        Some(Self { offset: to_offset(text, hint.position)?, parts, padding, hint, machine: machine.clone() })
     }
 
     /// Whether it is known where a part leads.
@@ -54,7 +55,7 @@ impl InlayHint {
     fn target(&self, part: usize) -> Option<Target> {
         let InlayHintLabel::LabelParts(parts) = &self.hint.label else { return None };
         let location = parts.get(part)?.location.as_ref()?;
-        Some(Target { path: uri_to_path(&location.uri)?, range: location.range })
+        Some(Target { path: uri_to_path(&location.uri, &self.machine)?, range: location.range })
     }
 
     /// The tooltip of a part, or else the hint's (`getInlayTooltip`).
@@ -90,7 +91,7 @@ impl Client {
     }
 
     /// Asks for an open file's hints; the answer has none if the server can't say now.
-    pub fn inlay_hints(&self, path: &Path) -> Option<impl Future<Output = Option<Vec<InlayHint>>> + Send + use<>> {
+    pub fn inlay_hints(&self, path: &MachinePath) -> Option<impl Future<Output = Option<Vec<InlayHint>>> + Send + use<>> {
         self.hint_options()?;
         let text = self.text(path)?;
         let response = self.request::<request::InlayHintRequest>(InlayHintParams {
@@ -98,9 +99,11 @@ impl Client {
             text_document: TextDocumentIdentifier::new(path_to_uri(path).ok()?),
             range: Range::new(Position::new(0, 0), to_position(&text, text.len_chars())),
         });
+        let machine = self.machine();
         Some(async move {
             let found = response.await.inspect_err(|error| log::debug!("inlay hints: {error}")).ok()?;
-            let mut hints: Vec<_> = found.unwrap_or_default().into_iter().filter_map(|hint| InlayHint::new(hint, &text)).collect();
+            let mut hints: Vec<_> =
+                found.unwrap_or_default().into_iter().filter_map(|hint| InlayHint::new(hint, &text, &machine)).collect();
             hints.sort_by_key(|hint| hint.offset);
             Some(hints)
         })
@@ -141,7 +144,7 @@ mod tests {
     use serde_json::json;
 
     fn hint(value: serde_json::Value) -> InlayHint {
-        InlayHint::new(serde_json::from_value(value).unwrap(), &ropey::Rope::from_str("let 😀 = f(1);\n")).unwrap()
+        InlayHint::new(serde_json::from_value(value).unwrap(), &ropey::Rope::from_str("let 😀 = f(1);\n"), &Machine::Local).unwrap()
     }
 
     #[test]

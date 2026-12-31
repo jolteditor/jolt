@@ -8,7 +8,6 @@
 //! own, the row they would drop on or beside, the pointer, and scrolling near the edges.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -17,6 +16,7 @@ use gpui::{
     FileDragPaths, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, Size, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, div, point, px, size,
 };
+use jolt_util::machine_path::MachinePathBuf;
 
 use super::{CellPainter, CellState, Tree, TreeId, TreeRow};
 use crate::ActiveTheme as _;
@@ -38,7 +38,7 @@ pub struct TreeDrop<T> {
 /// Files from another program, or from another tree, dropped on a row.
 #[derive(Clone, Debug)]
 pub struct FilesDrop<T> {
-    pub paths: Vec<PathBuf>,
+    pub paths: Vec<MachinePathBuf>,
     pub target: T,
     pub place: DropPlace,
     pub copy: bool,
@@ -50,7 +50,7 @@ pub enum DraggedOver<'a, T> {
     /// Rows of its own.
     Rows(&'a [T]),
     /// Files, if they are known: macOS tells those of another program only as they are dropped.
-    Files(Option<&'a [PathBuf]>),
+    Files(Option<&'a [MachinePathBuf]>),
 }
 
 impl<T: TreeId> EventEmitter<TreeDrop<T>> for Tree<T> {}
@@ -73,7 +73,7 @@ type Accepts<T> = dyn Fn(&[T], &T, &App) -> bool;
 /// The rows that would be dragged.
 pub type Dragged<'a, T> = Box<dyn Iterator<Item = &'a T> + 'a>;
 type Starts<T> = dyn for<'a> Fn(Dragged<'a, T>, &App) -> bool;
-type FileOf<T> = dyn Fn(&T) -> Option<PathBuf>;
+type FileOf<T> = dyn Fn(&T) -> Option<MachinePathBuf>;
 type PlaceAt<T> = dyn Fn(DraggedOver<T>, &T, AtRow, &App) -> Option<DropPlace>;
 
 /// How a tree's rows can be dragged ([`Tree::set_dragging`]).
@@ -141,7 +141,7 @@ impl<T> Dragging<T> {
         self
     }
 
-    pub fn with_files(mut self, file: impl Fn(&T) -> Option<PathBuf> + 'static) -> Self {
+    pub fn with_files(mut self, file: impl Fn(&T) -> Option<MachinePathBuf> + 'static) -> Self {
         self.files = Some(Rc::new(file));
         self
     }
@@ -163,7 +163,7 @@ impl<T> DragRows<T> {
         self.rows.get().map_or(&[], Vec::as_slice)
     }
 
-    fn files(&self) -> Vec<PathBuf> {
+    fn files(&self) -> Vec<MachinePathBuf> {
         self.rows().iter().filter_map(|row| self.file.as_ref()?(row)).collect()
     }
 }
@@ -427,8 +427,9 @@ impl<T: TreeId> Tree<T> {
             dragging.files.is_some(),
             |element| {
                 element.external_drag_payload::<DragRows<T>>(move |drag, window, cx| {
-                    let is_folder = |path: &PathBuf| crate::files::kind(path, cx) == crate::files::FileKind::Folder;
-                    let paths: Vec<_> = drag.files().into_iter().map(|path| (path.clone(), is_folder(&path))).collect();
+                    let is_folder = |path: &MachinePathBuf| crate::files::kind(path, cx) == crate::files::FileKind::Folder;
+                    let paths: Vec<_> =
+                        drag.files().into_iter().filter_map(|path| Some((path.as_local()?.to_owned(), is_folder(&path)))).collect();
                     if paths.is_empty() {
                         return None;
                     }
@@ -475,14 +476,14 @@ impl<T: TreeId> Tree<T> {
             cx.notify();
         });
         let files_over = cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, window, cx| {
-            let paths = (!cfg!(target_os = "macos")).then(|| event.drag(cx).paths().to_vec());
+            let paths = (!cfg!(target_os = "macos")).then(|| event.drag(cx).paths().iter().map(MachinePathBuf::from).collect::<Vec<_>>());
             this.dragged_over(event.event.position, DraggedOver::Files(paths.as_deref()), window, cx);
         });
         let files_dropped = cx.listener(|this, files: &ExternalPaths, window, cx| {
-            this.files_dropped(files.paths().to_vec(), UiSettings::copies_files(window, cx), window, cx);
+            this.files_dropped(files.paths().iter().map(Into::into).collect(), UiSettings::copies_files(window, cx), window, cx);
         });
         // The rows of another tree are files too (`FileCopyPasteUtil.getFileListFromAttachedObject`).
-        let others_over = cx.listener(|this, event: &DragMoveEvent<DragRows<PathBuf>>, window, cx| {
+        let others_over = cx.listener(|this, event: &DragMoveEvent<DragRows<MachinePathBuf>>, window, cx| {
             let drag = event.drag(cx);
             let (files, accepted) = (drag.files(), drag.accepted.clone());
             this.dragged_over(event.event.position, DraggedOver::Files(Some(&files)), window, cx);
@@ -490,10 +491,10 @@ impl<T: TreeId> Tree<T> {
                 accepted.set(true);
             }
         });
-        let others_dropped = cx.listener(|this, drag: &DragRows<PathBuf>, window, cx| {
+        let others_dropped = cx.listener(|this, drag: &DragRows<MachinePathBuf>, window, cx| {
             this.files_dropped(drag.files(), UiSettings::copies_dragged(window, cx), window, cx);
         });
-        let has_paths = std::any::TypeId::of::<T>() == std::any::TypeId::of::<PathBuf>();
+        let has_paths = std::any::TypeId::of::<T>() == std::any::TypeId::of::<MachinePathBuf>();
         element
             .on_drag_move(rows_over)
             .on_drop(rows_dropped)
@@ -509,7 +510,7 @@ impl<T: TreeId> Tree<T> {
             }))
     }
 
-    fn files_dropped(&mut self, paths: Vec<PathBuf>, copy: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn files_dropped(&mut self, paths: Vec<MachinePathBuf>, copy: bool, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.target_at(window.mouse_position(), DraggedOver::Files(Some(&paths)), window, cx);
         self.drag_over = DragOver::default();
         if let Some((target, place)) = target.map(|(index, place)| (self.rows[index].id.clone(), place)) {

@@ -6,8 +6,8 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::path::PathBuf;
 
+use jolt_util::machine_path::{Machine, MachinePathBuf};
 use lsp_types::{InsertTextFormat, TextEdit, Uri};
 use ropey::Rope;
 use serde::Deserialize;
@@ -19,13 +19,13 @@ use crate::{to_range, uri_to_path};
 #[derive(Debug, Clone, PartialEq)]
 pub enum FileChange {
     /// `version` is that of the text the edits are for, if the server says it.
-    Edit { path: PathBuf, version: Option<i32>, edits: Vec<FileEdit> },
+    Edit { path: MachinePathBuf, version: Option<i32>, edits: Vec<FileEdit> },
     /// Makes an empty file.
-    Create { path: PathBuf, overwrite: bool, ignore_if_exists: bool },
+    Create { path: MachinePathBuf, overwrite: bool, ignore_if_exists: bool },
     /// Renames or moves a file or folder.
-    Rename { old: PathBuf, new: PathBuf, overwrite: bool, ignore_if_exists: bool },
+    Rename { old: MachinePathBuf, new: MachinePathBuf, overwrite: bool, ignore_if_exists: bool },
     /// Deletes a file, or a folder with what is in it if that is said.
-    Delete { path: PathBuf, recursive: bool, ignore_if_not_exists: bool },
+    Delete { path: MachinePathBuf, recursive: bool, ignore_if_not_exists: bool },
 }
 
 /// Changes that a server asks for by itself, and what it calls them.
@@ -124,9 +124,9 @@ impl From<RawEdit> for FileEdit {
 }
 
 /// The changes of a server's edit (a `WorkspaceEdit`), or why they can't be made.
-pub fn file_changes(edit: Value) -> Result<Vec<FileChange>, String> {
+pub fn file_changes(edit: Value, machine: &Machine) -> Result<Vec<FileChange>, String> {
     let edit: RawWorkspaceEdit = serde_json::from_value(edit).map_err(|error| error.to_string())?;
-    let path = |uri: &Uri| uri_to_path(uri).ok_or_else(|| format!("{} is no file", uri.as_str()));
+    let path = |uri: &Uri| uri_to_path(uri, machine).ok_or_else(|| format!("{} is no file", uri.as_str()));
     let edits = |edits: Vec<RawEdit>| edits.into_iter().map(FileEdit::from).collect();
     let (changes, document_changes) = (edit.changes.unwrap_or_default(), edit.document_changes.unwrap_or_default());
     if !changes.is_empty() && !document_changes.is_empty() {
@@ -220,13 +220,16 @@ mod tests {
     fn changes_of_files() {
         let start = json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}});
         let edits = json!([{"range": start, "newText": "a"}]);
-        let (a, b) = (PathBuf::from("/p/a.rs"), PathBuf::from("/p/b.rs"));
-        let made = file_changes(json!({"documentChanges": [
-            {"kind": "create", "uri": "file:///p/a.rs"},
-            {"textDocument": {"uri": "file:///p/a.rs", "version": 3}, "edits": edits},
-            {"kind": "rename", "oldUri": "file:///p/a.rs", "newUri": "file:///p/b.rs", "options": {"overwrite": true}},
-            {"kind": "delete", "uri": "file:///p/b.rs", "options": {"recursive": true}},
-        ]}));
+        let (a, b) = (MachinePathBuf::from("/p/a.rs"), MachinePathBuf::from("/p/b.rs"));
+        let made = file_changes(
+            json!({"documentChanges": [
+                {"kind": "create", "uri": "file:///p/a.rs"},
+                {"textDocument": {"uri": "file:///p/a.rs", "version": 3}, "edits": edits},
+                {"kind": "rename", "oldUri": "file:///p/a.rs", "newUri": "file:///p/b.rs", "options": {"overwrite": true}},
+                {"kind": "delete", "uri": "file:///p/b.rs", "options": {"recursive": true}},
+            ]}),
+            &Machine::Local,
+        );
         let of_text = |version| {
             let edits = vec![FileEdit { range: range((0, 0), (0, 0)), new_text: "a".into(), is_snippet: false }];
             FileChange::Edit { path: a.clone(), version, edits }
@@ -238,8 +241,8 @@ mod tests {
             FileChange::Delete { path: b, recursive: true, ignore_if_not_exists: false },
         ];
         assert_eq!(made.unwrap(), expected);
-        assert_eq!(file_changes(json!({"changes": {"file:///p/a.rs": edits}})).unwrap(), [of_text(None)]);
-        assert!(file_changes(json!({"changes": {"untitled:a": edits}})).is_err());
+        assert_eq!(file_changes(json!({"changes": {"file:///p/a.rs": edits}}), &Machine::Local).unwrap(), [of_text(None)]);
+        assert!(file_changes(json!({"changes": {"untitled:a": edits}}), &Machine::Local).is_err());
     }
 
     #[test]
@@ -251,7 +254,7 @@ mod tests {
             {"range": start, "newText": "$c", "annotationId": "x"},
         ]);
         let document = json!({"uri": "file:///p/a.rs", "version": null});
-        let made = file_changes(json!({"documentChanges": [{"textDocument": document, "edits": edits}]})).unwrap();
+        let made = file_changes(json!({"documentChanges": [{"textDocument": document, "edits": edits}]}), &Machine::Local).unwrap();
         let [FileChange::Edit { edits, .. }] = &made[..] else { panic!("{made:?}") };
         let found: Vec<_> = edits.iter().map(|edit| (edit.new_text.as_str(), edit.is_snippet)).collect();
         assert_eq!(found, [("$0a", true), ("$0b", true), ("$c", false)]);

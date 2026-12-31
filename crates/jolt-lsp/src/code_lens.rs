@@ -8,10 +8,10 @@
 //! on it (`textDocument/codeLens`).
 
 use std::ops::Range;
-use std::path::Path;
 use std::sync::LazyLock;
 
 use futures::StreamExt as _;
+use jolt_util::machine_path::{Machine, MachinePath};
 use lsp_types::*;
 use serde_json::Value;
 
@@ -33,6 +33,8 @@ pub struct CodeLens {
     /// Its text, without the names of icons.
     pub text: String,
     command: Command,
+    /// Where the places are that it shows.
+    machine: Machine,
 }
 
 /// What a click on a lens does.
@@ -44,9 +46,9 @@ pub enum LensAction {
 }
 
 impl CodeLens {
-    fn new(lens: lsp_types::CodeLens, text: &ropey::Rope) -> Option<Self> {
+    fn new(lens: lsp_types::CodeLens, text: &ropey::Rope, machine: &Machine) -> Option<Self> {
         let command = lens.command.filter(|command| !command.title.is_empty())?;
-        Some(Self { range: to_range(text, lens.range)?, text: without_icons(&command.title), command })
+        Some(Self { range: to_range(text, lens.range)?, text: without_icons(&command.title), command, machine: machine.clone() })
     }
 
     pub fn action(&self) -> LensAction {
@@ -64,7 +66,7 @@ impl CodeLens {
         let places = serde_json::from_value::<GotoDefinitionResponse>(places);
         let places = places.inspect_err(|error| log::warn!("{}: {error}", self.command.command));
         let none = GotoDefinitionResponse::Array(Vec::new());
-        LensAction::Show(Links::new(places.unwrap_or(none), &ropey::Rope::new()).into_targets())
+        LensAction::Show(Links::new(places.unwrap_or(none), &ropey::Rope::new(), &self.machine).into_targets())
     }
 }
 
@@ -82,7 +84,7 @@ fn without_icons(title: &str) -> String {
 
 impl Client {
     /// Asks for all there is to tell about an open file's code; the answer has none if the server can't say now.
-    pub fn code_lenses(&self, path: &Path) -> Option<impl Future<Output = Option<Vec<CodeLens>>> + Send + use<>> {
+    pub fn code_lenses(&self, path: &MachinePath) -> Option<impl Future<Output = Option<Vec<CodeLens>>> + Send + use<>> {
         let completes = self.capabilities().code_lens_provider?.resolve_provider == Some(true);
         let text = self.text(path)?;
         let response = self.request::<request::CodeLensRequest>(CodeLensParams {
@@ -102,7 +104,7 @@ impl Client {
             };
             let found = futures::stream::iter(found.unwrap_or_default()).map(complete).buffered(RESOLVED_AT_ONCE);
             let found: Vec<_> = found.collect().await;
-            Some(found.into_iter().filter_map(|lens| CodeLens::new(lens, &text)).collect())
+            Some(found.into_iter().filter_map(|lens| CodeLens::new(lens, &text, &client.machine())).collect())
         })
     }
 }
@@ -117,7 +119,7 @@ mod tests {
     }
 
     fn lens(command: Value) -> Option<CodeLens> {
-        CodeLens::new(serde_json::from_value(json!({"range": range(0), "command": command})).unwrap(), &"ab\ncd\n".into())
+        CodeLens::new(serde_json::from_value(json!({"range": range(0), "command": command})).unwrap(), &"ab\ncd\n".into(), &Machine::Local)
     }
 
     #[test]

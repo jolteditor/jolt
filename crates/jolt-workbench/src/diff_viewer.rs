@@ -595,7 +595,7 @@ async fn try_wait<T: 'static>(task: Task<T>, wait: Duration, slow: impl FnOnce(&
 
 impl SimpleDiffViewer {
     /// Shows both texts in the language of the file at `path`.
-    pub fn set_language(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+    pub fn set_language(&mut self, path: &jolt_util::machine_path::MachinePath, cx: &mut Context<Self>) {
         for editor in &self.editors {
             editor.update(cx, |editor, cx| editor.set_language(path, cx));
         }
@@ -628,7 +628,7 @@ impl SimpleDiffViewer {
             cx.new(|cx| {
                 let mut document = Document::from_text(&side.text);
                 match (language, &other) {
-                    (Some(path), _) => document.set_language(std::path::Path::new(&path)),
+                    (Some(path), _) => document.set_language(jolt_util::machine_path::MachinePath::new(&path)),
                     (None, Some(other)) => document.set_language_of(other.read(cx).document()),
                     (None, None) => {}
                 }

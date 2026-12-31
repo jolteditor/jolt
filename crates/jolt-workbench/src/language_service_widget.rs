@@ -224,7 +224,7 @@ impl Workbench {
         let folder = std::env::temp_dir().join("jolt");
         let file = folder.join(format!("{title}.txt"));
         match std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, output)) {
-            Ok(()) => self.editors.update(cx, |editors, cx| editors.open(file, window, cx)),
+            Ok(()) => self.editors.update(cx, |editors, cx| editors.open(file.into(), window, cx)),
             Err(error) => log::error!("cannot show the error output of {name}: {error}"),
         }
     }

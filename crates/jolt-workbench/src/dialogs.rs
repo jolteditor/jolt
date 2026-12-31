@@ -9,8 +9,6 @@
 
 //! The IDE's dialogs for files.
 
-use std::path::PathBuf;
-
 use gpui::{
     App, AppContext as _, Context, FontWeight, IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, div, px, size,
 };
@@ -19,14 +17,15 @@ use jolt_ui::multi_line_label::MultiLineLabel;
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::wrapped_text;
 use jolt_ui::{ActiveTheme, FontMetrics};
+use jolt_util::machine_path::MachinePathBuf;
 
 use crate::editor_area::Kinds;
 
 /// `DeleteUtil.generateSafeDeleteWarningMessage`: "Delete file "name"?", or how many of each kind.
-fn delete_question(paths: &[PathBuf], there: &Kinds) -> String {
+fn delete_question(paths: &[MachinePathBuf], there: &Kinds) -> String {
     // `DeleteTypeDescriptionLocation`.
     let kinds = [("file", "files"), ("directory", "directories"), ("symlink", "symlinks")];
-    let kind = |path: &PathBuf| match path {
+    let kind = |path: &MachinePathBuf| match path {
         path if there.is_link(path) => 2,
         path if there.is_folder(path) => 1,
         _ => 0,
@@ -51,7 +50,7 @@ fn delete_question(paths: &[PathBuf], there: &Kinds) -> String {
 
 /// What is asked before deleting folders, for which there is no safe delete (`DeleteUtil.generateDeleteWarningMessage`); none if
 /// there is no folder among `paths`.
-pub(crate) fn delete_folders_question(paths: &[PathBuf], there: &Kinds) -> Option<String> {
+pub(crate) fn delete_folders_question(paths: &[MachinePathBuf], there: &Kinds) -> Option<String> {
     if !paths.iter().any(|path| there.is_folder(path)) {
         return None;
     }
@@ -84,7 +83,7 @@ const SEARCH_IN_COMMENTS: &str = "Search in \u{1B}comments and strings";
 
 impl SafeDeleteContent {
     /// The dialog for deleting files.
-    pub fn new(paths: &[PathBuf], there: &Kinds) -> Self {
+    pub fn new(paths: &[MachinePathBuf], there: &Kinds) -> Self {
         Self { message: delete_question(paths, there).into(), safe_delete: true, search_in_comments: true }
     }
 
@@ -269,12 +268,12 @@ mod tests {
 
     #[gpui::test]
     fn deleting_folders_is_asked_otherwise(cx: &mut gpui::TestAppContext) {
-        let root = std::env::temp_dir().join(format!("jolt-delete-question-{}", std::process::id()));
+        let root = MachinePathBuf::from(std::env::temp_dir().join(format!("jolt-delete-question-{}", std::process::id())));
         let paths = ["a", "b", "c.txt", "d.txt"].map(|name| root.join(name));
-        std::fs::create_dir_all(&paths[0]).unwrap();
-        std::fs::create_dir_all(&paths[1]).unwrap();
+        std::fs::create_dir_all(&paths[0].as_local().unwrap()).unwrap();
+        std::fs::create_dir_all(&paths[1].as_local().unwrap()).unwrap();
         for file in &paths[2..] {
-            std::fs::write(file, "").unwrap();
+            std::fs::write(file.as_local().unwrap(), "").unwrap();
         }
         let kinds = cx.update(|cx| Kinds::read(&root, paths.to_vec(), cx));
         let there = crate::test_support::wait(kinds, cx);
@@ -286,6 +285,6 @@ mod tests {
         assert!(one.starts_with("Delete directory \"a\"?\nAll files and subdirectories in \"a\" will be deleted.\n"));
         let all = delete_folders_question(&paths, &there).unwrap();
         assert!(all.starts_with("Delete 2 directories and 2 files?\nAll files and subdirectories in the selected directory(s) will"));
-        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&root.as_local().unwrap()).unwrap();
     }
 }

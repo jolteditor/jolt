@@ -19,7 +19,8 @@ use jolt_ui::focus_order::FocusOrder;
 use jolt_ui::keymap_text::shortcut_text;
 use jolt_ui::list_selection::{self, ListSelection};
 use jolt_ui::{ActionButton, ActiveTheme, PerformAction, splitter::Splitter, text_field::TextField};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use jolt_util::machine_path::MachinePathBuf;
+use std::{sync::Arc, time::Duration};
 
 mod find_model;
 mod in_project;
@@ -44,7 +45,7 @@ pub(crate) enum FindEvent {
     /// Replace in Files' shortcut (true) or Find in Files' in the popup.
     Mode(bool),
     /// The usages to open, in the order IntelliJ opens them.
-    Open(Vec<(PathBuf, usize, usize)>),
+    Open(Vec<(MachinePathBuf, usize, usize)>),
     /// The search to show in the Find tool window.
     ShowUsages(FindRequest),
     /// The replacements to make, and whether the popup closes (Replace All) or stays (Replace).
@@ -54,7 +55,7 @@ impl EventEmitter<FindEvent> for FindFiles {}
 
 #[derive(Clone)]
 pub(crate) struct FileChange {
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     /// That of the text that this is a change of.
     pub stamp: ContentHash,
     pub start: usize,
@@ -118,7 +119,7 @@ pub(crate) fn confirm_replace_all(
 
 #[derive(Debug, Clone)]
 pub(crate) struct Hit {
-    pub path: Arc<PathBuf>,
+    pub path: Arc<MachinePathBuf>,
     /// The file's name among those searched (`getPresentableFilePath`).
     pub name: Arc<str>,
     pub line: usize,
@@ -182,7 +183,7 @@ impl NamedScope {
 }
 
 /// `GlobalSearchScope.filesScope`, `LocalSearchScope`.
-fn these(paths: Vec<PathBuf>) -> SearchedFiles {
+fn these(paths: Vec<MachinePathBuf>) -> SearchedFiles {
     SearchedFiles::These { paths: crate::workers::folders(&paths) }
 }
 
@@ -193,11 +194,11 @@ const CURRENT_FILE: &str = "Current File";
 /// `GitSearchScopeProvider` and `ChangeListsSearchScopeProvider`), and where the Local Changes
 /// start. Jolt has no libraries, scratch files or class hierarchies to search.
 fn scopes(
-    root: &std::path::Path,
+    root: &jolt_util::machine_path::MachinePath,
     has_repository: bool,
-    recent: &[PathBuf],
-    open: &[PathBuf],
-    current: Option<&std::path::Path>,
+    recent: &[MachinePathBuf],
+    open: &[MachinePathBuf],
+    current: Option<&jolt_util::machine_path::MachinePath>,
 ) -> (Vec<NamedScope>, Option<usize>) {
     let scope = |name: &str, files| NamedScope { name: name.to_owned(), icon: None, files };
     // EverythingGlobalScope's name and CoreBundle `psi.search.scope.project`.
@@ -265,7 +266,7 @@ fn scope_chooser(
 
 /// `FindPopupResultsAutoloadHandler.rowComparator`: the first result's file first, the others by
 /// path, then line and offset.
-fn compare_rows(a: &Hit, b: &Hit, first: Option<&Arc<PathBuf>>) -> std::cmp::Ordering {
+fn compare_rows(a: &Hit, b: &Hit, first: Option<&Arc<MachinePathBuf>>) -> std::cmp::Ordering {
     (Some(&a.path) != first)
         .cmp(&(Some(&b.path) != first))
         .then_with(|| a.path.cmp(&b.path))
@@ -367,7 +368,7 @@ fn bad_pattern(pattern: &str, error: &str) -> String {
 /// empty text centered.
 fn results_table(
     rows: std::rc::Rc<std::cell::RefCell<Arc<Vec<Hit>>>>,
-    root: PathBuf,
+    root: MachinePathBuf,
     cx: &mut Context<jolt_ui::table::Table>,
 ) -> jolt_ui::table::Table {
     let _ = root;
@@ -467,10 +468,10 @@ pub(crate) struct FindFiles {
     files_count: String,
     /// The header's info label (`header.infoLabel`).
     info: String,
-    root: PathBuf,
+    root: MachinePathBuf,
     buffers: Arc<Buffers>,
     /// The open files in their tabs' order (`FileEditorManager.getOpenFiles`).
-    open: Arc<Vec<PathBuf>>,
+    open: Arc<Vec<MachinePathBuf>>,
     field: Entity<TextField>,
     /// `FindPopupHeader`'s file mask combo box and its check box.
     mask: Entity<jolt_ui::combo_box::ComboBox>,
@@ -554,12 +555,12 @@ fn set_items(combo: &Entity<jolt_ui::combo_box::ComboBox>, items: Vec<String>, t
 
 impl FindFiles {
     pub fn new(
-        root: PathBuf,
+        root: MachinePathBuf,
         model: FindModel,
-        opened: Vec<PathBuf>,
+        opened: Vec<MachinePathBuf>,
         buffers: Arc<Buffers>,
         area: gpui::WeakEntity<crate::editor_area::EditorArea>,
-        (recent, current): (Vec<PathBuf>, Option<PathBuf>),
+        (recent, current): (Vec<MachinePathBuf>, Option<MachinePathBuf>),
         has_repository: bool,
         replace: bool,
         window: &mut Window,
@@ -804,7 +805,7 @@ impl FindFiles {
     }
 
     /// The search that the popup describes.
-    fn text_search(&self, root: &std::path::Path, rows: MatchRows, cx: &App) -> TextSearch {
+    fn text_search(&self, root: &jolt_util::machine_path::MachinePath, rows: MatchRows, cx: &App) -> TextSearch {
         let text = self.field.read(cx).text().to_owned();
         TextSearch {
             scope: scope_of(root, &self.root, self.searched_files(cx)),
@@ -832,7 +833,7 @@ impl FindFiles {
         self.pass = if load_more { Pass::More } else { Pass::First };
         cx.notify();
         self.page_matches = 0;
-        let shown = |path: &std::path::Path| {
+        let shown = |path: &jolt_util::machine_path::MachinePath| {
             let hits = self.hits.iter().filter(|hit| *hit.path == path);
             hits.flat_map(Hit::matches).map(|(start, end)| start..end).collect()
         };
@@ -987,11 +988,11 @@ impl FindFiles {
 
     /// The folder the scope searches: the project's, or the Directory scope's, in the project or
     /// not, if it is there (`FindInProjectUtil.getDirectory`).
-    fn search_root(&self, cx: &App) -> Option<PathBuf> {
+    fn search_root(&self, cx: &App) -> Option<MachinePathBuf> {
         if self.scope != Scope::Directory {
             return Some(self.root.clone());
         }
-        let path = PathBuf::from(self.directory.read(cx).selected_text(cx).as_ref());
+        let path = MachinePathBuf::from(self.directory.read(cx).selected_text(cx).as_ref());
         crate::files::is_folder(&path, cx).then_some(path)
     }
 
@@ -1257,7 +1258,7 @@ impl FindFiles {
     /// follow the change (their range markers), and the preview shows it.
     pub(super) fn document_changed(
         &mut self,
-        path: &std::path::Path,
+        path: &jolt_util::machine_path::MachinePath,
         source: &Entity<jolt_editor::Editor>,
         change: &jolt_editor::DocumentChange,
         cx: &mut Context<Self>,
@@ -1283,7 +1284,7 @@ impl FindFiles {
 
     /// The document of `path` changed: a page being looked for that has yet to search it, or is
     /// searching it on from the page before, starts again.
-    fn restart_pass(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+    fn restart_pass(&mut self, path: &jolt_util::machine_path::MachinePath, cx: &mut Context<Self>) {
         let searched = self.hits.iter().any(|hit| **hit.path == *path);
         match self.pass {
             Pass::First => self.start_search(cx),
@@ -1299,7 +1300,7 @@ impl FindFiles {
     }
 
     /// The file's document was read again from disk.
-    pub(super) fn document_reloaded(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+    pub(super) fn document_reloaded(&mut self, path: &jolt_util::machine_path::MachinePath, cx: &mut Context<Self>) {
         Arc::make_mut(&mut self.buffers).remove(path);
         self.restart_pass(path, cx);
         if self.preview.read(cx).shows(path) {
@@ -1558,7 +1559,7 @@ impl FindFiles {
     fn show_results_menu(&mut self, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         // `getSelectedUsages` goes from the last selected row to the first; `getElementsToCopy`
         // takes each file once.
-        let mut files: Vec<PathBuf> = Vec::new();
+        let mut files: Vec<MachinePathBuf> = Vec::new();
         for hit in self.selected_hits().rev() {
             if !files.contains(&hit.path) {
                 files.push((*hit.path).clone());
@@ -2309,7 +2310,7 @@ pub(super) fn show(popup: Entity<FindFiles>, parent: &mut Window, cx: &mut App) 
 
 /// Closes the popup's window, whose frame is `frame`, remembering its place and size
 /// (`saveSettings`).
-pub(super) fn close(root: &std::path::Path, handle: gpui::AnyWindowHandle, frame: &Window, cx: &mut App) {
+pub(super) fn close(root: &jolt_util::machine_path::MachinePath, handle: gpui::AnyWindowHandle, frame: &Window, cx: &mut App) {
     handle
         .update(cx, |_, window, cx| {
             jolt_settings::window_state::store(root, SERVICE_KEY, window, frame, cx);
@@ -2501,7 +2502,7 @@ mod tests {
 
     #[test]
     fn scopes_of_changes_need_a_repository() {
-        let root = std::path::Path::new("/p");
+        let root = jolt_util::machine_path::MachinePath::new("/p");
         let (open, current) = ([root.join("a.rs")], root.join("b.rs"));
         let names = |has_repository, current| {
             let (scopes, local_changes) = scopes(root, has_repository, &[], &open, current);

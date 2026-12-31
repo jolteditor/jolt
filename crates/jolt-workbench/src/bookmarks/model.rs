@@ -11,8 +11,8 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
 
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 use serde_json::{Value, json};
 
 /// A bookmark's sign, or none (`BookmarkType`).
@@ -54,7 +54,7 @@ impl BookmarkType {
 /// `LineBookmarkImpl`.
 #[derive(Debug, Clone)]
 pub struct LineBookmark {
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     pub line: usize,
     /// The line's text, once the file was changed: what finds the line again.
     pub expected_text: Option<String>,
@@ -66,7 +66,7 @@ pub struct LineBookmark {
 /// line that was changed.
 #[derive(Debug, Clone)]
 pub struct InvalidBookmark {
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     /// None for a file's bookmark.
     pub line: Option<usize>,
     pub expected_text: Option<String>,
@@ -83,7 +83,7 @@ impl InvalidBookmark {
 #[derive(Debug, Clone)]
 pub enum Bookmark {
     /// A file or folder (`FileBookmarkImpl`).
-    File(PathBuf),
+    File(MachinePathBuf),
     Line(LineBookmark),
     Invalid(InvalidBookmark),
 }
@@ -113,11 +113,11 @@ impl std::hash::Hash for Bookmark {
 }
 
 impl Bookmark {
-    pub fn line(path: impl Into<PathBuf>, line: usize) -> Self {
+    pub fn line(path: impl Into<MachinePathBuf>, line: usize) -> Self {
         Self::Line(LineBookmark { path: path.into(), line, expected_text: None, memorial_key: None })
     }
 
-    pub fn path(&self) -> &Path {
+    pub fn path(&self) -> &MachinePath {
         match self {
             Self::File(path) => path,
             Self::Line(bookmark) => &bookmark.path,
@@ -125,7 +125,7 @@ impl Bookmark {
         }
     }
 
-    pub fn path_mut(&mut self) -> &mut PathBuf {
+    pub fn path_mut(&mut self) -> &mut MachinePathBuf {
         match self {
             Self::File(path) => path,
             Self::Line(bookmark) => &mut bookmark.path,
@@ -155,7 +155,7 @@ impl Bookmark {
     }
 
     fn from_state(state: &Value) -> Option<Self> {
-        let path = PathBuf::from(state["path"].as_str()?);
+        let path = MachinePathBuf::from(state["path"].as_str()?);
         let line = state["line"].as_u64().map(|line| line as usize);
         let text = |key: &str| state[key].as_str().map(str::to_owned);
         let (expected_text, memorial_key, is_memorial) = (text("lineText"), text("memorialKey"), state["memorial"] == true);
@@ -305,7 +305,7 @@ impl Bookmarks {
     }
 
     /// For the debug port: a single list with these bookmarks of a file.
-    pub fn set_only(&mut self, name: &str, path: &Path, lines: Vec<(usize, String, Option<String>)>) {
+    pub fn set_only(&mut self, name: &str, path: &MachinePath, lines: Vec<(usize, String, Option<String>)>) {
         self.clear();
         let Some(group) = self.add_group(name, false) else { return };
         for (line, kind, description) in lines.into_iter().rev() {
@@ -327,7 +327,7 @@ impl Bookmarks {
     }
 
     /// `noStateLoaded`: a first list, with the bookmarks earlier versions of Jolt kept.
-    pub fn load_older(&mut self, lines: impl IntoIterator<Item = (PathBuf, usize)>) {
+    pub fn load_older(&mut self, lines: impl IntoIterator<Item = (MachinePathBuf, usize)>) {
         let group = self.add_or_reuse_group(&self.project.clone(), false);
         for (path, line) in lines {
             self.insert(group, Bookmark::line(path, line), BookmarkType::DEFAULT, None, Some(0));
@@ -700,7 +700,7 @@ impl Bookmarks {
     }
 
     /// The file or folder `old` is now `new`.
-    pub fn renamed(&mut self, old: &Path, new: &Path) {
+    pub fn renamed(&mut self, old: &MachinePath, new: &MachinePath) {
         let mut changed = false;
         let entries = self.groups.iter_mut().flat_map(|group| &mut group.entries).map(|entry| &mut entry.bookmark);
         for bookmark in entries.chain(self.infos.iter_mut().map(|info| &mut info.bookmark)) {
@@ -717,7 +717,7 @@ impl Bookmarks {
 
     /// `NextBookmarkService.next`: the line bookmark after or before a place, by the files' paths and the lines; the first or
     /// last one from nowhere, and once there are no more (`BookmarkOccurrence.cyclic`, on in `registry.properties`).
-    pub fn next_line(&self, forward: bool, from: Option<(&Path, usize)>) -> Option<&LineBookmark> {
+    pub fn next_line(&self, forward: bool, from: Option<(&MachinePath, usize)>) -> Option<&LineBookmark> {
         let mut lines: Vec<_> = self.bookmarks().filter_map(Bookmark::as_line).collect();
         fn at(bookmark: &LineBookmark) -> (&std::ffi::OsStr, usize) {
             (bookmark.path.as_os_str(), bookmark.line)
@@ -732,7 +732,7 @@ impl Bookmarks {
     }
 
     /// `NextBookmarkInEditor.getNextBookmark`.
-    pub fn next_line_in(&self, forward: bool, path: &Path, line: usize) -> Option<usize> {
+    pub fn next_line_in(&self, forward: bool, path: &MachinePath, line: usize) -> Option<usize> {
         let lines = || self.bookmarks().filter_map(Bookmark::as_line).filter(|other| other.path == path).map(|other| other.line);
         let (next, around) = match forward {
             true => (lines().filter(|other| *other > line).min(), lines().min()),
@@ -792,7 +792,7 @@ impl Bookmarks {
     }
 
     /// `Group.sort`: by `LineBookmarkProvider.compare`.
-    pub fn sort(&mut self, group: GroupId, folders: &HashSet<PathBuf>) {
+    pub fn sort(&mut self, group: GroupId, folders: &HashSet<MachinePathBuf>) {
         if let Some(group) = self.group_mut(group) {
             group.entries.sort_by(|a, b| compare(&a.bookmark, &b.bookmark, folders));
             self.changes += 1;
@@ -827,7 +827,7 @@ impl Bookmarks {
         if !self.view.group_line_bookmarks {
             return true;
         }
-        let lines_of = |path: &Path| dragged.iter().all(|one| one.bookmark.as_line().is_some_and(|line| line.path == path));
+        let lines_of = |path: &MachinePath| dragged.iter().all(|one| one.bookmark.as_line().is_some_and(|line| line.path == path));
         match &target.bookmark {
             Bookmark::File(path) if !above && lines_of(path) => true,
             Bookmark::Line(line) => lines_of(&line.path),
@@ -882,13 +882,13 @@ impl Bookmarks {
     }
 
     /// `canDragAddInto`: whether none of the files is in the list.
-    pub fn can_add_files(&self, group: GroupId, files: &[PathBuf]) -> bool {
+    pub fn can_add_files(&self, group: GroupId, files: &[MachinePathBuf]) -> bool {
         self.group(group)
             .is_some_and(|group| !group.entries.iter().any(|entry| matches!(&entry.bookmark, Bookmark::File(path) if files.contains(path))))
     }
 
     /// `dragAdd`: at the list's start, or beside the bookmark.
-    pub fn add_files(&mut self, group: GroupId, beside: Option<(bool, &Bookmark)>, files: &[PathBuf]) -> bool {
+    pub fn add_files(&mut self, group: GroupId, beside: Option<(bool, &Bookmark)>, files: &[MachinePathBuf]) -> bool {
         if files.is_empty() || !self.can_add_files(group, files) {
             return false;
         }
@@ -924,7 +924,7 @@ impl Group {
 }
 
 /// `LineBookmarkProvider.compare`: folders first, then by the files' names, each file before its lines.
-fn compare(a: &Bookmark, b: &Bookmark, folders: &HashSet<PathBuf>) -> std::cmp::Ordering {
+fn compare(a: &Bookmark, b: &Bookmark, folders: &HashSet<MachinePathBuf>) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let valid = |bookmark: &Bookmark| !matches!(bookmark, Bookmark::Invalid(_));
     match (valid(a), valid(b)) {
@@ -1046,7 +1046,7 @@ mod tests {
             add(&mut bookmarks, line(name, at), PLAIN);
         }
         let next = |forward, from: Option<(&str, usize)>| {
-            let from = from.map(|(path, line)| (Path::new(path), line));
+            let from = from.map(|(path, line)| (MachinePath::new(path), line));
             bookmarks.next_line(forward, from).map(|line| (line.path.to_string_lossy().into_owned(), line.line))
         };
         assert_eq!(next(true, None), Some(("a".into(), 2)));
@@ -1055,9 +1055,9 @@ mod tests {
         assert_eq!(next(true, Some(("b", 4))), Some(("a".into(), 2)));
         assert_eq!(next(false, Some(("b", 0))), Some(("a".into(), 9)));
         assert_eq!(next(false, Some(("a", 1))), Some(("b".into(), 4)));
-        assert_eq!(bookmarks.next_line_in(true, Path::new("a"), 2), Some(9));
-        assert_eq!(bookmarks.next_line_in(false, Path::new("a"), 2), Some(9));
-        assert_eq!(bookmarks.next_line_in(false, Path::new("b"), 4), None);
+        assert_eq!(bookmarks.next_line_in(true, MachinePath::new("a"), 2), Some(9));
+        assert_eq!(bookmarks.next_line_in(false, MachinePath::new("a"), 2), Some(9));
+        assert_eq!(bookmarks.next_line_in(false, MachinePath::new("b"), 4), None);
         let first = bookmarks.next_occurrence(true, None).unwrap();
         assert_eq!(first.bookmark, line("a", 2));
         assert_eq!(bookmarks.next_occurrence(true, Some(&first)).unwrap().bookmark, line("a", 9));

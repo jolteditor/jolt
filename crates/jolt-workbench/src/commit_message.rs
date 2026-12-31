@@ -7,7 +7,6 @@
 
 mod inspections;
 
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,6 +19,7 @@ use jolt_editor::{ActionRequest, ContextAction, Diagnostic, Document, Editor, Ed
 use jolt_settings::commit_message_inspections::{CommitMessageSettings, InspectionProfile};
 use jolt_ui::PerformAction;
 use jolt_ui::popup_menu::{ActionKeystrokes, ActionShortcuts, ContextMenu};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::action_list;
 use inspections::{Fix, Problem, message, problems};
@@ -31,7 +31,7 @@ const INSPECTION_DELAY: Duration = Duration::from_millis(300);
 /// `CommitMessage`: the message's editor and what belongs to it.
 pub(crate) struct CommitMessage {
     editor: Entity<Editor>,
-    root: PathBuf,
+    root: MachinePathBuf,
     profile: InspectionProfile,
     inspection: Option<Task<()>>,
     menu: ContextMenu,
@@ -41,7 +41,7 @@ pub(crate) struct CommitMessage {
 /// `createCommitMessageEditor`: plain text in the editors' font, its lines wrapped at the field's width. The message is
 /// checked by the rules of the project at `root`.
 pub(crate) fn field(
-    root: &Path,
+    root: &MachinePath,
     text: &str,
     placeholder: impl Into<SharedString>,
     window: &mut Window,
@@ -62,7 +62,7 @@ pub(crate) fn field(
 }
 
 impl CommitMessage {
-    fn new(root: &Path, editor: Entity<Editor>, cx: &mut Context<Self>) -> Self {
+    fn new(root: &MachinePath, editor: Entity<Editor>, cx: &mut Context<Self>) -> Self {
         let this = cx.weak_entity();
         let actions = {
             let this = this.clone();

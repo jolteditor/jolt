@@ -10,9 +10,8 @@
 //! What is kept of the look of Git's log and of the histories of files: the columns of their tables, with their order and
 //! widths, and which of their parts show.
 
-use std::path::{Path, PathBuf};
-
 use gpui::{App, Global};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 use serde_json::Value;
 
 use crate::{AppProperties, ProjectProperties};
@@ -105,7 +104,7 @@ const OPEN_TABS: &str = "Vcs.Log.Open.Tabs";
 /// The properties of a tab of the log or of the histories (`VcsLogUiProperties`).
 #[derive(Clone, Debug)]
 pub struct LogProperties {
-    project_root: PathBuf,
+    project_root: MachinePathBuf,
     prefix: String,
     default_order: &'static [LogColumn],
     /// Whether all projects and tabs have the same columns, kept under [`LOG`].
@@ -115,29 +114,29 @@ pub struct LogProperties {
 impl LogProperties {
     /// Those of the log (`VcsLogUiPropertiesImpl`), whose columns all projects share (`VcsLogApplicationSettings`), but not
     /// their widths.
-    pub fn of_log(project_root: &Path) -> Self {
+    pub fn of_log(project_root: &MachinePath) -> Self {
         const ORDER: &[LogColumn] = &[LogColumn::Commit, LogColumn::Author, LogColumn::Date];
         Self { project_root: project_root.to_owned(), prefix: LOG.to_owned(), default_order: ORDER, shares_columns: true }
     }
 
     /// Those of a further tab of the log, by its number.
-    pub fn of_tab(project_root: &Path, number: u64) -> Self {
+    pub fn of_tab(project_root: &MachinePath, number: u64) -> Self {
         Self { prefix: format!("{LOG}.Tab.{number}"), ..Self::of_log(project_root) }
     }
 
     /// Those that the tabs with the commits of updates share (`GitUpdateProjectInfoLogProperties`).
-    pub fn of_updates(project_root: &Path) -> Self {
+    pub fn of_updates(project_root: &MachinePath) -> Self {
         Self { prefix: "Git.Update.Project.Info.Tabs.Properties".to_owned(), ..Self::of_log(project_root) }
     }
 
     /// The numbers of the log's further tabs.
-    pub fn open_tabs(project_root: &Path) -> Vec<u64> {
+    pub fn open_tabs(project_root: &MachinePath) -> Vec<u64> {
         let kept = ProjectProperties::get_own(project_root, OPEN_TABS);
         kept.as_ref().and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).collect()
     }
 
     /// Keeps which further tabs the log has.
-    pub fn set_open_tabs(project_root: &Path, numbers: &[u64]) {
+    pub fn set_open_tabs(project_root: &MachinePath, numbers: &[u64]) {
         ProjectProperties::set_own(project_root, OPEN_TABS, numbers.into());
     }
 
@@ -147,7 +146,7 @@ impl LogProperties {
     }
 
     /// Those of the histories of files (`FileHistoryUiProperties`).
-    pub fn of_histories(project_root: &Path) -> Self {
+    pub fn of_histories(project_root: &MachinePath) -> Self {
         const ORDER: &[LogColumn] = &[LogColumn::Author, LogColumn::Date, LogColumn::Commit];
         let prefix = "Vcs.Log.History.Properties".to_owned();
         Self { project_root: project_root.to_owned(), prefix, default_order: ORDER, shares_columns: false }
@@ -290,7 +289,7 @@ mod tests {
     #[test]
     fn keeps_the_columns() {
         use LogColumn::{Author, Commit, Date, Hash, Signature};
-        let root = Path::new("/log-properties-of-a-test");
+        let root = MachinePath::new("/log-properties-of-a-test");
         ProjectProperties::keep_in_memory(root);
         let history = LogProperties::of_histories(root);
         let log = LogProperties { shares_columns: false, ..LogProperties::of_log(root) };
@@ -312,7 +311,7 @@ mod tests {
 
     #[test]
     fn a_tab_has_its_own() {
-        let root = Path::new("/log-properties-of-tabs");
+        let root = MachinePath::new("/log-properties-of-tabs");
         ProjectProperties::keep_in_memory(root);
         assert_eq!(LogProperties::open_tabs(root), [0; 0]);
         LogProperties::set_open_tabs(root, &[1, 12]);
@@ -330,7 +329,7 @@ mod tests {
 
     #[test]
     fn recent_groups_come_newest_first() {
-        let root = Path::new("/log-properties-of-recent-groups");
+        let root = MachinePath::new("/log-properties-of-recent-groups");
         ProjectProperties::keep_in_memory(root);
         let log = LogProperties::of_log(root);
         for name in 0..12 {

@@ -13,7 +13,7 @@ use crate::scratches::{self, Chosen};
 impl Workbench {
     /// `NewFileAction.actionPerformed`: asks for the language of a new scratch file. `path` is the current file or folder; with
     /// `in_editor`, the text selected in its editor may go into the new file.
-    pub(crate) fn new_scratch_file(&mut self, path: Option<PathBuf>, in_editor: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn new_scratch_file(&mut self, path: Option<MachinePathBuf>, in_editor: bool, window: &mut Window, cx: &mut Context<Self>) {
         let editor = self.editors.read(cx).active_editor().filter(|_| in_editor);
         let selected = editor.and_then(|(path, editor)| {
             let text = editor.read(cx).selected_text().filter(|text| !text.is_empty())?;
@@ -25,7 +25,7 @@ impl Workbench {
     /// The new file may take the `selected` text of a language.
     pub(super) fn new_scratch_file_with(
         &mut self,
-        path: Option<PathBuf>,
+        path: Option<MachinePathBuf>,
         selected: Option<(&'static FileType, String)>,
         in_editor: bool,
         window: &mut Window,
@@ -42,7 +42,7 @@ impl Workbench {
                 None => None,
             };
             let Some((language, text)) = chosen else { return };
-            let created = crate::editor_area::back_in(window, cx, move |this: &mut Self, path: PathBuf, _, cx| {
+            let created = crate::editor_area::back_in(window, cx, move |this: &mut Self, path: MachinePathBuf, _, cx| {
                 // `IdeView.selectElement`.
                 if !in_editor {
                     this.project_view.update(cx, |view, cx| view.select(&path, cx));
@@ -67,7 +67,7 @@ impl Workbench {
     }
 
     /// `ChangeLanguageAction.actionPerformed`: asks for another language of scratch files.
-    pub(super) fn change_language(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn change_language(&mut self, files: Vec<MachinePathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         if scratches::change_language_text(&files, cx).is_none() {
             return;
         }

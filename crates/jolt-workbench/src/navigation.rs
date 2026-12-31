@@ -14,13 +14,13 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Task, WeakEntity, Window};
 use jolt_editor::{Editor, NavigationProvider};
 use jolt_lsp::types::SymbolKind;
 use jolt_lsp::{Client, Destination, FileSymbol, Links, Reference, Target};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 use ropey::Rope;
 
 use crate::editor_area::{EditorArea, EditorAreaEvent, disk};
@@ -33,8 +33,8 @@ use crate::usage_view::{LanguageUsages, UsageSearch, popup};
 pub(crate) struct Navigator {
     pub servers: WeakEntity<LanguageServers>,
     pub editors: WeakEntity<EditorArea>,
-    pub path: PathBuf,
-    pub root: PathBuf,
+    pub path: MachinePathBuf,
+    pub root: MachinePathBuf,
 }
 
 fn destination(action: &str) -> Destination {
@@ -91,7 +91,7 @@ impl Navigator {
 }
 
 /// Where the targets are shown to be: the text of each one's file, from its document or the project's worker.
-pub(crate) async fn texts(targets: &[Target], editors: &WeakEntity<EditorArea>, cx: &mut AsyncApp) -> HashMap<PathBuf, Rope> {
+pub(crate) async fn texts(targets: &[Target], editors: &WeakEntity<EditorArea>, cx: &mut AsyncApp) -> HashMap<MachinePathBuf, Rope> {
     let mut texts = HashMap::new();
     let mut unread = Vec::new();
     for target in targets {
@@ -146,7 +146,7 @@ pub(crate) fn show_places(
 }
 
 /// `computeDefinitionPresentation`.
-fn declaration(target: &Target, texts: &HashMap<PathBuf, Rope>) -> TargetPresentation {
+fn declaration(target: &Target, texts: &HashMap<MachinePathBuf, Rope>) -> TargetPresentation {
     let empty = Rope::new();
     TargetPresentation {
         icon: crate::project_view::file_icon(&target.path.to_string_lossy()),
@@ -159,7 +159,7 @@ fn declaration(target: &Target, texts: &HashMap<PathBuf, Rope>) -> TargetPresent
 
 /// `GotoTargetHandler.computePresentation` of an `LspImplementationTargetElement`: its name, its
 /// file, and the module it is in.
-fn implementation(target: &Target, texts: &HashMap<PathBuf, Rope>, root: &Path) -> TargetPresentation {
+fn implementation(target: &Target, texts: &HashMap<MachinePathBuf, Rope>, root: &MachinePath) -> TargetPresentation {
     let module = target.path.starts_with(root).then(|| root.file_name().unwrap_or_default().to_string_lossy().into_owned());
     TargetPresentation {
         text: target.name(texts.get(&target.path).unwrap_or(&Rope::new())),
@@ -171,7 +171,7 @@ fn implementation(target: &Target, texts: &HashMap<PathBuf, Rope>, root: &Path) 
 }
 
 /// `createImplementationComparator`: those of the project first, then by what they show, then by place.
-fn sort_implementations(targets: &mut Vec<(Target, TargetPresentation)>, root: &Path) {
+fn sort_implementations(targets: &mut Vec<(Target, TargetPresentation)>, root: &MachinePath) {
     targets.sort_by_key(|(target, shown)| {
         let parts = [Some(&shown.text), shown.container.as_ref(), shown.location.as_ref()];
         let text = parts.into_iter().flatten().map(String::as_str).collect::<Vec<_>>().join(" ");
@@ -386,8 +386,8 @@ mod tests {
 
     #[test]
     fn implementations_of_the_project_are_first() {
-        let root = Path::new("/work/app");
-        let texts = HashMap::from([(PathBuf::from("/work/app/b.rs"), Rope::from_str("fn two() {}\nfn one() {}\nfn one() {}"))]);
+        let root = MachinePath::new("/work/app");
+        let texts = HashMap::from([(MachinePathBuf::from("/work/app/b.rs"), Rope::from_str("fn two() {}\nfn one() {}\nfn one() {}"))]);
         let targets = [target("/lib/a.rs", 0), target("/work/app/b.rs", 2), target("/work/app/b.rs", 0), target("/work/app/b.rs", 1)];
         let mut shown: Vec<_> = targets.map(|target| (target.clone(), implementation(&target, &texts, root))).into();
         sort_implementations(&mut shown, root);
@@ -397,7 +397,8 @@ mod tests {
 
     #[test]
     fn declarations_show_their_place() {
-        let shown = declaration(&target("/work/a.rs", 0), &HashMap::from([(PathBuf::from("/work/a.rs"), Rope::from_str("fn one() {}"))]));
+        let shown =
+            declaration(&target("/work/a.rs", 0), &HashMap::from([(MachinePathBuf::from("/work/a.rs"), Rope::from_str("fn one() {}"))]));
         assert_eq!((shown.text.as_str(), shown.location.as_deref()), ("one", Some("a.rs:1:4")));
     }
 }

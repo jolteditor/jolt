@@ -33,7 +33,6 @@ use crate::tab_navigation::TabStep;
 use crate::workers;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
@@ -57,6 +56,7 @@ use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
 use jolt_ui::press::Releases;
 use jolt_ui::{ActionButton, ActiveTheme, Theme, icon, toolbar_separator};
 use jolt_util::analysis_ignore;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::bar_focus::{BarFocus, FocusEditor, PassesTo};
 use crate::commit_view::{AfterCommit, CommitView, ShowChangesMenu, ShowStageMenu};
@@ -149,7 +149,7 @@ pub struct Workbench {
     can_paste_files: bool,
     /// Looks at it again.
     clipboard_check: Task<()>,
-    root: PathBuf,
+    root: MachinePathBuf,
     pub(crate) processes: Entity<crate::background_processes::BackgroundProcesses>,
     pub(crate) progress_panel: Entity<crate::progress_panel::ProgressPanel>,
     pub(crate) language_servers: Entity<crate::language_servers::LanguageServers>,
@@ -211,7 +211,7 @@ pub struct Workbench {
     toolbar_focus: Entity<BarFocus>,
     /// The tab whose title the frame's shows, and the title as last set
     /// (`ProjectFrameHelper.updateTitle`).
-    frame_title: Option<(Option<PathBuf>, String)>,
+    frame_title: Option<(Option<MachinePathBuf>, String)>,
     /// The project's part of it, which stays as it is while the project is open (`ProjectFrameHelper.title`).
     project_title: String,
     shows_full_paths: bool,
@@ -280,7 +280,7 @@ pub struct Workbench {
 
 impl Workbench {
     /// Has the Git views read the repository once the worker has told which one the project is in, if it hasn't by now.
-    fn await_repository(root: &Path, cx: &mut Context<Self>) {
+    fn await_repository(root: &MachinePath, cx: &mut Context<Self>) {
         let files = ProjectFiles::of(root, cx);
         let root = root.to_owned();
         let is_told = move |files: &Entity<ProjectFiles>, cx: &App| files.read(cx).folders().get(&root).is_some();
@@ -302,10 +302,10 @@ impl Workbench {
 
     /// Reads the encodings that IntelliJ keeps in the project, before files are opened. Without an answer in time, those that are open by
     /// then are read again.
-    fn read_encodings(root: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    fn read_encodings(root: &MachinePath, window: &mut Window, cx: &mut Context<Self>) {
         let path = workers::folder(&root.join(jolt_settings::encodings::FILE));
         let read = workers::ask(root, |_| ReadFile { path, most: jolt_editor::document::CONTENT_LOAD_LIMIT }, cx);
-        let take = |file: Option<FileOnDisk>, root: &Path| {
+        let take = |file: Option<FileOnDisk>, root: &MachinePath| {
             let xml = file.and_then(files::content).map(|xml| String::from_utf8_lossy(&xml).into_owned());
             jolt_settings::encodings::project_opened(root, xml.as_deref());
         };
@@ -328,7 +328,7 @@ impl Workbench {
     }
 
     /// The project's folder.
-    pub fn root(&self) -> &std::path::Path {
+    pub fn root(&self) -> &jolt_util::machine_path::MachinePath {
         &self.root
     }
 
@@ -341,7 +341,7 @@ impl Workbench {
         self.toolbar.project_name.clone()
     }
 
-    pub(crate) fn new(root: PathBuf, sidebar: Entity<ProjectSidebar>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(root: MachinePathBuf, sidebar: Entity<ProjectSidebar>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let window_id = window.window_handle().window_id();
         crate::OpenProjects::opened(window_id, root.clone(), cx.weak_entity(), cx);
         crate::editor_config::project_opened(&root);
@@ -407,8 +407,8 @@ impl Workbench {
         let project_name = Some(crate::project_sidebar::name_of(&root)).filter(|name| !name.is_empty());
         let project_name = project_name.unwrap_or_else(|| root.display().to_string().into());
         let is_scratch = crate::scratches::is_place(&root);
-        let worktree = jolt_git::LinkedWorktree::at(&root);
-        let main = worktree.as_ref().and_then(jolt_git::LinkedWorktree::main_folder);
+        let worktree = root.as_local().and_then(jolt_git::LinkedWorktree::at);
+        let main = worktree.as_ref().and_then(jolt_git::LinkedWorktree::main_folder).map(MachinePathBuf::from);
         let same_name = |project: &crate::OpenProject| project.root != root && project.name == project_name;
         // `PlatformFrameTitleBuilder.getProjectTitle`.
         let project_title = if frame_options::options(cx).full_path_in_title || cx.global::<crate::OpenProjects>().0.iter().any(same_name) {
@@ -487,11 +487,11 @@ impl Workbench {
             this.editors.update(cx, |editors, cx| editors.open(event.0.clone(), window, cx));
             cx.notify();
         });
-        cx.subscribe_in(&project_view, window, |this, _, event: &jolt_ui::tree::TreeDrop<PathBuf>, window, cx| {
+        cx.subscribe_in(&project_view, window, |this, _, event: &jolt_ui::tree::TreeDrop<MachinePathBuf>, window, cx| {
             this.drop_rows(&event.sources, &event.target, event.copy, window, cx);
         })
         .detach();
-        cx.subscribe_in(&project_view, window, |this, _, event: &jolt_ui::tree::FilesDrop<PathBuf>, window, cx| {
+        cx.subscribe_in(&project_view, window, |this, _, event: &jolt_ui::tree::FilesDrop<MachinePathBuf>, window, cx| {
             this.drop_files(&event.paths, &event.target, event.copy, window, cx);
         })
         .detach();
@@ -1310,14 +1310,14 @@ impl Workbench {
             return;
         }
         let entry = |file: &crate::switcher::FileItem| {
-            let item = ListItem::new(file.path.to_string_lossy().into_owned(), file.name.clone()).icon(file.icon);
+            let item = ListItem::new(file.path.to_stored().into_owned(), file.name.clone()).icon(file.icon);
             ListEntry::Item(item.color(file.color))
         };
         let entries = files[1..].iter().map(entry).collect();
         let origin = window.bounds().origin + gpui::point(bounds.left() + main_toolbar::popup_x_offset(cx.theme()), bounds.bottom());
         let (editors, main) = (self.editors.clone(), window.window_handle());
         let open = move |path: SharedString, cx: &mut App| {
-            let paths = vec![PathBuf::from(path.as_ref())];
+            let paths = vec![MachinePathBuf::from(path.as_ref())];
             main.update(cx, |_, window, cx| {
                 editors.update(cx, |editors, cx| editors.open_from_switcher(paths, crate::switcher::OpenIn::Tab, window, cx));
             })
@@ -1539,7 +1539,7 @@ impl Workbench {
     }
 
     /// `PsiDirectory.navigate`: selects the folder in the Project tool window.
-    fn select_in_project(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    fn select_in_project(&mut self, folder: &MachinePath, window: &mut Window, cx: &mut Context<Self>) {
         self.show_tool_window("Project", window, cx);
         self.project_view.update(cx, |view, cx| view.select(folder, cx));
     }
@@ -2561,7 +2561,7 @@ impl Workbench {
     }
 
     /// The files with unsaved changes in the editors, then those whose staged text is unsaved.
-    pub(crate) fn unsaved_files(&self, cx: &App) -> Vec<PathBuf> {
+    pub(crate) fn unsaved_files(&self, cx: &App) -> Vec<MachinePathBuf> {
         let editors = self.editors.read(cx);
         editors.unsaved_paths().into_iter().chain(editors.unsaved_staged_paths()).collect()
     }
@@ -2721,7 +2721,7 @@ impl Workbench {
     }
 
     /// What a file or folder's popup menu goes by.
-    fn file_context(&self, path: PathBuf, info: FileInfo, cx: &App) -> FileContext {
+    fn file_context(&self, path: MachinePathBuf, info: FileInfo, cx: &App) -> FileContext {
         let mut context = FileContext::new(&path, info, self.editors.read(cx).is_annotated(&path, cx));
         if let Some(vcs) = &mut context.vcs {
             vcs.has_log = self.log_view.read(cx).data().read(cx).repository().is_some_and(|log| log.root() == vcs.root);
@@ -2736,7 +2736,7 @@ impl Workbench {
     }
 
     /// [`Self::file_context`] of a file that is selected with others.
-    fn selection_context(&self, path: PathBuf, info: FileInfo, selection: Vec<PathBuf>, cx: &App) -> FileContext {
+    fn selection_context(&self, path: MachinePathBuf, info: FileInfo, selection: Vec<MachinePathBuf>, cx: &App) -> FileContext {
         let mut context = self.file_context(path, info, cx);
         if selection.len() > 1 && selection.contains(&context.path) {
             context.bookmark = self.bookmark_state(&selection, cx);
@@ -2749,7 +2749,7 @@ impl Workbench {
 
     /// The Project view's popup menu for a file or folder (`ProjectViewPopupMenu`), its actions run
     /// on that file.
-    fn show_file_menu(&mut self, path: PathBuf, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_file_menu(&mut self, path: MachinePathBuf, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let info = FileInfo::read_in(&self.root, &path, cx);
         let show = move |this: &mut Self, info: FileInfo, window: &mut Window, cx: &mut Context<Self>| {
             this.show_file_menu_with(path, info, position, window, cx);
@@ -2759,7 +2759,7 @@ impl Workbench {
 
     fn show_file_menu_with(
         &mut self,
-        path: PathBuf,
+        path: MachinePathBuf,
         info: FileInfo,
         position: gpui::Point<Pixels>,
         window: &mut Window,
@@ -2808,7 +2808,7 @@ impl Workbench {
         } else {
             Vec::new()
         };
-        let path = match <[PathBuf; 1]>::try_from(selection) {
+        let path = match <[MachinePathBuf; 1]>::try_from(selection) {
             Ok([path]) => Some(path),
             Err(_) => self.editors.read(cx).active_path().map(|path| self.root.join(path)),
         };
@@ -3025,7 +3025,7 @@ impl Workbench {
     }
 
     /// `MarkExcludeRootAction`: a line for each selected file in the nearest `.analysisignore`.
-    fn mark_excluded(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    fn mark_excluded(&mut self, path: &MachinePath, window: &mut Window, cx: &mut Context<Self>) {
         let selection = self.project_view.read(cx).selection(cx);
         let paths = if selection.iter().any(|selected| selected == path) { selection } else { vec![path.to_owned()] };
         let (paths, default_exclusions) = (crate::workers::folders(&paths), crate::project_files::default_lines());
@@ -3149,7 +3149,7 @@ impl Workbench {
                     // Beside a file opened alone, the new one wouldn't be in the tree.
                     self.root.clone()
                 } else {
-                    context.path.parent().map(Path::to_path_buf).unwrap_or_default()
+                    context.path.parent().map(MachinePath::to_path_buf).unwrap_or_default()
                 };
                 let file = id == "NewFile";
                 let check = directory.clone();
@@ -3168,7 +3168,7 @@ impl Workbench {
                     |this| &mut this.context_menu,
                     popup,
                     move |this, name, window, cx| {
-                        let path = normalize(&directory.join(name.as_ref()));
+                        let path = directory.join(name.as_ref()).normalized();
                         const IDE: &str = "messages.IdeBundle";
                         let message = |key: &str, arguments: &[&str]| {
                             jolt_ui::popup_menu::ActionTexts::message(IDE, key, arguments, cx).unwrap_or_default()
@@ -3247,7 +3247,7 @@ impl Workbench {
 
     /// `DeleteHandler.deletePsiElement`: asks with `SafeDeleteDialog`, then deletes the files and
     /// closes their editors.
-    fn confirm_delete(&mut self, mut paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_delete(&mut self, mut paths: Vec<MachinePathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         // `PsiTreeUtil.filterAncestors`.
         let folders = paths.clone();
         paths.retain(|path| !folders.iter().any(|folder| folder != path && path.starts_with(folder)));
@@ -3258,7 +3258,13 @@ impl Workbench {
         crate::workers::detach(asked);
     }
 
-    fn confirm_delete_of(&mut self, paths: Vec<PathBuf>, kinds: &crate::editor_area::Kinds, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_delete_of(
+        &mut self,
+        paths: Vec<MachinePathBuf>,
+        kinds: &crate::editor_area::Kinds,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (workbench, handle) = (cx.weak_entity(), window.window_handle());
         let question = crate::dialogs::delete_folders_question(&paths, kinds);
         let files = paths.clone();
@@ -3306,7 +3312,7 @@ impl Workbench {
     }
 
     /// `DeleteHandler.deleteInCommand`, whose command names the files, or another one's.
-    fn delete(&mut self, paths: &[PathBuf], command: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn delete(&mut self, paths: &[MachinePathBuf], command: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let (kinds, paths) = (crate::editor_area::Kinds::read(&self.root, paths.to_vec(), cx), paths.to_vec());
         let asked = crate::workers::then_in(kinds, self, window, cx, |this, kinds, window, cx| {
             this.delete_as(paths, &kinds, command, window, cx);
@@ -3316,14 +3322,14 @@ impl Workbench {
 
     fn delete_as(
         &mut self,
-        paths: Vec<PathBuf>,
+        paths: Vec<MachinePathBuf>,
         kinds: &crate::editor_area::Kinds,
         command: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // RefactoringBundle `safe.delete.command` with `RefactoringUIUtil.calculatePsiElementDescriptionList`.
-        let describe = |path: &PathBuf| {
+        let describe = |path: &MachinePathBuf| {
             let kind = if kinds.is_folder(path) { "directory" } else { "file" };
             format!("{kind} {}", path.file_name().unwrap_or_default().to_string_lossy())
         };
@@ -3334,7 +3340,7 @@ impl Workbench {
             }
         }
         let command = command.unwrap_or_else(|| format!("Deleting {}", described.join(", ")));
-        let done = |this: &mut Self, deleted: Result<(), (PathBuf, String)>, window: &mut Window, cx: &mut Context<Self>| {
+        let done = |this: &mut Self, deleted: Result<(), (MachinePathBuf, String)>, window: &mut Window, cx: &mut Context<Self>| {
             this.project_view.update(cx, |view, cx| view.refresh(cx));
             this.commit_view.update(cx, |view, cx| view.refresh(cx));
             if let Err((path, error)) = deleted {
@@ -3353,7 +3359,7 @@ impl Workbench {
 
     /// `RenameElementAction` on a file or folder (`PsiElementRenameHandler`): the Rename dialog, then
     /// the rename. Preview needs the refactoring preview, which Jolt does not have yet.
-    fn show_rename(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_rename(&mut self, path: MachinePathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let scope = self.editors.read(cx).search_everywhere(cx).0.scope_chooser(cx);
         let project = (self.toolbar.project_name.clone(), self.root.clone());
         let on_settings = move |page, cx: &mut App| jolt_settings::open_at(Some(project.clone()), page, cx);
@@ -3403,7 +3409,7 @@ impl Workbench {
     /// (`PsiDirectoryImpl.checkSetName`).
     fn rename(
         &mut self,
-        old: PathBuf,
+        old: MachinePathBuf,
         name: String,
         references: bool,
         dialog: gpui::AnyWindowHandle,
@@ -3421,8 +3427,8 @@ impl Workbench {
     #[allow(clippy::too_many_arguments)]
     fn rename_as(
         &mut self,
-        old: PathBuf,
-        new: PathBuf,
+        old: MachinePathBuf,
+        new: MachinePathBuf,
         kinds: &crate::editor_area::Kinds,
         references: bool,
         dialog: gpui::AnyWindowHandle,
@@ -3465,15 +3471,15 @@ impl Workbench {
     #[allow(clippy::too_many_arguments)]
     fn rename_now(
         &mut self,
-        old: PathBuf,
-        new: PathBuf,
+        old: MachinePathBuf,
+        new: MachinePathBuf,
         is_folder: bool,
         overwrite: bool,
         references: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = |path: &MachinePath| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         // `UsageViewUtil.getType`.
         let kind = if is_folder { "directory" } else { "file" };
         // RefactoringBundle `renaming.0.1.to.2`.
@@ -3490,7 +3496,7 @@ impl Workbench {
         command: String,
         window: &mut Window,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Vec<PathBuf>, &mut Window, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, Vec<MachinePathBuf>, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let pairs = |moves: &[transfers::Relocation]| moves.iter().map(|moved| (moved.old.clone(), moved.new.clone())).collect::<Vec<_>>();
         let relocated = pairs(&moves);
@@ -3562,7 +3568,7 @@ impl Workbench {
     pub(crate) fn show_rollback(
         &mut self,
         repository: crate::git::Repository,
-        include: Vec<PathBuf>,
+        include: Vec<MachinePathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3883,13 +3889,13 @@ impl Workbench {
     }
 
     /// Opens `path` in the editor area.
-    pub fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_file(&mut self, path: MachinePathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.editors.update(cx, |editors, cx| editors.open(path, window, cx));
         cx.notify();
     }
 
     /// The same with the caret at `column` of `line`, both of which start at 0. Without a line it stays where it was.
-    pub fn open_file_at(&mut self, path: PathBuf, line: Option<usize>, column: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_file_at(&mut self, path: MachinePathBuf, line: Option<usize>, column: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.open_file(path.clone(), window, cx);
         if let Some(line) = line {
             self.editors.update(cx, |editors, cx| editors.go_to_line(&path, line, column, window, cx));
@@ -4654,7 +4660,7 @@ impl Render for Workbench {
         // `ProjectFrameHelper.updateTitle`: the project's title, then the selected tab's, joined
         // by an en dash (`appendTitlePart`). `EditorsSplitters` updates it as another tab is
         // selected (`currentCompositeFlow`), so a diff preview showing another file keeps it.
-        let tab = self.editors.read(cx).active_tab().map(Path::to_path_buf);
+        let tab = self.editors.read(cx).active_tab().map(MachinePath::to_path_buf);
         let full_paths = frame_options::options(cx).full_path_in_title;
         let options_changed = self.shows_full_paths != full_paths;
         self.shows_full_paths = full_paths;
@@ -5051,7 +5057,7 @@ pub(super) enum ToolMenu {
 const LAYOUT: &str = "layout";
 
 /// The layout of the project's window. A worktree that is opened for the first time has that of the repository's own folder.
-pub(crate) fn kept_layout(root: &Path) -> Option<serde_json::Value> {
+pub(crate) fn kept_layout(root: &MachinePath) -> Option<serde_json::Value> {
     jolt_settings::ProjectProperties::get_own(root, LAYOUT).or_else(|| jolt_settings::ProjectProperties::get(root, LAYOUT))
 }
 
@@ -5060,7 +5066,7 @@ const NOTIFICATIONS_PAGE: &str = "reference.settings.ide.settings.notifications"
 /// (`DoNotAskProjectManager`).
 const DO_NOT_ASK_PROPERTY: &str = "notifications.doNotAsk";
 
-fn project_do_not_ask(root: &Path) -> Vec<String> {
+fn project_do_not_ask(root: &MachinePath) -> Vec<String> {
     jolt_settings::ProjectProperties::get(root, DO_NOT_ASK_PROPERTY)
         .and_then(|value| value.as_array().map(|ids| ids.iter().filter_map(|id| id.as_str().map(str::to_owned)).collect()))
         .unwrap_or_default()
@@ -5086,7 +5092,7 @@ type ConsoleHasLines = std::rc::Rc<std::cell::Cell<bool>>;
 pub(crate) struct ProjectNotifications {
     workbench: gpui::WeakEntity<Workbench>,
     balloons: gpui::WeakEntity<NotificationBalloons>,
-    root: PathBuf,
+    root: MachinePathBuf,
     tool_window_balloon: gpui::WeakEntity<ToolWindowBalloon>,
     stripe_bounds: StripeBounds,
     stripe_buttons: StripeButtons,
@@ -5111,7 +5117,7 @@ impl NotificationTarget for gpui::WeakEntity<Workbench> {
     }
 }
 
-impl NotificationTarget for Path {
+impl NotificationTarget for MachinePath {
     fn notifications(&self, cx: &App) -> Option<ProjectNotifications> {
         cx.try_global::<OpenNotifications>()?.0.values().find(|project| project.root == self).cloned()
     }
@@ -5401,7 +5407,7 @@ pub(crate) fn expire_notification(target: &(impl NotificationTarget + ?Sized), h
 }
 
 /// `Notification.canShowFor`: unless the user chose not to see it again, here or anywhere.
-fn can_show(notification: &Notification, root: &Path, cx: &App) -> bool {
+fn can_show(notification: &Notification, root: &MachinePath, cx: &App) -> bool {
     let id = notification.do_not_ask_id();
     !jolt_settings::DoNotAsk::contains(&id, cx) && !project_do_not_ask(root).iter().any(|ignored| *ignored == *id)
 }
@@ -5552,21 +5558,6 @@ fn notify_in_tool_window(
     };
     let place = stripes::balloon_target(VCS_TOOL_WINDOW, &target.stripe_bounds, &target.stripe_buttons);
     target.tool_window_balloon.update(cx, |balloon, cx| balloon.show(None, text.into(), kind, links, place, cx)).ok();
-}
-
-/// `path` with its `.` and `..` parts resolved, as the virtual file system resolves a typed path.
-fn normalize(path: &Path) -> PathBuf {
-    let mut normal = PathBuf::new();
-    for component in path.components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                normal.pop();
-            }
-            other => normal.push(other),
-        }
-    }
-    normal
 }
 
 /// Saves the files of all projects. `then` hears whether all is saved.

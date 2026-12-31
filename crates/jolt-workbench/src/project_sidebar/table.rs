@@ -1,9 +1,9 @@
 //! What the table on this computer's home has: the projects of the list, with more about each.
 
-use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{AnyElement, App, Entity, IntoElement as _, SharedString};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::listing::{Changed, Item, name_of};
 use super::{ALL_WORKTREES, BRANCH, ProjectSidebar};
@@ -38,12 +38,12 @@ impl TableLine {
     }
 
     /// The folder of its project.
-    pub fn root(&self) -> Option<&PathBuf> {
+    pub fn root(&self) -> Option<&MachinePathBuf> {
         if let Item::Project(root) | Item::Worktree(root) = &self.item { Some(root) } else { None }
     }
 
     /// The line of a repository that is no project yet.
-    pub fn repository(root: PathBuf, branch: Option<SharedString>, changed: i64) -> Self {
+    pub fn repository(root: MachinePathBuf, branch: Option<SharedString>, changed: i64) -> Self {
         Self { branch, used: Some(changed), ..Self::named(Item::Project(root.clone()), name_of(&root)) }
     }
 
@@ -106,7 +106,7 @@ impl ProjectSidebar {
 
     /// When the project at `root` was used last, in seconds since the epoch. Others than Jolt may have done so with a worktree, whose
     /// files were `checked_out` then.
-    pub(crate) fn last_used(&self, root: &Path, checked_out: Option<SystemTime>) -> Option<i64> {
+    pub(crate) fn last_used(&self, root: &MachinePath, checked_out: Option<SystemTime>) -> Option<i64> {
         let opened = self.used.get(root).map(|time| Duration::from_millis(*time));
         let checked_out = checked_out.and_then(|time| time.duration_since(UNIX_EPOCH).ok());
         opened.max(checked_out).map(|time| time.as_secs() as i64)

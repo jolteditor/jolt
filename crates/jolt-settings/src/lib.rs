@@ -55,9 +55,8 @@ pub mod view_modes;
 pub mod window_layouts;
 pub mod window_state;
 
-use std::path::PathBuf;
-
 use gpui::{App, AppContext as _, Bounds, Global, SharedString, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, size};
+use jolt_util::machine_path::MachinePathBuf;
 
 pub use annotations::{AnnotationColors, AnnotationSettings, ShortNameType};
 pub use app_flags::AppFlags;
@@ -112,7 +111,7 @@ pub(crate) fn set_floats(floats: bool, window: &mut gpui::Window, cx: &mut App) 
 }
 
 /// The window that shows a project, or that of any project without one (`getIdeJFrame`).
-pub struct ProjectFrame(pub fn(Option<&std::path::Path>, &mut App) -> Option<gpui::AnyWindowHandle>);
+pub struct ProjectFrame(pub fn(Option<&jolt_util::machine_path::MachinePath>, &mut App) -> Option<gpui::AnyWindowHandle>);
 
 impl Global for ProjectFrame {}
 
@@ -130,7 +129,7 @@ pub fn dialog_window(cx: &mut App) -> Option<gpui::AnyWindowHandle> {
 
 /// The project the dialog edits the settings of: its folder, for project-level pages such as Git's.
 #[derive(Clone, Default)]
-pub(crate) struct ProjectRoot(pub Option<PathBuf>);
+pub(crate) struct ProjectRoot(pub Option<MachinePathBuf>);
 
 impl Global for ProjectRoot {}
 
@@ -174,13 +173,13 @@ pub fn init(cx: &mut App) {
 
 /// Opens the Settings dialog at a page (`ShowSettingsUtil.showSettingsDialog` with a configurable
 /// id), or selects it in the open one.
-pub fn open_at(project: Option<(SharedString, PathBuf)>, page: &'static str, cx: &mut App) {
+pub fn open_at(project: Option<(SharedString, MachinePathBuf)>, page: &'static str, cx: &mut App) {
     open_filtered(project, page, "", cx)
 }
 
 /// The Default Exclusions page with `line` selected and highlighted (`UnmarkRootAction`, for an
 /// item a default line excludes).
-pub fn open_default_exclusion(project: Option<(SharedString, PathBuf)>, line: String, cx: &mut App) {
+pub fn open_default_exclusion(project: Option<(SharedString, MachinePathBuf)>, line: String, cx: &mut App) {
     open_at(project, pages::DEFAULT_EXCLUSIONS, cx);
     once_open(move |dialog, cx| dialog.select_default_exclusion(&line, cx), cx);
 }
@@ -210,7 +209,7 @@ fn once_open(select: impl Fn(&mut SettingsDialog, &mut gpui::Context<SettingsDia
 }
 
 /// ShowSettingsUtilImpl.showSettingsDialog with a search filter.
-pub fn open_filtered(project: Option<(SharedString, PathBuf)>, page: &'static str, filter: &'static str, cx: &mut App) {
+pub fn open_filtered(project: Option<(SharedString, MachinePathBuf)>, page: &'static str, filter: &'static str, cx: &mut App) {
     if let Some(handle) = cx.default_global::<OpenDialog>().0
         && handle
             .update(cx, |dialog, window, cx| {
@@ -228,15 +227,15 @@ pub fn open_filtered(project: Option<(SharedString, PathBuf)>, page: &'static st
 
 /// `ShowSettingsAction`: opens the Settings dialog centered over the active window, or brings the
 /// open one forward.
-pub fn open(project: Option<(SharedString, PathBuf)>, cx: &mut App) {
+pub fn open(project: Option<(SharedString, MachinePathBuf)>, cx: &mut App) {
     open_dialog(project, "", cx)
 }
-fn open_dialog(project: Option<(SharedString, PathBuf)>, filter: &'static str, cx: &mut App) {
+fn open_dialog(project: Option<(SharedString, MachinePathBuf)>, filter: &'static str, cx: &mut App) {
     // The window that asks is still handling its action, and can't tell its place until it is done.
     cx.defer(move |cx| open_dialog_now(project, filter, cx));
 }
 
-fn open_dialog_now(project: Option<(SharedString, PathBuf)>, filter: &'static str, cx: &mut App) {
+fn open_dialog_now(project: Option<(SharedString, MachinePathBuf)>, filter: &'static str, cx: &mut App) {
     if let Some(handle) = cx.default_global::<OpenDialog>().0
         && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
     {
@@ -331,3 +330,9 @@ fn open_dialog_now(project: Option<(SharedString, PathBuf)>, filter: &'static st
     .detach();
 }
 pub use pages::{NextTab, TabOptions};
+
+/// The worktree that the folder at `path` is, if it is one of another folder's. It is looked for on this computer only: a worktree on a
+/// server counts as a project of its own here.
+pub(crate) fn linked_worktree(path: &jolt_util::machine_path::MachinePath) -> Option<jolt_git::LinkedWorktree> {
+    path.as_local().and_then(jolt_git::LinkedWorktree::at)
+}

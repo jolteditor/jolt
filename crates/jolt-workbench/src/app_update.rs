@@ -21,6 +21,7 @@ use anyhow::{Result, anyhow};
 use gpui::{App, AppContext as _, Context, Entity, Global, SharedString, Task};
 use jolt_settings::UpdateOptions;
 use jolt_update::{Channel, Ready, Update, Updater};
+use jolt_util::machine_path::MachinePathBuf;
 
 /// `CHECK_INTERVAL_MS`.
 const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -303,7 +304,7 @@ impl AppUpdate {
     }
 
     fn restart_saved(&mut self, cx: &mut Context<Self>) -> Result<()> {
-        let projects = crate::projects_to_reopen(cx).into_iter().map(OsString::from);
+        let projects = crate::projects_to_reopen(cx).into_iter().map(MachinePathBuf::into_os_string);
         let arguments = std::iter::once(self.reopen.clone()).chain(projects).collect();
         if let Some(ready) = self.ready.take()
             && let Err(error) = self.updater.install(ready, arguments)

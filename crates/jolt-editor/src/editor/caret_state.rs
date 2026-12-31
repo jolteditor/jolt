@@ -330,7 +330,7 @@ mod tests {
     fn after(name: &str, text: &str, actions: &[&str], cx: &mut gpui::TestAppContext) -> (String, [usize; 4]) {
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the themes"));
         let mut document = Document::from_text(&text.replace('|', ""));
-        document.set_language(std::path::Path::new(name));
+        document.set_language(jolt_util::machine_path::MachinePath::new(name));
         let window = cx.add_window(|window, cx| Editor::new(std::sync::Arc::new(document), window, cx));
         let caret = text.chars().position(|c| c == '|').expect("a caret");
         let actions: Vec<_> = actions.iter().map(|id| id.to_string()).collect();

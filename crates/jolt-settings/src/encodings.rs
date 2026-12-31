@@ -7,12 +7,12 @@
 //! The encodings chosen for files, folders and projects.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use gpui::{App, Global};
 use jolt_editor::charset::Charset;
 use jolt_text::encodings::ProjectEncodings;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 use serde_json::{Map, Value, json};
 
 use crate::{AppProperties, ProjectProperties};
@@ -59,14 +59,14 @@ impl BomForNewFiles {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Encodings {
     /// Those of files and folders; a folder's goes for all in it that have none of their own.
-    pub files: BTreeMap<PathBuf, Charset>,
+    pub files: BTreeMap<MachinePathBuf, Charset>,
     /// `myProjectCharset`; without one the encoding for all projects goes.
     pub project: Option<Charset>,
     /// `myDefaultCharsetForPropertiesFiles`.
     pub properties: Option<Charset>,
     pub bom_for_new_files: BomForNewFiles,
     /// The files that got the encoding `.editorconfig` asks for, or that aren't to be compared with it (none).
-    asked: BTreeMap<PathBuf, Option<Charset>>,
+    asked: BTreeMap<MachinePathBuf, Option<Charset>>,
 }
 
 impl Encodings {
@@ -76,14 +76,14 @@ impl Encodings {
     }
 
     /// `xml` is the project's [`FILE`], for one that Jolt has nothing of.
-    fn read(root: &Path, xml: Option<&str>) -> Self {
+    fn read(root: &MachinePath, xml: Option<&str>) -> Self {
         if let Some(Value::Object(saved)) = ProjectProperties::get(root, PROPERTY) {
             return Self::from_json(root, &saved);
         }
         xml.and_then(|text| Self::from_xml(root, text)).unwrap_or_default()
     }
 
-    fn from_json(root: &Path, saved: &Map<String, Value>) -> Self {
+    fn from_json(root: &MachinePath, saved: &Map<String, Value>) -> Self {
         let charset = |value: &Value| Charset::named(value.as_str()?);
         let files = |key: &str| saved.get(key).and_then(Value::as_object).into_iter().flatten();
         Self {
@@ -96,8 +96,8 @@ impl Encodings {
     }
 
     /// Paths in the project are relative to it.
-    fn to_json(&self, root: &Path) -> Value {
-        let name = |path: &Path| path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned();
+    fn to_json(&self, root: &MachinePath) -> Value {
+        let name = |path: &MachinePath| path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned();
         json!({
             "files": self.files.iter().map(|(path, charset)| (name(path), charset.name().into())).collect::<Map<_, _>>(),
             "project": self.project.map(Charset::name),
@@ -109,7 +109,7 @@ impl Encodings {
     }
 
     /// `loadState`.
-    fn from_xml(root: &Path, text: &str) -> Option<Self> {
+    fn from_xml(root: &MachinePath, text: &str) -> Option<Self> {
         let document = roxmltree::Document::parse(text).ok()?;
         let component = document.descendants().find(|node| node.attribute("name") == Some("Encoding"))?;
         let mut found = Self {
@@ -123,20 +123,20 @@ impl Encodings {
                 found.project = Some(charset);
             } else if let Some(path) = url.strip_prefix("file://") {
                 let path = path.replace("$PROJECT_DIR$", &root.to_string_lossy());
-                found.files.insert(path.into(), charset);
+                found.files.insert(root.on_same_machine(&path), charset);
             }
         }
         Some(found)
     }
 
     /// `getEncoding`: the file's own, or that of the closest folder with one.
-    fn of(&self, path: &Path) -> Option<Charset> {
+    fn of(&self, path: &MachinePath) -> Option<Charset> {
         path.ancestors().find_map(|path| self.files.get(path)).copied().or(self.project)
     }
 }
 
 /// Gives a project what is chosen on the settings page, asking how to change files that wouldn't stay the same: what the workbench does.
-pub struct ApplyEncodings(pub fn(&Path, Encodings, &mut App));
+pub struct ApplyEncodings(pub fn(&MachinePath, Encodings, &mut App));
 
 impl Global for ApplyEncodings {}
 
@@ -148,7 +148,7 @@ impl Global for EncodingsApplied {}
 
 #[derive(Default)]
 struct State {
-    projects: Vec<(PathBuf, Encodings)>,
+    projects: Vec<(MachinePathBuf, Encodings)>,
     /// `EncodingManagerImpl.State.myDefaultEncoding`; none is the system's.
     global: Option<Option<Charset>>,
 }
@@ -161,7 +161,7 @@ fn state() -> MutexGuard<'static, State> {
 
 impl State {
     /// The project that a file is in, the innermost one.
-    fn project_of(&self, path: &Path) -> Option<&Encodings> {
+    fn project_of(&self, path: &MachinePath) -> Option<&Encodings> {
         let of = self.projects.iter().filter(|(root, _)| path.starts_with(root));
         of.max_by_key(|(root, _)| root.as_os_str().len()).map(|(_, encodings)| encodings)
     }
@@ -175,7 +175,7 @@ impl State {
 }
 
 /// Before the files of the project in `root` are opened. `xml` is what its [`FILE`] has.
-pub fn project_opened(root: &Path, xml: Option<&str>) {
+pub fn project_opened(root: &MachinePath, xml: Option<&str>) {
     let encodings = Encodings::read(root, xml);
     let projects = &mut state().projects;
     projects.retain(|(project, _)| project != root);
@@ -198,21 +198,21 @@ pub fn set_global(charset: Option<Charset>) {
 }
 
 /// The encoding that a file is expected to be in (`EncodingProjectManagerImpl.getEncoding`).
-pub fn of(path: &Path) -> Charset {
+pub fn of(path: &MachinePath) -> Charset {
     let mut state = state();
     let of_project = state.project_of(path).and_then(|encodings| encodings.of(path));
     of_project.or_else(|| state.global()).unwrap_or_else(system)
 }
 
 /// What is chosen in the project in `root`.
-pub fn of_project(root: &Path) -> Encodings {
+pub fn of_project(root: &MachinePath) -> Encodings {
     let of = |state: &State| Some(state.projects.iter().find(|(project, _)| project == root)?.1.clone());
     let known = of(&state());
     known.unwrap_or_else(|| Encodings::read(root, None))
 }
 
 /// Changes what is chosen in the project in `root`, and keeps it.
-pub fn change(root: &Path, change: impl FnOnce(&mut Encodings)) {
+pub fn change(root: &MachinePath, change: impl FnOnce(&mut Encodings)) {
     let mut encodings = of_project(root);
     let before = encodings.clone();
     change(&mut encodings);
@@ -230,7 +230,7 @@ pub fn change(root: &Path, change: impl FnOnce(&mut Encodings)) {
 
 /// What the files of the project in `root` are expected to be in, for who reads many. Those that `.editorconfig` asked for count
 /// only if it `is_active`.
-pub fn of_files(root: &Path, is_active: bool) -> ProjectEncodings {
+pub fn of_files(root: &MachinePath, is_active: bool) -> ProjectEncodings {
     let encodings = of_project(root);
     let mut files = encodings.files;
     if is_active {
@@ -241,34 +241,34 @@ pub fn of_files(root: &Path, is_active: bool) -> ProjectEncodings {
 }
 
 /// The encoding of properties files, whose type has one (`PropertiesFileType.getCharset`).
-pub fn of_properties_files(path: &Path) -> Charset {
+pub fn of_properties_files(path: &MachinePath) -> Charset {
     state().project_of(path).and_then(|encodings| encodings.properties).unwrap_or(Charset::UTF_8)
 }
 
 /// `shouldAddBOMForNewUtf8File`.
-pub fn adds_bom_to_new_files(path: &Path) -> bool {
+pub fn adds_bom_to_new_files(path: &MachinePath) -> bool {
     state().project_of(path).is_some_and(|encodings| encodings.bom_for_new_files.applies())
 }
 
 /// `EditorConfigEncodingCache.getCachedEncoding`: the encoding that a file got because `.editorconfig` asked for it.
-pub fn asked(path: &Path) -> Option<Charset> {
+pub fn asked(path: &MachinePath) -> Option<Charset> {
     *state().project_of(path)?.asked.get(path)?
 }
 
 /// `isIgnored`: whether the file isn't to be compared with what `.editorconfig` asks for.
-pub fn ignores_asked(path: &Path) -> bool {
+pub fn ignores_asked(path: &MachinePath) -> bool {
     state().project_of(path).is_some_and(|encodings| encodings.asked.get(path) == Some(&None))
 }
 
 /// `computeAndCacheEncoding`, or `setIgnored` without one.
-pub fn set_asked(root: &Path, path: &Path, charset: Option<Charset>) {
+pub fn set_asked(root: &MachinePath, path: &MachinePath, charset: Option<Charset>) {
     change(root, |encodings| _ = encodings.asked.insert(path.to_owned(), charset));
 }
 
 /// A file or folder has another path: its encodings follow, as do IntelliJ's pointers.
-pub fn moved(root: &Path, old: &Path, new: &Path) {
-    fn follow<T>(files: &mut BTreeMap<PathBuf, T>, old: &Path, new: &Path) {
-        let paths: Vec<PathBuf> = files.keys().filter(|path| path.starts_with(old)).cloned().collect();
+pub fn moved(root: &MachinePath, old: &MachinePath, new: &MachinePath) {
+    fn follow<T>(files: &mut BTreeMap<MachinePathBuf, T>, old: &MachinePath, new: &MachinePath) {
+        let paths: Vec<MachinePathBuf> = files.keys().filter(|path| path.starts_with(old)).cloned().collect();
         for path in paths {
             if let (Some(value), Ok(rest)) = (files.remove(&path), path.strip_prefix(old)) {
                 files.insert(if rest.as_os_str().is_empty() { new.to_owned() } else { new.join(rest) }, value);
@@ -282,7 +282,7 @@ pub fn moved(root: &Path, old: &Path, new: &Path) {
 }
 
 /// `getFavorites`: the encodings offered first, by name.
-pub fn favorites(root: Option<&Path>) -> Vec<Charset> {
+pub fn favorites(root: Option<&MachinePath>) -> Vec<Charset> {
     let encodings = root.map(of_project).unwrap_or_default();
     let global = global().unwrap_or_else(system);
     // `widelyKnownCharsets`.
@@ -293,7 +293,7 @@ pub fn favorites(root: Option<&Path>) -> Vec<Charset> {
 }
 
 /// The files and folders whose encoding differs between two mappings.
-pub fn changed(before: &BTreeMap<PathBuf, Charset>, after: &BTreeMap<PathBuf, Charset>) -> BTreeSet<PathBuf> {
+pub fn changed(before: &BTreeMap<MachinePathBuf, Charset>, after: &BTreeMap<MachinePathBuf, Charset>) -> BTreeSet<MachinePathBuf> {
     before.keys().chain(after.keys()).filter(|path| before.get(*path) != after.get(*path)).cloned().collect()
 }
 
@@ -303,7 +303,7 @@ mod tests {
 
     #[test]
     fn read_from_the_projects_file() {
-        let root = Path::new("/p");
+        let root = MachinePath::new("/p");
         let text = r#"<?xml version="1.0" encoding="UTF-8"?>
 <project version="4">
   <component name="Encoding" defaultCharsetForPropertiesFiles="ISO-8859-1" addBOMForNewFiles="with BOM">
@@ -315,7 +315,7 @@ mod tests {
   </component>
 </project>"#;
         let found = Encodings::from_xml(root, text).unwrap();
-        let name = |path: &str| found.of(Path::new(path)).map(Charset::name);
+        let name = |path: &str| found.of(MachinePath::new(path)).map(Charset::name);
         assert_eq!(name("/p/old/a/b.txt"), Some("windows-1251"));
         assert_eq!(name("/p/old/new.txt"), Some("UTF-8"));
         assert_eq!(name("/p/older/b.txt"), Some("ISO-8859-1"));
@@ -329,7 +329,7 @@ mod tests {
 
     #[test]
     fn follow_their_files() {
-        let root = Path::new("/jolt-test-encodings");
+        let root = MachinePath::new("/jolt-test-encodings");
         ProjectProperties::keep_in_memory(root);
         project_opened(root, None);
         let cyrillic = Charset::named("windows-1251").unwrap();

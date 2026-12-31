@@ -22,21 +22,21 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub(super) struct Staged {
     pub repository: Repository,
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     pub file: StagedFile,
     pub bytes: Vec<u8>,
 }
 
 impl Staged {
     /// None for a file that the index doesn't have.
-    pub async fn read(repository: &Repository, path: &Path) -> Result<Option<Self>, String> {
+    pub async fn read(repository: &Repository, path: &MachinePath) -> Result<Option<Self>, String> {
         let Some(file) = repository.staged_file(path).await.map_err(|error| error.0)? else { return Ok(None) };
         let bytes = repository.file_content("", path).await.map_err(|error| error.0)?;
         Ok(Some(Self { repository: repository.clone(), path: path.to_path_buf(), file, bytes }))
     }
 
     /// The same, asked for at once.
-    pub fn read_now(repository: &Repository, path: &Path) -> BoxFuture<'static, Result<Option<Self>, String>> {
+    pub fn read_now(repository: &Repository, path: &MachinePath) -> BoxFuture<'static, Result<Option<Self>, String>> {
         let (repository, path) = (repository.clone(), path.to_owned());
         Box::pin(async move { Self::read(&repository, &path).await })
     }
@@ -49,7 +49,7 @@ impl Staged {
 
 pub(super) struct StagedDocument {
     pub repository: Repository,
-    pub path: PathBuf,
+    pub path: MachinePathBuf,
     /// What the index held when the text was read or written (`GitIndexVirtualFile.CachedData`).
     pub file: StagedFile,
     editor: Entity<Editor>,
@@ -58,11 +58,11 @@ pub(super) struct StagedDocument {
 }
 
 impl EditorArea {
-    pub(super) fn staged_document(&mut self, path: &Path) -> Option<&mut StagedDocument> {
+    pub(super) fn staged_document(&mut self, path: &MachinePath) -> Option<&mut StagedDocument> {
         self.staged_documents.iter_mut().find(|document| document.path == path)
     }
 
-    pub(super) fn staged_format(&self, path: &Path) -> Option<jolt_editor::document::FileFormat> {
+    pub(super) fn staged_format(&self, path: &MachinePath) -> Option<jolt_editor::document::FileFormat> {
         self.staged_documents.iter().find(|document| document.path == path).map(|document| document.state.format)
     }
 
@@ -94,7 +94,7 @@ impl EditorArea {
         Some(editor)
     }
 
-    pub(super) fn staged_text_changed(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub(super) fn staged_text_changed(&mut self, path: &MachinePath, cx: &mut Context<Self>) {
         let Some(document) = self.staged_document(path) else { return };
         let was_unsaved = document.state.dirty;
         document.state.changed(document.editor.read(cx).document());
@@ -108,23 +108,23 @@ impl EditorArea {
     }
 
     /// The editor with the staged document, if the file has one.
-    pub(super) fn cached_staged(&self, path: &Path) -> Option<Entity<Editor>> {
+    pub(super) fn cached_staged(&self, path: &MachinePath) -> Option<Entity<Editor>> {
         self.staged_documents.iter().find(|document| document.path == path).map(|document| document.editor.clone())
     }
 
     /// The staged file that `editor` has the document of.
-    pub(super) fn staged_path_of(&self, editor: &Entity<Editor>) -> Option<PathBuf> {
+    pub(super) fn staged_path_of(&self, editor: &Entity<Editor>) -> Option<MachinePathBuf> {
         self.staged_documents.iter().find(|document| document.editor == *editor).map(|document| document.path.clone())
     }
 
     /// The staged document's text, if the file has one.
-    pub(super) fn staged_text(&self, path: &Path, cx: &App) -> Option<String> {
+    pub(super) fn staged_text(&self, path: &MachinePath, cx: &App) -> Option<String> {
         let document = self.staged_documents.iter().find(|document| document.path == path)?;
         Some(document.editor.read(cx).text())
     }
 
     /// The staged files whose text here isn't in the index yet.
-    pub(crate) fn unsaved_staged_paths(&self) -> Vec<PathBuf> {
+    pub(crate) fn unsaved_staged_paths(&self) -> Vec<MachinePathBuf> {
         self.staged_documents.iter().filter(|document| document.state.dirty).map(|document| document.path.clone()).collect()
     }
 
@@ -163,19 +163,19 @@ impl EditorArea {
     }
 
     /// What the index holds of a staged document's file.
-    pub(super) fn read_staged(&mut self, path: &Path) -> BoxFuture<'static, Result<Option<Staged>, String>> {
+    pub(super) fn read_staged(&mut self, path: &MachinePath) -> BoxFuture<'static, Result<Option<Staged>, String>> {
         match self.staged_document(path) {
             Some(document) => Staged::read_now(&document.repository, path),
             None => Box::pin(async { Ok(None) }),
         }
     }
 
-    pub(super) fn is_staged_unsaved(&mut self, path: &Path) -> bool {
+    pub(super) fn is_staged_unsaved(&mut self, path: &MachinePath) -> bool {
         self.staged_document(path).is_some_and(|document| document.state.dirty)
     }
 
     /// Reads what the index holds of a staged document's file again, over its unsaved changes.
-    pub(super) fn revert_staged(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn revert_staged(&mut self, path: &MachinePath, window: &mut Window, cx: &mut Context<Self>) {
         let (read, path) = (self.read_staged(path), path.to_owned());
         self.go_on(read, window, cx, move |this, read, _, cx| match read {
             Ok(Some(staged)) => this.load_staged(staged, cx),
@@ -222,7 +222,7 @@ impl EditorArea {
 
     /// Takes what was read from the index, for documents that were as they were then: the path, what the document had read, and
     /// what there is now.
-    fn apply_refresh(&mut self, read: Vec<(PathBuf, StagedFile, Option<Staged>)>, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_refresh(&mut self, read: Vec<(MachinePathBuf, StagedFile, Option<Staged>)>, window: &mut Window, cx: &mut Context<Self>) {
         for (path, file, staged) in read {
             // `isOutdated`.
             if self.staged_document(&path).is_none_or(|document| document.file != file) {
@@ -236,21 +236,21 @@ impl EditorArea {
         }
     }
 
-    pub(super) fn staged_document_paths(&self) -> Vec<PathBuf> {
+    pub(super) fn staged_document_paths(&self) -> Vec<MachinePathBuf> {
         self.staged_documents.iter().map(|document| document.path.clone()).collect()
     }
 
     /// Saves the staged documents that no comparison shows any more (`StagedDiffRequest`'s `SaveIndexFilesAssignmentTracker`) and
     /// lets go of those without a history. `shown` is a comparison outside the tabs.
     pub(super) fn release_staged(&mut self, shown: Option<&ChangeRequest>, window: &mut Window, cx: &mut Context<Self>) {
-        let is_shown = |this: &Self, path: &Path| {
+        let is_shown = |this: &Self, path: &MachinePath| {
             let in_tab = this.tabs.iter().any(|tab| match &tab.content {
                 TabContent::Diff(diff) => diff.staged.as_deref() == Some(path),
                 _ => false,
             });
             in_tab || shown.and_then(ChangeRequest::staged_path) == Some(path)
         };
-        let paths: Vec<PathBuf> = self.staged_document_paths().into_iter().filter(|path| !is_shown(self, path)).collect();
+        let paths: Vec<MachinePathBuf> = self.staged_document_paths().into_iter().filter(|path| !is_shown(self, path)).collect();
         let stored = paths.iter().cloned().map(Stored::Index).collect();
         self.save_or_tell(stored, window, cx, move |this, _, _, cx| {
             let is_kept = |document: &StagedDocument| document.state.dirty || document.editor.read(cx).has_history();

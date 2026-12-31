@@ -6,12 +6,12 @@
 //! The searched scopes and the text search behind Search Everywhere's tabs, sharing the search in
 //! files' model.
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::App;
 use jolt_editor::search::{Search, SearchContext, SearchOptions};
 use jolt_protocol::{ConfigurationFiles, FindFiles, MatchRows, SearchPattern, SearchScope, SearchedFiles};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::find_model::FilesSettings;
 use super::searching::next_listing;
@@ -23,8 +23,8 @@ pub(crate) const PROJECT_FILES: usize = 1;
 
 /// The project as a search finds it when the popup opens.
 pub(crate) struct SearchSource {
-    root: PathBuf,
-    open: Vec<PathBuf>,
+    root: MachinePathBuf,
+    open: Vec<MachinePathBuf>,
     buffers: Arc<Buffers>,
     scopes: Vec<NamedScope>,
     /// The scopes' files are listed once.
@@ -36,11 +36,11 @@ pub(crate) struct SearchSource {
 impl SearchSource {
     /// `open` are the open files in their tabs' order.
     pub fn new(
-        root: PathBuf,
-        open: Vec<PathBuf>,
+        root: MachinePathBuf,
+        open: Vec<MachinePathBuf>,
         buffers: Arc<Buffers>,
-        recent: &[PathBuf],
-        current: Option<&Path>,
+        recent: &[MachinePathBuf],
+        current: Option<&MachinePath>,
         has_repository: bool,
     ) -> Self {
         let (scopes, local_changes) = scopes(&root, has_repository, recent, &open, current);
@@ -58,7 +58,7 @@ impl SearchSource {
         super::scope_chooser(&self.scopes, self.local_changes, selected, cx)
     }
 
-    pub fn root(&self) -> &Path {
+    pub fn root(&self) -> &MachinePath {
         &self.root
     }
 

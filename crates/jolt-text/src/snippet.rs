@@ -145,7 +145,7 @@ mod tests {
     #[test]
     fn highlighting_splits_the_text_without_losing_any() {
         let mut doc = Document::from_text("let a = \"xax\"; // a");
-        doc.set_language(std::path::Path::new("a.rs"));
+        doc.set_language(jolt_util::machine_path::MachinePath::new("a.rs"));
         parse(&doc);
         let chunks = extract(&doc, 0, &[(10, 11)]);
         let text: String = chunks.iter().map(|chunk| chunk.text.as_str()).collect();

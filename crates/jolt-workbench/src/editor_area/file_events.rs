@@ -3,18 +3,18 @@
 
 //! What a command did to files, which version control may want to know.
 
-use std::path::{Path, PathBuf};
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::file_steps::{FileStep, moved};
 
 /// `VcsVFSListener.StateProcessor`: the files made, deleted and moved by one command, with where they were before it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct FileEvents {
-    pub created: Vec<PathBuf>,
+    pub created: Vec<MachinePathBuf>,
     /// Files, and folders with all that was in them.
-    pub deleted: Vec<PathBuf>,
+    pub deleted: Vec<MachinePathBuf>,
     /// Files and folders, from where to where.
-    pub moved: Vec<(PathBuf, PathBuf)>,
+    pub moved: Vec<(MachinePathBuf, MachinePathBuf)>,
 }
 
 impl FileEvents {
@@ -50,11 +50,11 @@ impl FileEvents {
         self.created.is_empty() && self.deleted.is_empty() && self.moved.is_empty()
     }
 
-    fn create(&mut self, path: &Path) {
+    fn create(&mut self, path: &MachinePath) {
         self.created.push(path.to_owned());
     }
 
-    fn delete(&mut self, path: &Path) {
+    fn delete(&mut self, path: &MachinePath) {
         // What the command made or brought there itself was somewhere else before, or nowhere.
         let is_new = self.created.iter().chain(self.moved.iter().map(|(_, new)| new)).any(|new| new == path);
         self.created.retain(|created| !created.starts_with(path));
@@ -66,7 +66,7 @@ impl FileEvents {
         }
     }
 
-    fn relocate(&mut self, old: &Path, new: &Path) {
+    fn relocate(&mut self, old: &MachinePath, new: &MachinePath) {
         let mut is_known = false;
         for path in self.created.iter_mut().chain(self.moved.iter_mut().map(|(_, new)| new)) {
             is_known |= path == old;
@@ -84,7 +84,7 @@ impl FileEvents {
 mod tests {
     use super::*;
 
-    fn path(path: &str) -> PathBuf {
+    fn path(path: &str) -> MachinePathBuf {
         path.into()
     }
 

@@ -3,7 +3,6 @@
 
 //! What quick documentation tells of a file: its path, size, type and dates.
 
-use std::path::Path;
 use std::time::SystemTime;
 
 use gpui::{App, AppContext as _, Task};
@@ -12,12 +11,13 @@ use jolt_protocol::DescribeFile;
 use jolt_ui::ActiveTheme as _;
 use jolt_ui::documentation_pane::{Detail, Documentation, Location};
 use jolt_ui::popup_menu::ActionTexts;
+use jolt_util::machine_path::MachinePath;
 
 use crate::file_statuses::{self, FileStatuses, PathStatus};
 use crate::workers;
 
 /// The documentation of the file at `path` of the project in `root`; none of a folder.
-pub(crate) fn of(path: &Path, root: &Path, cx: &mut App) -> Task<Option<Documentation>> {
+pub(crate) fn of(path: &MachinePath, root: &MachinePath, cx: &mut App) -> Task<Option<Documentation>> {
     let label = |key: &str| ActionTexts::message("messages.CodeInsightBundle", &format!("documentation.file.{key}.label"), &[], cx);
     let detail = |key: &str, value: String| Detail { label: label(key).unwrap_or_default().to_string(), value, color: None };
     let kind = crate::file_type::of_file(path);
@@ -78,21 +78,23 @@ fn date(time: SystemTime) -> String {
 mod tests {
     use gpui::TestAppContext;
 
+    use jolt_util::machine_path::MachinePathBuf;
+
     use super::*;
 
     #[gpui::test]
     async fn a_file_has_its_size_type_and_dates(cx: &mut TestAppContext) {
         let folder = tempfile::tempdir().expect("a folder");
-        let file = folder.path().join("notes.txt");
-        std::fs::write(&file, "x".repeat(1234)).expect("a file");
+        let file = MachinePathBuf::from(folder.path().join("notes.txt"));
+        std::fs::write(&file.as_local().unwrap(), "x".repeat(1234)).expect("a file");
         cx.update(|cx| jolt_ui::init("Islands Dark", cx).expect("the theme"));
-        let found = cx.update(|cx| of(&file, folder.path(), cx)).await.expect("documentation");
+        let found = cx.update(|cx| of(&file, MachinePath::new(folder.path()), cx)).await.expect("documentation");
         assert_eq!(found.definition.as_deref(), file.to_str());
         let values: Vec<_> = found.details.iter().map(|detail| detail.value.as_str()).collect();
         assert_eq!((values.len(), &values[..2]), (4, &["1.23 kB", "Plain text"][..]));
         assert_eq!(found.location.expect("a location").text.as_ref(), folder.path().file_name().unwrap().to_str().unwrap());
-        assert_eq!(cx.update(|cx| of(folder.path(), folder.path(), cx)).await, None);
-        let elsewhere = cx.update(|cx| of(&file, Path::new("/elsewhere"), cx)).await;
+        assert_eq!(cx.update(|cx| of(MachinePath::new(folder.path()), MachinePath::new(folder.path()), cx)).await, None);
+        let elsewhere = cx.update(|cx| of(&file, MachinePath::new("/elsewhere"), cx)).await;
         assert_eq!(elsewhere.expect("documentation").location, None);
     }
 }

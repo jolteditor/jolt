@@ -7,8 +7,6 @@
 //! The dialog with all the unversioned or ignored files, which the Commit tool window's trees link to when they are too many to
 //! list there (`SpecificFilesViewDialog`).
 
-use std::path::PathBuf;
-
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement as _, Render, SharedString,
     Window,
@@ -17,6 +15,7 @@ use jolt_ui::ActionButton;
 use jolt_ui::action_toolbar::ActionToolbar;
 use jolt_ui::icons::general;
 use jolt_ui::popup_menu::{ActionGroups, ContextMenu, MenuEntry, present};
+use jolt_util::machine_path::MachinePathBuf;
 
 use crate::changes_tree::{ChangesTree, ChangesTreeEvent, ChangesTreeOptions, TreeKind, browser_panel, show_dialog_menu};
 use crate::context_menus::{is_ignore_action, present_ignore_group};
@@ -31,8 +30,8 @@ const DELETE: &str = "$Delete";
 pub(crate) struct SpecificFilesDialog {
     kind: Kind,
     /// The repository's folder.
-    root: PathBuf,
-    project: PathBuf,
+    root: MachinePathBuf,
+    project: MachinePathBuf,
     tree: Entity<ChangesTree>,
     menu: ContextMenu,
 }
@@ -40,18 +39,18 @@ pub(crate) struct SpecificFilesDialog {
 /// What the dialog has its owner do to the selected files.
 pub(crate) enum SpecificFilesEvent {
     /// Opens them, which closes the dialog.
-    Open(Vec<PathBuf>),
-    Add(Vec<PathBuf>),
-    Delete(Vec<PathBuf>),
+    Open(Vec<MachinePathBuf>),
+    Add(Vec<MachinePathBuf>),
+    Delete(Vec<MachinePathBuf>),
     /// Runs one of the ignore group's actions on them.
-    Ignore(SharedString, Vec<PathBuf>),
+    Ignore(SharedString, Vec<MachinePathBuf>),
 }
 
 impl EventEmitter<SpecificFilesEvent> for SpecificFilesDialog {}
 
 impl SpecificFilesDialog {
     /// Over the files of a kind that isn't under version control, by path from the repository's folder `root`.
-    pub fn new(kind: Kind, root: PathBuf, project: PathBuf, files: Vec<PathBuf>, cx: &mut Context<Self>) -> Self {
+    pub fn new(kind: Kind, root: MachinePathBuf, project: MachinePathBuf, files: Vec<MachinePathBuf>, cx: &mut Context<Self>) -> Self {
         let options = ChangesTreeOptions {
             kind: TreeKind::Files,
             project: project.clone(),
@@ -63,7 +62,7 @@ impl SpecificFilesDialog {
         let tree = cx.new(|cx| ChangesTree::new(options, cx));
         cx.subscribe(&tree, |this, _, event: &ChangesTreeEvent, cx| match event {
             ChangesTreeEvent::Open(_) => {
-                let files: Vec<PathBuf> = this.selected(cx).into_iter().filter(|file| crate::files::is_file(file, cx)).collect();
+                let files: Vec<MachinePathBuf> = this.selected(cx).into_iter().filter(|file| crate::files::is_file(file, cx)).collect();
                 if !files.is_empty() {
                     cx.emit(SpecificFilesEvent::Open(files));
                 }
@@ -93,7 +92,7 @@ impl SpecificFilesDialog {
     }
 
     /// Shows the files there are now (`changeListUpdateDone`).
-    pub fn set_files(&mut self, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub fn set_files(&mut self, files: Vec<MachinePathBuf>, cx: &mut Context<Self>) {
         let build = move |place: &Place, grouping| stage_tree::plain_files(Kind::Paths, &files, place, grouping);
         self.tree.update(cx, |tree, cx| tree.set_nodes(Place::new(&self.root, &self.project), build, cx));
         cx.notify();
@@ -103,18 +102,18 @@ impl SpecificFilesDialog {
         self.tree.focus_handle(cx)
     }
 
-    fn selected(&self, cx: &App) -> Vec<PathBuf> {
+    fn selected(&self, cx: &App) -> Vec<MachinePathBuf> {
         self.tree.read(cx).selected_files(cx).into_iter().map(|file| self.root.join(&file.path)).collect()
     }
 
     /// What the ignore actions take (`IgnoreFileActionGroup.getSelectedFiles`): the selected files' own rows, or else every file
     /// under the selection.
-    fn to_ignore(&self, cx: &App) -> Vec<PathBuf> {
+    fn to_ignore(&self, cx: &App) -> Vec<MachinePathBuf> {
         let exact = self.tree.read(cx).selected_nodes(cx).into_iter().filter_map(|node| match &node.id {
             NodeId::File(.., path) => Some(self.root.join(path)),
             _ => None,
         });
-        let exact: Vec<PathBuf> = exact.collect();
+        let exact: Vec<MachinePathBuf> = exact.collect();
         if exact.is_empty() { self.selected(cx) } else { exact }
     }
 

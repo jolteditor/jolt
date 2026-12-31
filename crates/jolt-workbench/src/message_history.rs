@@ -6,7 +6,6 @@
 //! The list of the last commit messages over a message's field, which shows the selected one.
 
 use std::cell::Cell;
-use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{
@@ -18,6 +17,7 @@ use jolt_settings::vcs_configuration::{has_recent_messages, recent_messages};
 use jolt_ui::list_popup::{ListEntry, ListItem, ListPopup, ListStyle};
 use jolt_ui::popup_menu::{ActionKeystrokes, ContextMenu};
 use jolt_ui::{ActionButton, popup_window};
+use jolt_util::machine_path::MachinePath;
 
 use crate::commit_message::set_message;
 use crate::content_chooser::RETURN_SYMBOL;
@@ -40,7 +40,7 @@ impl FieldBounds {
 }
 
 /// The action's button, enabled when there are messages to show.
-pub(crate) fn button(id: &'static str, root: &Path) -> ActionButton {
+pub(crate) fn button(id: &'static str, root: &MachinePath) -> ActionButton {
     // `AllIcons.Vcs.History`, and `HistoryInline` in the commit toolbar.
     ActionButton::new(id, "expui/general/history.svg").action(ACTION, None).disabled(!has_recent_messages(root))
 }
@@ -72,7 +72,7 @@ fn shown(message: &str, margin: usize) -> String {
 pub(crate) fn show<V: 'static>(
     view: &mut V,
     menu: fn(&mut V) -> &mut ContextMenu,
-    root: &Path,
+    root: &MachinePath,
     (message, field): (&Entity<Editor>, &FieldBounds),
     window: &mut Window,
     cx: &mut Context<V>,

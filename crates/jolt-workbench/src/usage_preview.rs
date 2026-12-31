@@ -7,7 +7,6 @@
 //! Find tool window, and of Search Everywhere's selected result: an editor on their file, the usages highlighted and the first centered, or
 //! what to do to see one. Also the preview of the selected bookmark (`DescriptorPreview`).
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{App, AppContext as _, Context, Entity, Focusable as _, IntoElement, Render, Task, WeakEntity, Window, div, prelude::*};
@@ -15,6 +14,7 @@ use jolt_editor::markup::ADDITIONAL_SYNTAX_LAYER;
 use jolt_editor::search::Search;
 use jolt_editor::{Document, DocumentChange, Editor};
 use jolt_ui::ActiveTheme as _;
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::editor_area::EditorArea;
 use crate::find_files::Buffers;
@@ -37,14 +37,14 @@ pub(crate) enum Previewed {
     /// Problems in several files.
     SeveralProblems,
     /// Usages in one file, by their places in it.
-    Usages(Arc<PathBuf>, Vec<(usize, usize)>),
+    Usages(Arc<MachinePathBuf>, Vec<(usize, usize)>),
     /// A file, at a line of it if there is one (`OpenFileDescriptor`).
-    Place(Arc<PathBuf>, Option<usize>),
+    Place(Arc<MachinePathBuf>, Option<usize>),
 }
 
 impl Previewed {
     /// The usages at `places`, in their order.
-    pub fn new(places: impl IntoIterator<Item = (Arc<PathBuf>, (usize, usize))>) -> Self {
+    pub fn new(places: impl IntoIterator<Item = (Arc<MachinePathBuf>, (usize, usize))>) -> Self {
         let mut places = places.into_iter();
         let Some((path, first)) = places.next() else { return Self::Nothing };
         let mut ranges = vec![first];
@@ -57,7 +57,7 @@ impl Previewed {
         Self::Usages(path, ranges)
     }
 
-    fn path(&self) -> Option<&Arc<PathBuf>> {
+    fn path(&self) -> Option<&Arc<MachinePathBuf>> {
         match self {
             Self::Usages(path, _) | Self::Place(path, _) => Some(path),
             _ => None,
@@ -328,7 +328,7 @@ impl UsagePreview {
     }
 
     /// The gutter shows the file's bookmarks, as every editor on its document does.
-    fn show_bookmarks(&mut self, editor: &Entity<Editor>, path: &Arc<PathBuf>, cx: &mut Context<Self>) {
+    fn show_bookmarks(&mut self, editor: &Entity<Editor>, path: &Arc<MachinePathBuf>, cx: &mut Context<Self>) {
         let Some(area) = self.area.upgrade() else { return };
         let manager = area.read(cx).bookmarks().clone();
         let (path, editor) = (path.clone(), editor.downgrade());
@@ -351,7 +351,7 @@ impl UsagePreview {
     }
 
     /// The editor's VCS change markers, against the text it shows.
-    fn mark(editor: &Entity<Editor>, path: &Arc<PathBuf>, document: &Arc<Document>, cx: &mut Context<Self>) -> Task<()> {
+    fn mark(editor: &Entity<Editor>, path: &Arc<MachinePathBuf>, document: &Arc<Document>, cx: &mut Context<Self>) -> Task<()> {
         let (path, document, target) = (path.clone(), document.clone(), editor.downgrade());
         let repository = crate::git::Repository::discover(&path, cx);
         cx.spawn(async move |_, cx| {
@@ -366,7 +366,7 @@ impl UsagePreview {
 
     /// The document of `path` changed, here, in an editor or by a replacement: the preview shows
     /// it, the usages following the change (their range markers).
-    pub fn document_changed(&mut self, path: &Path, source: &Entity<Editor>, change: &DocumentChange, cx: &mut Context<Self>) {
+    pub fn document_changed(&mut self, path: &MachinePath, source: &Entity<Editor>, change: &DocumentChange, cx: &mut Context<Self>) {
         let (before, after) = (self.document.clone(), source.read(cx).document().clone());
         let follow = |previewed: &mut Previewed| {
             if previewed.path().is_none_or(|shown| shown.as_path() != path) {
@@ -410,7 +410,7 @@ impl UsagePreview {
     }
 
     /// Whether the preview shows the file at `path`.
-    pub fn shows(&self, path: &Path) -> bool {
+    pub fn shows(&self, path: &MachinePath) -> bool {
         self.shown.as_ref().and_then(Previewed::path).is_some_and(|shown| shown.as_path() == path)
     }
 }

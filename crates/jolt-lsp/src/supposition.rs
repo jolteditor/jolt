@@ -8,9 +8,9 @@
 //! Whatever else is sent meanwhile ends it first, so that nobody else gets answers about that text.
 
 use std::ops::Range;
-use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 use lsp_types::notification::{Cancel, DidChangeTextDocument};
 use lsp_types::{
     CancelParams, DidChangeTextDocumentParams, NumberOrString, TextDocumentContentChangeEvent, TextDocumentSyncKind,
@@ -28,7 +28,7 @@ const SUPPOSED: i32 = 1 << 30;
 pub(crate) struct Supposed {
     /// Its version tells it from others.
     pub document: OpenDocument,
-    path: PathBuf,
+    path: MachinePathBuf,
     /// The characters left out, and where.
     without: Range<usize>,
     /// The requests about it.
@@ -61,7 +61,7 @@ impl Drop for Supposition {
 impl Client {
     /// Leaves out the characters `without` of an open file for the server. None while it has questions to answer, as it may
     /// be asked about the text as it is, and if it can't follow changes.
-    pub fn suppose(&self, path: &Path, without: Range<usize>) -> Option<Supposition> {
+    pub fn suppose(&self, path: &MachinePath, without: Range<usize>) -> Option<Supposition> {
         let mut shared = self.shared();
         if shared.state != State::Running
             || shared.supposed.is_some()
@@ -94,7 +94,7 @@ impl Client {
     }
 
     /// The open file as this client is to see it.
-    pub(crate) fn document<'a>(&self, shared: &'a Shared, path: &Path) -> Option<&'a OpenDocument> {
+    pub(crate) fn document<'a>(&self, shared: &'a Shared, path: &MachinePath) -> Option<&'a OpenDocument> {
         match self.1 {
             Some(version) => {
                 let supposed = shared.supposed.as_ref().filter(|supposed| supposed.document.version == version)?;
@@ -107,7 +107,7 @@ impl Client {
 
 impl Shared {
     /// Sends a change that led to `document`.
-    pub(crate) fn tell_change(&self, path: &Path, change: TextDocumentContentChangeEvent, document: &OpenDocument) {
+    pub(crate) fn tell_change(&self, path: &MachinePath, change: TextDocumentContentChangeEvent, document: &OpenDocument) {
         let (kind, Some(uri)) = (self.sync_kind(), uri_of(path)) else { return };
         let change = match kind {
             TextDocumentSyncKind::NONE => return,
@@ -121,7 +121,7 @@ impl Shared {
     }
 
     /// Whether published diagnostics are of a supposed text.
-    pub(crate) fn is_supposed(&self, path: &Path, version: Option<i32>) -> bool {
+    pub(crate) fn is_supposed(&self, path: &MachinePath, version: Option<i32>) -> bool {
         match version {
             Some(version) => version >= SUPPOSED,
             None => self.supposed.as_ref().is_some_and(|supposed| supposed.path == path),

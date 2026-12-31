@@ -65,7 +65,7 @@ fn save(folder: &Path, templates: &LiveTemplates) -> std::io::Result<()> {
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let is_written = files.iter().any(|(group, _)| name.to_str() == Some(&file_name(group)));
-        let is_group = |path: &Path| std::fs::read_to_string(path).is_ok_and(|text| !parse_group(&text).is_empty());
+        let is_group = |path: &std::path::Path| std::fs::read_to_string(path).is_ok_and(|text| !parse_group(&text).is_empty());
         if !is_written && Path::new(&name).extension().is_some_and(|extension| extension == "xml") && is_group(&entry.path()) {
             std::fs::remove_file(entry.path())?;
         }
