@@ -1,0 +1,26 @@
+// The connection between the worker and the process of a terminal, which can be of another version. The process sends its TerminalInfo
+// first. The worker answers with `show` or `stop`.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "shared.proto";
+import "terminal.proto";
+
+message ToTerminalProcess {
+  oneof kind {
+    // Subscribes to the output.
+    Nothing show = 1;
+    // Ends the shell and the process. The connection is closed once they have ended.
+    Nothing stop = 2;
+    TerminalInput input = 3;
+  }
+}
+
+message FromTerminalProcess {
+  oneof kind {
+    TerminalInfo info = 1;
+    TerminalOutput output = 2;
+  }
+}

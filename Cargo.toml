@@ -12,6 +12,7 @@ publish = false
 jolt-actions = { path = "crates/jolt-actions" }
 jolt-diff = { path = "crates/jolt-diff" }
 jolt-editor = { path = "crates/jolt-editor" }
+jolt-emulator = { path = "crates/jolt-emulator" }
 jolt-env = { path = "crates/jolt-env" }
 jolt-git = { path = "crates/jolt-git" }
 jolt-icons = { path = "crates/jolt-icons" }

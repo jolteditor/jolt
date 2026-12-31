@@ -96,7 +96,7 @@ impl Talk for RunLanguageServer {
     type Said = ToLanguageServer;
 
     fn said(said: Said) -> Option<ToLanguageServer> {
-        let Said::ToLanguageServer(message) = said;
+        let Said::ToLanguageServer(message) = said else { return None };
         Some(ToLanguageServer(message))
     }
 }

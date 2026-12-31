@@ -6334,6 +6334,16 @@ Apache 2.0.
 - **Missing:** saved but not applied: excluding ignored folders; the warnings about CRLF, a detached HEAD, large files and file names;
   GitHub's protection rules; automatic fetch; the credential helper; the options of the stash view.
 
+## Terminal (`plugins/terminal`)
+
+There is no tool window yet. The worker can run shells, see "Terminals and runs" in `docs/remote.md`.
+
+- **Works** (without UI): starting the user's shell in a folder; keys, mouse, paste, focus and resizing; copying with OSC 52, the bell,
+  title and progress; the scrollback, also after connecting again; several clients for one terminal; closing with all programs.
+- **Checked** by tests on macOS, with the worker's program and `sh`.
+- **Missing:** the tool window with its settings (shell path, start directory, environment variables); shell integration; links; Windows;
+  the systemd service for servers that end a user's programs at logout; the memory of terminals in the usage of a project.
+
 ## Other bundled plugins
 
 All in `intellij-community/plugins`, Apache 2.0 unless noted.

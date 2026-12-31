@@ -6,6 +6,9 @@ mod program;
 
 #[cfg(unix)]
 fn main() -> std::process::ExitCode {
+    if let Some(code) = jolt_worker::run_terminal_if_asked() {
+        return code;
+    }
     let folder = std::env::current_exe().and_then(|program| program.canonicalize());
     let result = folder.and_then(|program| match std::env::args().nth(1).as_deref() {
         Some("connect") => program::connection::run(&program),

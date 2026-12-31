@@ -103,19 +103,22 @@ pub trait Talk: Watch {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Said {
     ToLanguageServer(Vec<u8>),
+    ToTerminal(TerminalInput),
 }
 
 impl Said {
     pub(crate) fn encoded(self) -> wire::said::Kind {
         match self {
             Self::ToLanguageServer(message) => wire::said::Kind::ToLanguageServer(message),
+            Self::ToTerminal(input) => wire::said::Kind::ToTerminal(input.into_wire()),
         }
     }
 
-    pub(crate) fn decoded(kind: wire::said::Kind) -> Self {
-        match kind {
+    pub(crate) fn decoded(kind: wire::said::Kind) -> Result<Self, Unknown> {
+        Ok(match kind {
             wire::said::Kind::ToLanguageServer(message) => Self::ToLanguageServer(message),
-        }
+            wire::said::Kind::ToTerminal(input) => Self::ToTerminal(Field::from_wire(input)?),
+        })
     }
 }
 
@@ -393,6 +396,13 @@ requests! {
         CheckSearchScope = "check_search_scope" -> Vec<bool>;
         FindSharedNames = "find_shared_names" -> Vec<String>;
     }
+    Terminal = (TerminalRequest in terminal_request, TerminalResponse in terminal_response) {
+        StartTerminal = "start_terminal" -> TerminalStarted, changes;
+        ListTerminals = "list_terminals" -> Vec<TerminalInfo>;
+        ShowTerminal = "show_terminal" -> TerminalOutput, talks;
+        StopTerminal = "stop_terminal" -> (), changes;
+    }
+
     LanguageServer = (LanguageServerRequest in language_server_request, LanguageServerResponse in language_server_response) {
         ListLanguageServers = "list_language_servers" -> Vec<LanguageServer>;
         RunLanguageServer = "run_language_server" -> LanguageServerOutput, talks;

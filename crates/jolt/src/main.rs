@@ -32,6 +32,10 @@ fn main() -> ExitCode {
     if let Some(code) = jolt_remote::answer_ssh() {
         return code;
     }
+    // Each terminal has its own process, which also runs this program.
+    if let Some(code) = jolt_worker::run_terminal_if_asked() {
+        return code;
+    }
     // A copy of this program installs updates.
     if let Some(code) = jolt_update::run_if_asked() {
         return code;

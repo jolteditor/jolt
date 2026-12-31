@@ -196,7 +196,10 @@ pub async fn serve(pipe: Pipe, worker: Arc<impl Answers>, spawn: impl Fn(BoxFutu
                 let ear = lock(&requests).ears.get(&number).cloned();
                 // A newer Jolt may say what this version doesn't know.
                 if let (Some(ear), Some(said)) = (ear, kind) {
-                    lock(&ear).hear(Said::decoded(said));
+                    match Said::decoded(said) {
+                        Ok(said) => lock(&ear).hear(said),
+                        Err(error) => log::warn!("unknown input for request {number}: {error}"),
+                    }
                 }
                 continue;
             }

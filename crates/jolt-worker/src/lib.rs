@@ -22,6 +22,7 @@ mod operations;
 mod parallel;
 mod repositories;
 mod search;
+mod terminals;
 mod trash;
 mod trust;
 mod unsaved;
@@ -31,6 +32,9 @@ mod worktrees;
 use exclusions::Cancel;
 pub use folders::ChangesOnDisk;
 pub use ignored::is_ignored;
+#[cfg(unix)]
+pub use terminals::over_socket;
+pub use terminals::run_if_asked as run_terminal_if_asked;
 pub use trash::use_test_trash;
 
 use std::sync::Arc;
@@ -62,20 +66,22 @@ use jolt_protocol::{
     GitSigning, GitStagedSaved, GitStashedChanges, GitUpdate, GitWorktreeDeletion, GitWorktreeLoss, HashGitContent, Heard,
     IncludeModuleFolder, InspectFolders, InspectedFolder, InstallLanguageServer, LanguageServer, LanguageServerInstallation,
     LanguageServerOutput, ListGitCommitsAfter, ListGitFolder, ListGitIgnoredPaths, ListGitRefs, ListGitRemotes, ListGitStashes,
-    ListGitTrackedFiles, ListGitUnmergedBranches, ListLanguageServers, ListSearchedFiles, LookAroundPath, MachineDescription, MachineUsage,
-    MakeFolder, MeasureGitWorktree, MeasurePictures, MeasuredPicture, MergeInGit, OverwriteFile, PathKind, PathSurroundings, Pipe,
-    PlanExclusions, PlanFileCopy, PlanReplacements, PlannedExclusions, PlannedReplacements, PushToGit, ReadChangedFiles, ReadFile,
-    ReadFilesAbove, ReadGitChanges, ReadGitChangesToParents, ReadGitCheckedOut, ReadGitCommit, ReadGitCommitChanges, ReadGitCommitDetails,
-    ReadGitCommitMessages, ReadGitCommitSubjects, ReadGitCommits, ReadGitCommitsBetween, ReadGitCommitsToRebase, ReadGitContainingBranches,
-    ReadGitCurrentBranches, ReadGitFileContent, ReadGitFileHistory, ReadGitFileModes, ReadGitFileRevisions, ReadGitFileState, ReadGitHead,
-    ReadGitInfo, ReadGitLastMessage, ReadGitLogHashes, ReadGitLogRows, ReadGitLogUsers, ReadGitOrigin, ReadGitOutgoingCommits,
-    ReadGitPending, ReadGitReceivedCommits, ReadGitRefs, ReadGitRepositories, ReadGitSignatures, ReadGitSigning, ReadGitStagedFile,
-    ReadGitStatus, ReadGitWorktreeLoss, ReadGitWorktreePending, ReadMachineUsage, ReadPathKinds, ReadSourceFolders, RebaseGit,
-    RebaseGitBranch, ReferencedFile, RefreshFolders, RefreshGitLog, RemoveFromGit, RemoveGitRemote, RenameGitBranch, RepeatFileCommand,
-    ResetGitPaths, ResolveGitRevision, RestoreGitPaths, RestoreGitTag, RevertGitCommits, RewordGitCommit, RewriteGitCommits,
-    RollBackGitChanges, RunGitOperation, RunLanguageServer, SaveFiles, SaveGitStagedFile, Sessions, ShowGitLog, SourceFolder,
-    StashGitChanges, TagGitCommit, TellGitOfFiles, TextFound, ToggleFilesReadOnly, TrustFolders, UndoGitRewriting, UnstashGitChanges,
-    UpdateFromGit, UpdateGitBranch, Updates, UsagesFound, WatchDiskChanges, WatchFolders, WatchGitConsole, WatchGitLog, WorkerPath,
+    ListGitTrackedFiles, ListGitUnmergedBranches, ListLanguageServers, ListSearchedFiles, ListTerminals, LookAroundPath,
+    MachineDescription, MachineUsage, MakeFolder, MeasureGitWorktree, MeasurePictures, MeasuredPicture, MergeInGit, OverwriteFile,
+    PathKind, PathSurroundings, Pipe, PlanExclusions, PlanFileCopy, PlanReplacements, PlannedExclusions, PlannedReplacements, PushToGit,
+    ReadChangedFiles, ReadFile, ReadFilesAbove, ReadGitChanges, ReadGitChangesToParents, ReadGitCheckedOut, ReadGitCommit,
+    ReadGitCommitChanges, ReadGitCommitDetails, ReadGitCommitMessages, ReadGitCommitSubjects, ReadGitCommits, ReadGitCommitsBetween,
+    ReadGitCommitsToRebase, ReadGitContainingBranches, ReadGitCurrentBranches, ReadGitFileContent, ReadGitFileHistory, ReadGitFileModes,
+    ReadGitFileRevisions, ReadGitFileState, ReadGitHead, ReadGitInfo, ReadGitLastMessage, ReadGitLogHashes, ReadGitLogRows,
+    ReadGitLogUsers, ReadGitOrigin, ReadGitOutgoingCommits, ReadGitPending, ReadGitReceivedCommits, ReadGitRefs, ReadGitRepositories,
+    ReadGitSignatures, ReadGitSigning, ReadGitStagedFile, ReadGitStatus, ReadGitWorktreeLoss, ReadGitWorktreePending, ReadMachineUsage,
+    ReadPathKinds, ReadSourceFolders, RebaseGit, RebaseGitBranch, ReferencedFile, RefreshFolders, RefreshGitLog, RemoveFromGit,
+    RemoveGitRemote, RenameGitBranch, RepeatFileCommand, ResetGitPaths, ResolveGitRevision, RestoreGitPaths, RestoreGitTag,
+    RevertGitCommits, RewordGitCommit, RewriteGitCommits, RollBackGitChanges, RunGitOperation, RunLanguageServer, SaveFiles,
+    SaveGitStagedFile, Sessions, ShowGitLog, ShowTerminal, SourceFolder, StartTerminal, StashGitChanges, StopTerminal, TagGitCommit,
+    TellGitOfFiles, TerminalInfo, TerminalOutput, TerminalStarted, TextFound, ToggleFilesReadOnly, TrustFolders, UndoGitRewriting,
+    UnstashGitChanges, UpdateFromGit, UpdateGitBranch, Updates, UsagesFound, WatchDiskChanges, WatchFolders, WatchGitConsole, WatchGitLog,
+    WorkerPath,
 };
 use jolt_vcs_log::{CommitPlace, HistoryError, KeptRows, NotLinear};
 pub use trust::trust_nothing_untold;
@@ -142,6 +148,22 @@ impl Answers for Worker {
 
     fn TrustFolders(&self, told: TrustFolders, _: &Progress) {
         self.trust.set(told);
+    }
+
+    fn StartTerminal(&self, request: StartTerminal, _: &Progress) -> TerminalStarted {
+        terminals::start(request)
+    }
+
+    fn ListTerminals(&self, request: ListTerminals, _: &Progress) -> Vec<TerminalInfo> {
+        terminals::list(&request.project)
+    }
+
+    fn ShowTerminal(&self, request: ShowTerminal, updates: Updates<TerminalOutput>, heard: Heard<ShowTerminal>) {
+        terminals::show(&request.id, updates, heard);
+    }
+
+    fn StopTerminal(&self, request: StopTerminal, _: &Progress) {
+        terminals::stop(&request.id);
     }
 
     fn DescribeMachine(&self, _: DescribeMachine, _: &Progress) -> MachineDescription {

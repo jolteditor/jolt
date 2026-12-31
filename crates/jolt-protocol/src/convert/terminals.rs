@@ -1,4 +1,4 @@
-//! Those of `proto/terminal.proto` and `proto/terminal_lines.proto`.
+//! Those of `proto/terminal.proto`, `proto/terminal_lines.proto` and `proto/terminal_process.proto`.
 
 use std::ops::Range;
 
@@ -8,15 +8,43 @@ use jolt_terminal::{
 };
 
 use super::{Field, NOT_KNOWN, Unknown, read};
-use crate::messages::{TerminalClipboard, TerminalInput, TerminalLook, TerminalOutput};
+use crate::messages::{
+    FromTerminalProcess, ListTerminals, ShowTerminal, StartTerminal, StopTerminal, TerminalClipboard, TerminalInfo, TerminalInput,
+    TerminalLook, TerminalOutput, TerminalSize, TerminalStarted, ToTerminalProcess,
+};
 use crate::wire;
 
 messages! {
+    StartTerminal = StartTerminal { project, folder, size, look, scrollback_bytes }
+    ListTerminals = ListTerminals { project }
+    TerminalInfo = TerminalInfo { id, project, folder, started_at }
+    ShowTerminal = ShowTerminal { id }
+    StopTerminal = StopTerminal { id }
     Extent = TerminalExtent { first, top, rows_above, end }
     Cursor = TerminalCursor { column, row, is_visible }
     Moved = TerminalLinesMoved { from, to, count }
     Update = TerminalUpdate { state, extent, cursor, skipped, moved, changes }
     MouseEvent = TerminalMouseEvent { action, button, column, row, modifiers }
+}
+
+wrapped! {
+    Vec<TerminalInfo> = ListTerminalsAnswer { terminals }
+}
+
+choices! {
+    TerminalStarted = StartTerminalAnswer in start_terminal_answer { Started(id), Failed(error), }
+    ToTerminalProcess = ToTerminalProcess in to_terminal_process { Show, Stop, Input(input), }
+    FromTerminalProcess = FromTerminalProcess in from_terminal_process { Info(info), Output(output), }
+}
+
+impl Field<wire::StopTerminalAnswer> for () {
+    fn into_wire(self) -> wire::StopTerminalAnswer {
+        wire::StopTerminalAnswer {}
+    }
+
+    fn from_wire(_: wire::StopTerminalAnswer) -> Result<Self, Unknown> {
+        Ok(())
+    }
 }
 
 values! {
@@ -75,7 +103,7 @@ impl Field<wire::TerminalLineRange> for Range<u64> {
 impl Field<wire::TerminalState> for State {
     fn into_wire(self) -> wire::TerminalState {
         wire::TerminalState {
-            size: Some(size(self.size, CellSize::default())),
+            size: TerminalSize { screen: self.size, ..TerminalSize::default() }.into_wire(),
             is_alternate: self.is_alternate,
             title: self.title,
             progress: self.progress.map(Field::into_wire),
@@ -89,7 +117,7 @@ impl Field<wire::TerminalState> for State {
 
     fn from_wire(wire: wire::TerminalState) -> Result<Self, Unknown> {
         Ok(Self {
-            size: read_size(&wire.size.ok_or(Unknown("size"))?)?.0,
+            size: read::<_, TerminalSize>(wire.size, "size")?.screen,
             is_alternate: wire.is_alternate,
             title: wire.title,
             progress: wire.progress.map(Field::from_wire).transpose()?,
@@ -104,15 +132,21 @@ impl Field<wire::TerminalState> for State {
 
 super::required!(State = TerminalState);
 
-fn size(size: Size, cell: CellSize) -> wire::TerminalSize {
-    let Size { columns, rows } = size;
-    wire::TerminalSize { columns: columns.into(), rows: rows.into(), cell_width: cell.width, cell_height: cell.height }
+impl Field<wire::TerminalSize> for TerminalSize {
+    fn into_wire(self) -> wire::TerminalSize {
+        let Self { screen: Size { columns, rows }, cell: CellSize { width, height } } = self;
+        wire::TerminalSize { columns: columns.into(), rows: rows.into(), cell_width: width, cell_height: height }
+    }
+
+    fn from_wire(wire: wire::TerminalSize) -> Result<Self, Unknown> {
+        Ok(Self {
+            screen: Size { columns: read(wire.columns, "columns")?, rows: read(wire.rows, "rows")? },
+            cell: CellSize { width: wire.cell_width, height: wire.cell_height },
+        })
+    }
 }
 
-fn read_size(wire: &wire::TerminalSize) -> Result<(Size, CellSize), Unknown> {
-    let size = Size { columns: read(wire.columns, "columns")?, rows: read(wire.rows, "rows")? };
-    Ok((size, CellSize { width: wire.cell_width, height: wire.cell_height }))
-}
+super::required!(TerminalSize = TerminalSize);
 
 impl Field<wire::TerminalProgress> for Progress {
     fn into_wire(self) -> wire::TerminalProgress {
@@ -338,7 +372,7 @@ impl Field<wire::TerminalInput> for TerminalInput {
             Self::Mouse(event) => Kind::Mouse(event.into_wire()),
             Self::Paste(text) => Kind::Paste(text),
             Self::Focus(has_focus) => Kind::Focus(has_focus),
-            Self::Resize { size: to, cell } => Kind::Resize(size(to, cell)),
+            Self::Resize(size) => Kind::Resize(size.into_wire()),
             Self::Look(look) => Kind::Look(look.into_wire()),
             Self::WantLines(lines) => Kind::WantLines(range(lines)),
             Self::Updated => Kind::Updated(wire::Nothing {}),
@@ -353,10 +387,7 @@ impl Field<wire::TerminalInput> for TerminalInput {
             Kind::Mouse(event) => Self::Mouse(Field::from_wire(event)?),
             Kind::Paste(text) => Self::Paste(text),
             Kind::Focus(has_focus) => Self::Focus(has_focus),
-            Kind::Resize(size) => {
-                let (size, cell) = read_size(&size)?;
-                Self::Resize { size, cell }
-            }
+            Kind::Resize(size) => Self::Resize(Field::from_wire(size)?),
             Kind::Look(look) => Self::Look(Field::from_wire(look)?),
             Kind::WantLines(lines) => Self::WantLines(lines.start..lines.end),
             Kind::Updated(wire::Nothing {}) => Self::Updated,
@@ -438,7 +469,7 @@ mod tests {
         for input in [
             TerminalInput::Key(KeyEvent { alt_types: true, ..KeyEvent::typed(Key::A, "a") }),
             TerminalInput::Mouse(press),
-            TerminalInput::Resize { size: Size { columns: 80, rows: 24 }, cell: CellSize { width: 8, height: 16 } },
+            TerminalInput::Resize(TerminalSize { screen: Size { columns: 80, rows: 24 }, cell: CellSize { width: 8, height: 16 } }),
             TerminalInput::Look(TerminalLook { colors, cursor: CursorLook { shape: CursorShape::Bar, blinks: true } }),
             TerminalInput::WantLines(3..5),
         ] {

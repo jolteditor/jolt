@@ -1,4 +1,5 @@
-// Input and output of terminals. Each terminal has its own process, which uses these messages too and can be older than the worker.
+// All requests about terminals, and their answers. Each terminal has its own process, see terminal_process.proto. That process can be
+// older than the worker, and uses StartTerminal, TerminalInfo, TerminalInput and TerminalOutput too.
 
 syntax = "proto3";
 
@@ -6,6 +7,73 @@ package jolt.worker;
 
 import "shared.proto";
 import "terminal_lines.proto";
+
+message TerminalRequest {
+  oneof kind {
+    StartTerminal start_terminal = 1;
+    ListTerminals list_terminals = 2;
+    ShowTerminal show_terminal = 3;
+    StopTerminal stop_terminal = 4;
+  }
+}
+
+message TerminalResponse {
+  oneof kind {
+    StartTerminalAnswer start_terminal = 1;
+    ListTerminalsAnswer list_terminals = 2;
+    TerminalOutput show_terminal = 3;
+    StopTerminalAnswer stop_terminal = 4;
+  }
+}
+
+// Starts the user's shell. It keeps running until it exits or StopTerminal, also without a connection.
+message StartTerminal {
+  // The project that the terminal belongs to.
+  Path project = 1;
+  // The working directory.
+  Path folder = 2;
+  TerminalSize size = 3;
+  TerminalLook look = 4;
+  // The size limit of the scrollback.
+  uint64 scrollback_bytes = 5;
+}
+
+message StartTerminalAnswer {
+  oneof kind {
+    // The ID of the terminal.
+    string started = 1;
+    // The error message.
+    string failed = 2;
+  }
+}
+
+message ListTerminals {
+  Path project = 1;
+}
+
+message ListTerminalsAnswer {
+  repeated TerminalInfo terminals = 1;
+}
+
+message TerminalInfo {
+  string id = 1;
+  Path project = 2;
+  Path folder = 3;
+  // Unix time in milliseconds.
+  uint64 started_at = 4;
+}
+
+// Subscribes to a terminal. The client sends TerminalInput. The first output is a complete TerminalUpdate.
+message ShowTerminal {
+  string id = 1;
+}
+
+// Closes the terminal and ends its programs.
+message StopTerminal {
+  string id = 1;
+}
+
+message StopTerminalAnswer {}
 
 message TerminalInput {
   oneof kind {

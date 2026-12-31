@@ -16,6 +16,7 @@ import "git.proto";
 import "language_servers.proto";
 import "machine.proto";
 import "search.proto";
+import "terminal.proto";
 
 message Envelope {
   oneof kind {
@@ -47,6 +48,7 @@ message Request {
     SearchRequest search = 4;
     LanguageServerRequest language_server = 5;
     MachineRequest machine = 6;
+    TerminalRequest terminal = 7;
   }
 }
 
@@ -61,6 +63,7 @@ message Response {
     SearchResponse search = 6;
     LanguageServerResponse language_server = 7;
     MachineResponse machine = 8;
+    TerminalResponse terminal = 9;
   }
 }
 
@@ -78,6 +81,7 @@ message Said {
   uint64 number = 1;
   oneof kind {
     bytes to_language_server = 2;
+    TerminalInput to_terminal = 3;
   }
 }
 

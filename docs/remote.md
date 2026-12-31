@@ -403,7 +403,7 @@ code from a second factor has to be entered each time.
 ## Terminals and runs
 
 A holder has the terminal's shell and its emulator, which follows the output and knows what is on the screen. Jolt gets the lines that
-changed and draws them. It has no emulator.
+changed and draws them. It has no emulator. In the code, the holder is the *process of a terminal* (`crates/jolt-worker/src/terminals`).
 
 ```text
 Jolt                      worker             holder
@@ -472,13 +472,19 @@ Jolt sends keys, not their escape sequences. The sequence for a key depends on m
 ### Holders
 
 - **One terminal, one process**, so that a fault ends one terminal and an update of the worker ends none. The worker passes messages on.
+- **The process runs the program that contains the worker**, so the worker's program on a server, or Jolt, with the argument
+  `--terminal-process`. The request comes through its standard input. `~/.jolt/terminals` has a socket for each, named after the
+  terminal's ID. Workers of all versions use this folder.
+- **The PTY** is opened with `rustix`. Windows needs ConPTY and named pipes, and has no terminals until then.
+- **The process ends with the shell.** Closing a terminal sends SIGHUP to the shell and to the program in the foreground, and SIGKILL
+  after a second.
 - **The size is that of the window last typed in**, also its colours and the size of a character, for programs that ask.
 - **The clipboard:** what a program copies (OSC 52) goes to the Jolt last typed in. Programs can't read the clipboard, as in IntelliJ.
 - **Images** are off at first, as in IntelliJ.
 - **A run is started by its settings:** command, folder, environment. It belongs to the server, and has output, an exit code and can be
   stopped. If it ends while Jolt is away, Jolt says so at the next connection.
 - **Some servers end all programs of a user who logs out** (`KillUserProcesses` of systemd). Where systemd is available, holders run as
-  a service of the user. Where programs would still end, Jolt says so when the first terminal opens.
+  a service of the user. Where programs would still end, Jolt says so when the first terminal opens. *Not done yet.*
 - **Local terminals and runs use holders too.**
 
 ### Emulator
@@ -516,7 +522,18 @@ Bytes sent for recorded output, on a screen of 120 × 40 (`crates/jolt-emulator/
 
 Skipped lines aren't included, as they are only sent on request.
 
-Still to be measured with a delay of 200 ms, before the tool window is built: the time until a letter shows, also while a file is copied.
+Time from typing a letter until its line arrives, on a Mac with a simulated connection (`time_until_a_letter_shows` in
+`crates/jolt-worker/tests/terminals.rs`):
+
+| Round trip | Bandwidth | Idle | The first letter while a file of 20 MB is read |
+|---|---|---:|---:|
+| 0 ms | unlimited | 1 ms | 44 ms |
+| 200 ms | 100 MB/s | 205 ms | 435 ms |
+| 200 ms | 5 MB/s | 208 ms | 4,237 ms |
+
+The last column is why keys and the lines that answer them have to go first. *Not done yet.*
+
+A terminal takes 100 MB of output in 0.6 s with lines of 60 characters, and in 1.6 s with lines of one.
 
 ## Language servers
 

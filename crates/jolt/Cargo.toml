@@ -27,6 +27,7 @@ jolt-theme.workspace = true
 jolt-ui.workspace = true
 jolt-update.workspace = true
 jolt-workbench.workspace = true
+jolt-worker.workspace = true
 log.workspace = true
 percent-encoding = "2"
 serde_json.workspace = true

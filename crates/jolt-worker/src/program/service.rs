@@ -55,9 +55,8 @@ pub fn run(program: &Path) -> io::Result<()> {
     let accepting = sessions.clone();
     thread::spawn(move || {
         for connection in listener.incoming() {
-            let streams = connection.and_then(|connection| Ok((connection.try_clone()?, connection)));
-            match streams {
-                Ok((read, write)) => spawn(Box::pin(accepting.clone().accept(jolt_protocol::over(read, Socket(write))))),
+            match connection.and_then(jolt_worker::over_socket) {
+                Ok(pipe) => spawn(Box::pin(accepting.clone().accept(pipe))),
                 Err(error) => log::error!("a connection can't be taken: {error}"),
             }
         }
@@ -73,25 +72,6 @@ pub fn run(program: &Path) -> io::Result<()> {
     // A connection that is made just now fails, and Jolt makes another.
     drop(fs::remove_file(folder.join("socket")));
     Ok(())
-}
-
-/// Closes the socket for both directions once nobody writes to it, or the thread that reads would keep it open.
-struct Socket(std::os::unix::net::UnixStream);
-
-impl io::Write for Socket {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.write(bytes)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
-    }
-}
-
-impl Drop for Socket {
-    fn drop(&mut self) {
-        drop(self.0.shutdown(std::net::Shutdown::Both));
-    }
 }
 
 /// Deletes the workers of other versions that weren't started for long, and don't run.

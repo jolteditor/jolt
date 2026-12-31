@@ -1,0 +1,313 @@
+//! Terminals of the worker program, with the system's `sh` as the shell.
+#![cfg(unix)]
+
+mod test_server;
+
+use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use futures::executor::block_on;
+use jolt_protocol::{
+    Client, ListTerminals, MachinePath, Pipe, ReadFile, ShowTerminal, Speaker, StartTerminal, StopTerminal, TerminalInput, TerminalLook,
+    TerminalOutput, TerminalSize, TerminalStarted, Watching, WorkerPath,
+};
+use jolt_terminal::{CellSize, Colors, CursorLook, Key, KeyEvent, Modifiers, Rgb, Shown, Size};
+use test_server::{TestServer, client, client_through, wait_until};
+
+const PATIENCE: Duration = Duration::from_secs(20);
+
+fn path(test: &TestServer) -> WorkerPath {
+    MachinePath::new(test.folder.path()).on_machine()
+}
+
+fn size(columns: u16, rows: u16) -> TerminalSize {
+    TerminalSize { screen: Size { columns, rows }, cell: CellSize { width: 8, height: 16 } }
+}
+
+/// Stops the terminal at the end of the test, as it would keep running.
+struct Started(String, Client);
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        drop(block_on(self.1.ask(StopTerminal { id: self.0.clone() })));
+    }
+}
+
+fn start(test: &TestServer, client: &Client) -> Started {
+    let colors = Colors { foreground: Rgb(0, 0, 0), background: Rgb(255, 255, 255), ansi: [Rgb(1, 2, 3); 16], is_dark: false };
+    let look = TerminalLook { colors, cursor: CursorLook::default() };
+    let request = StartTerminal { project: path(test), folder: path(test), size: size(80, 24), look, scrollback_bytes: 1 << 20 };
+    match block_on(client.ask(request)).unwrap() {
+        TerminalStarted::Started(id) => Started(id, client.clone()),
+        TerminalStarted::Failed(error) => panic!("{error}"),
+    }
+}
+
+fn list(test: &TestServer, client: &Client) -> Vec<String> {
+    let terminals = block_on(client.ask(ListTerminals { project: path(test) })).unwrap();
+    terminals.into_iter().map(|terminal| terminal.id).collect()
+}
+
+/// A terminal as a client shows it.
+struct Terminal {
+    received: Watching<ShowTerminal>,
+    speaker: Speaker<ShowTerminal>,
+    shown: Shown,
+    updates: usize,
+    bells: usize,
+    copied: Option<String>,
+    exited: Option<Option<i32>>,
+    is_missing: bool,
+}
+
+impl Terminal {
+    fn show(client: &Client, id: &str) -> Self {
+        let (received, speaker) = client.talk(ShowTerminal { id: id.into() });
+        let shown = Shown::default();
+        Self { received, speaker, shown, updates: 0, bells: 0, copied: None, exited: None, is_missing: false }
+    }
+
+    fn enter(&self, line: &str) {
+        self.speaker.say(TerminalInput::Paste(format!("{line}\n")));
+    }
+
+    fn press_ctrl_c(&self) {
+        let event = KeyEvent { modifiers: Modifiers::CONTROL, unshifted: Some('c'), ..KeyEvent::typed(Key::C, "") };
+        self.speaker.say(TerminalInput::Key(event));
+    }
+
+    fn lines(&self) -> Vec<&str> {
+        let extent = self.shown.extent();
+        (extent.first..extent.end).filter_map(|number| Some(self.shown.line(number)?.text.trim_end())).collect()
+    }
+
+    fn take(&mut self, output: TerminalOutput) {
+        match output {
+            TerminalOutput::Update(update) => {
+                self.updates += 1;
+                self.shown.apply(*update).unwrap();
+            }
+            TerminalOutput::Bell => self.bells += 1,
+            TerminalOutput::Copy { text, .. } => self.copied = text,
+            TerminalOutput::Exited(code) => self.exited = Some(code),
+            TerminalOutput::Missing => self.is_missing = true,
+        }
+    }
+
+    fn wait_until(&mut self, is_so: impl Fn(&Self) -> bool) {
+        let until = Instant::now() + PATIENCE;
+        while !is_so(self) {
+            assert!(Instant::now() < until, "it didn't happen: {:#?}", self.lines());
+            let Some(output) = self.received.next_now() else {
+                thread::sleep(Duration::from_millis(1));
+                continue;
+            };
+            let is_update = matches!(output, TerminalOutput::Update(_));
+            self.take(output);
+            if is_update {
+                self.speaker.say(TerminalInput::Updated);
+            }
+        }
+    }
+
+    fn wait_for(&mut self, line: &str) {
+        self.wait_until(|terminal| terminal.lines().contains(&line));
+    }
+}
+
+fn is_running(process: &str) -> bool {
+    Command::new("kill").args(["-0", process]).output().unwrap().status.success()
+}
+
+#[test]
+fn a_shell_runs_and_exits() {
+    let test = TestServer::new("");
+    let (client, _) = client(&test);
+    let id = start(&test, &client);
+    assert_eq!(list(&test, &client), [id.0.as_str()]);
+    let mut terminal = Terminal::show(&client, &id.0);
+    terminal.enter("echo sum $((1 + 1)) $TERM $TERM_PROGRAM; pwd");
+    terminal.wait_for("sum 2 xterm-256color Jolt");
+    terminal.wait_for(&test.folder.path().canonicalize().unwrap().display().to_string());
+
+    terminal.speaker.say(TerminalInput::Resize(size(100, 30)));
+    terminal.enter("stty size");
+    terminal.wait_for("30 100");
+    assert_eq!(terminal.shown.state.size, Size { columns: 100, rows: 30 });
+
+    // OSC 52 with "copied", and a bell.
+    terminal.enter(r"printf '\033]52;c;Y29waWVk\007\007'");
+    terminal.wait_until(|terminal| terminal.copied.as_deref() == Some("copied") && terminal.bells == 1);
+
+    // `cat` leaves editing the line to the system.
+    terminal.enter("stty -echo; cat; stty echo");
+    terminal.wait_until(|terminal| terminal.shown.state.hides_typing);
+    terminal.press_ctrl_c();
+    terminal.wait_until(|terminal| !terminal.shown.state.hides_typing);
+
+    terminal.enter("exit 3");
+    terminal.wait_until(|terminal| terminal.exited == Some(Some(3)));
+    wait_until("the process ends", || list(&test, &client).is_empty());
+    let mut terminal = Terminal::show(&client, &id.0);
+    terminal.wait_until(|terminal| terminal.is_missing);
+    let mut terminal = Terminal::show(&client, "../workers");
+    terminal.wait_until(|terminal| terminal.is_missing);
+}
+
+#[test]
+fn a_terminal_outlives_the_worker() {
+    let test = TestServer::new("");
+    let id = {
+        let (client, _) = client(&test);
+        let mut started = start(&test, &client);
+        let id = std::mem::take(&mut started.0);
+        let mut terminal = Terminal::show(&client, &id);
+        terminal.enter("kept=value; echo set");
+        terminal.wait_for("set");
+        id
+    };
+    wait_until("the worker ends", || !test.installed().join("socket").exists());
+
+    let (client, _) = client(&test);
+    let id = Started(id, client.clone());
+    assert_eq!(list(&test, &client), [id.0.as_str()]);
+    let mut terminal = Terminal::show(&client, &id.0);
+    // The first update is complete.
+    terminal.wait_for("set");
+    assert_eq!(terminal.updates, 1);
+    terminal.enter("echo again $kept");
+    terminal.wait_for("again value");
+    drop(id);
+    assert!(list(&test, &client).is_empty());
+}
+
+#[test]
+fn much_output_is_skipped() {
+    let test = TestServer::new("");
+    let (client, _) = client(&test);
+    let id = start(&test, &client);
+    let mut terminal = Terminal::show(&client, &id.0);
+    // This one doesn't confirm its updates, so there is only one.
+    let mut stuck = Terminal::show(&client, &id.0);
+    terminal.enter("echo ready; yes 0123456789");
+    terminal.wait_for("0123456789");
+    let (start, updates) = (Instant::now(), terminal.updates);
+    terminal.wait_until(|_| start.elapsed() > Duration::from_secs(1));
+    let updates = terminal.updates - updates;
+    assert!((5..=51).contains(&updates), "{updates}");
+    assert!(terminal.shown.extent().end > 10_000, "{:?}", terminal.shown.extent());
+
+    let start = Instant::now();
+    terminal.press_ctrl_c();
+    terminal.enter("echo stopped");
+    terminal.wait_for("stopped");
+    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    let end = terminal.shown.extent().end;
+
+    while let Some(output) = stuck.received.next_now() {
+        stuck.take(output);
+    }
+    assert_eq!(stuck.updates, 1);
+    // It gets the latest screen next.
+    stuck.speaker.say(TerminalInput::Updated);
+    stuck.wait_until(|stuck| stuck.shown.extent().end == end);
+    assert_eq!(stuck.updates, 2);
+    assert!(stuck.lines().contains(&"stopped"));
+}
+
+#[test]
+fn stopping_ends_all_programs() {
+    let test = TestServer::new("");
+    let (client, _) = client(&test);
+    let id = start(&test, &client);
+    let mut terminal = Terminal::show(&client, &id.0);
+    // The program in the foreground ignores SIGHUP.
+    terminal.enter("echo shell=$$; sh -c 'trap \"\" HUP; echo child=$$; while :; do sleep 1; done'");
+    terminal.wait_until(|terminal| terminal.lines().iter().any(|line| line.starts_with("child=")));
+    let process = |name: &str| terminal.lines().iter().find_map(|line| line.strip_prefix(name)).unwrap().to_owned();
+    let processes = [process("shell="), process("child=")];
+    assert!(processes.iter().all(|process| is_running(process)));
+    drop(id);
+    wait_until("the programs end", || !processes.iter().any(|process| is_running(process)));
+    terminal.wait_until(|terminal| terminal.is_missing);
+}
+
+/// Run it with `--release --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn throughput() {
+    let test = TestServer::new("");
+    let (client, _) = client(&test);
+    let id = start(&test, &client);
+    let mut terminal = Terminal::show(&client, &id.0);
+    for length in [1, 60, 500] {
+        let line = "x".repeat(length) + "\n";
+        std::fs::write(test.folder.path().join("lines"), line.repeat(100_000_000 / line.len())).unwrap();
+        let start = Instant::now();
+        terminal.enter(&format!("cat lines; echo done $((1 + {length}))"));
+        terminal.wait_for(&format!("done {}", 1 + length));
+        eprintln!("100 MB in lines of {length} characters: {:?}", start.elapsed());
+    }
+}
+
+/// Messages arrive after `delay`, and take the time that `bytes_per_second` needs.
+fn slowed(pipe: Pipe, delay: Duration, bytes_per_second: f64) -> Pipe {
+    let (here, there) = jolt_protocol::pipe();
+    let carry = move |from: Pipe, to: Pipe| {
+        let Pipe { incoming, .. } = from;
+        let Pipe { outgoing, .. } = to;
+        let (sent, on_the_way) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let mut is_free_at = Instant::now();
+            while let Ok(message) = incoming.recv_blocking() {
+                is_free_at = is_free_at.max(Instant::now()) + Duration::from_secs_f64(message.len() as f64 / bytes_per_second);
+                drop(sent.send((is_free_at + delay, message)));
+            }
+        });
+        thread::spawn(move || {
+            while let Ok((arrives_at, message)) = on_the_way.recv() {
+                thread::sleep(arrives_at.saturating_duration_since(Instant::now()));
+                drop(outgoing.try_send(message));
+            }
+        });
+    };
+    let copy = |pipe: &Pipe| Pipe { outgoing: pipe.outgoing.clone(), incoming: pipe.incoming.clone() };
+    carry(copy(&pipe), copy(&there));
+    carry(there, pipe);
+    here
+}
+
+/// Run it with `--release --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn time_until_a_letter_shows() {
+    for (what, delay, megabytes) in [("no delay", 0, 1000.), ("200 ms, 100 MB/s", 100, 100.), ("200 ms, 5 MB/s", 100, 5.)] {
+        let test = TestServer::new("");
+        std::fs::write(test.folder.path().join("large"), "0123456789abcde\n".repeat(20_000_000 / 16)).unwrap();
+        let (client, _) = client_through(&test, move |pipe| slowed(pipe, Duration::from_millis(delay), megabytes * 1e6));
+        let id = start(&test, &client);
+        let mut terminal = Terminal::show(&client, &id.0);
+        terminal.enter("PS1='> '; echo ready");
+        terminal.wait_for("ready");
+        for reads_file in [false, true] {
+            let file = MachinePath::new(&test.folder.path().join("large")).on_machine();
+            let reading = reads_file.then(|| client.ask(ReadFile { path: file, most: u64::MAX }));
+            let (mut typed, mut times) = (String::new(), Vec::new());
+            for letter in if reads_file { "abcdefghij" } else { "klmnopqrst" }.chars() {
+                // Longer than the interval between updates, as with a person who types.
+                thread::sleep(Duration::from_millis(30));
+                typed.push(letter);
+                let start = Instant::now();
+                terminal.speaker.say(TerminalInput::Paste(letter.into()));
+                terminal.wait_until(|terminal| terminal.lines().iter().any(|line| line.ends_with(&typed)));
+                times.push(start.elapsed().as_millis());
+            }
+            terminal.press_ctrl_c();
+            if let Some(reading) = reading {
+                drop(block_on(reading));
+            }
+            eprintln!("{what}, reads a file of 20 MB: {reads_file}: {times:?} ms");
+        }
+    }
+}

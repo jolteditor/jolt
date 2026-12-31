@@ -29,7 +29,9 @@ tempfile = "3"
 trash.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs", "process", "system"] }
+jolt-emulator.workspace = true
+jolt-terminal.workspace = true
+rustix = { version = "1", features = ["fs", "process", "pty", "stdio", "system", "termios"] }
 
 [dev-dependencies]
 flate2 = "1"

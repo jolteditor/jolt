@@ -1,12 +1,100 @@
-//! Input and output of terminals.
+//! The requests about terminals.
 
 use std::ops::Range;
+use std::time::SystemTime;
 
 use jolt_terminal::{CellSize, Colors, CursorLook, KeyEvent, MouseEvent, Size, Update};
 use prost::Message as _;
 
+use super::{Said, Talk};
+use crate::WorkerPath;
 use crate::convert::{Field, Unknown};
 use crate::wire;
+
+/// Starts the user's shell. It keeps running until it exits or [`StopTerminal`], also without a connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartTerminal {
+    /// The project that the terminal belongs to.
+    pub project: WorkerPath,
+    /// The working directory.
+    pub folder: WorkerPath,
+    pub size: TerminalSize,
+    pub look: TerminalLook,
+    /// The size limit of the scrollback.
+    pub scrollback_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TerminalStarted {
+    /// The ID of the terminal.
+    Started(String),
+    /// The error message.
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListTerminals {
+    pub project: WorkerPath,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalInfo {
+    pub id: String,
+    pub project: WorkerPath,
+    pub folder: WorkerPath,
+    pub started_at: SystemTime,
+}
+
+/// Subscribes to a terminal. The first output is a complete [`Update`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShowTerminal {
+    pub id: String,
+}
+
+/// Closes the terminal and ends its programs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StopTerminal {
+    pub id: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TerminalSize {
+    pub screen: Size,
+    pub cell: CellSize,
+}
+
+impl From<TerminalInput> for Said {
+    fn from(input: TerminalInput) -> Self {
+        Self::ToTerminal(input)
+    }
+}
+
+impl Talk for ShowTerminal {
+    type Said = TerminalInput;
+
+    fn said(said: Said) -> Option<TerminalInput> {
+        let Said::ToTerminal(input) = said else { return None };
+        Some(input)
+    }
+}
+
+/// From the worker to the process of a terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToTerminalProcess {
+    /// Subscribes to the output.
+    Show,
+    /// Ends the shell and the process. The connection is closed once they have ended.
+    Stop,
+    Input(TerminalInput),
+}
+
+/// From the process of a terminal to the worker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FromTerminalProcess {
+    /// The first message of each connection.
+    Info(TerminalInfo),
+    Output(TerminalOutput),
+}
 
 /// Input for a terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,10 +104,7 @@ pub enum TerminalInput {
     Paste(String),
     /// Whether the terminal has the focus.
     Focus(bool),
-    Resize {
-        size: Size,
-        cell: CellSize,
-    },
+    Resize(TerminalSize),
     Look(TerminalLook),
     /// Requests lines of the scrollback.
     WantLines(Range<u64>),
@@ -58,20 +143,27 @@ pub enum TerminalClipboard {
 
 /// For the connection to the process of a terminal, which has no other messages.
 macro_rules! encoded {
-    ($($own:ident)*) => {$(
+    ($($own:ident = $wire:ident)*) => {$(
         impl $own {
             pub fn encoded(self) -> Vec<u8> {
-                let wire: wire::$own = self.into_wire();
+                let wire: wire::$wire = self.into_wire();
                 wire.encode_to_vec()
             }
 
             /// `None` if this version doesn't know the message.
             pub fn decoded(bytes: &[u8]) -> Option<Self> {
-                let read = |wire: wire::$own| -> Result<Self, Unknown> { Field::from_wire(wire) };
-                read(wire::$own::decode(bytes).ok()?).ok()
+                let read = |wire: wire::$wire| -> Result<Self, Unknown> { Field::from_wire(wire) };
+                read(wire::$wire::decode(bytes).ok()?).ok()
             }
         }
     )*};
 }
 
-encoded!(TerminalInput TerminalOutput);
+encoded! {
+    StartTerminal = StartTerminal
+    TerminalStarted = StartTerminalAnswer
+    ToTerminalProcess = ToTerminalProcess
+    FromTerminalProcess = FromTerminalProcess
+    TerminalInput = TerminalInput
+    TerminalOutput = TerminalOutput
+}
