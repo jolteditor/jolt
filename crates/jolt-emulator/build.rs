@@ -61,8 +61,12 @@ fn built(source: &Path, zig_version: &str) -> Result<PathBuf, String> {
     run(Command::new(&zig).current_dir(&work).args(["build", "--fetch"]))?;
     let package = fs::read_to_string(source.join(files[1])).expect("a file of the package");
     let hash = package.split_once(".hash = \"").and_then(|(_, rest)| rest.split_once('"')).expect("the hash of Ghostty").0;
+    // The build starts programs by paths that go through this folder, and Windows allows 260 characters. The hash has 61.
+    let ghostty = work.join("src");
+    let _ = fs::remove_dir_all(&ghostty);
+    fs::rename(work.join("zig-pkg").join(hash), &ghostty).map_err(|error| format!("{}: {error}", ghostty.display()))?;
     let mut build = Command::new(&zig);
-    build.current_dir(work.join("zig-pkg").join(hash));
+    build.current_dir(&ghostty);
     build.args(["build", "-Demit-lib-vt=true", "-Doptimize=ReleaseFast", &format!("-Dtarget={target}")]);
     // Otherwise Ghostty asks Git, which would answer for Jolt.
     build.args(["-Dversion-string=1.4.1-dev", "-Dlib-version-string=1.0.1", "--prefix"]).arg(work.join("out"));
