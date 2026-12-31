@@ -1,0 +1,16 @@
+[package]
+name = "jolt-remote"
+description = "Connects to servers through ssh, and brings them the worker that has their projects' files."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+jolt-env.workspace = true
+jolt-protocol.workspace = true
+log.workspace = true
+sha2 = "0.11"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }

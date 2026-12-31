@@ -363,9 +363,23 @@ Connecting:
   same code has to give the same file in each build.
 - **A setting to download on the server** can follow, if copying is too slow for some.
 
-The worker is a static Linux program, so the version of the system's C library doesn't matter. Hangar's comparable program
-is 3.8 MB. Its files go to a folder in the user's home that only the user can read. Workers of versions that nobody used for
-30 days are deleted.
+The worker is a static Linux program, so the version of the system's C library doesn't matter.
+
+**What is there now:** the worker's program (`jolt-worker`), Jolt's side of a connection (`jolt-remote`) and the workers in every package.
+Jolt's UI has no servers yet.
+
+- **The folder of a worker** is `~/.jolt/workers/HASH`, which only the user can open. It has the program, its log and its socket.
+- **The worker has the environment of the user's login shell**, as Jolt has on macOS. `ssh` starts programs with hardly any variables.
+- **It ends a minute after its last session.** A session lasts up to three hours without a connection, see
+  [Connections that drop](#connections-that-drop).
+- **Workers that weren't started for 30 days are deleted** when another one starts.
+- **No folder is trusted** by a worker on a server until Jolt can tell it which are.
+- **What a startup file prints** on the server before the script runs is skipped.
+- **Messages have their length before them.** One of more than 1 GB ends the connection.
+
+`packaging/worker.sh` builds the workers, with Zig as the compiler of C code for both processors, on a Mac and in CI. The version is in
+`packaging/zig-version`. The same code gives the same file in any folder. The build of Jolt takes in the files of the folder that
+`JOLT_WORKERS` names. A Jolt that was built without them reads them from that folder when it runs.
 
 **Reconnecting is a new login.** With a key or an agent nobody notices. Jolt keeps a password in memory until it quits. A
 code from a second factor has to be entered each time.
@@ -521,27 +535,21 @@ Afterwards: macOS as a server, language servers that outlive Jolt and are shared
 
 | Question | Proposed |
 |---|---|
-| How long can files be edited during a drop? | 30 seconds, then they are read-only |
 | What goes on after Jolt quits? | Terminals and runs, until they are closed. Later also language servers, for 30 minutes |
 | What if a remote project with a running terminal is closed? | Jolt asks whether to keep it running or stop it |
-| Which servers come first? | Linux x64 and arm64 |
-| Is the SSH agent passed on? | Not by default. A setting for each server |
 
-Measured with a trial of the worker as a program for Linux, before step 4:
+Decided on 31 December 2026, as values to start with:
 
-| | x64 | arm64 |
+- Files can be edited for 30 seconds after a connection dropped, then they are read-only.
+- Servers with Linux on x64 and arm64 come first.
+- The SSH agent isn't passed on, unless the user turns that on for a server.
+
+| Worker for Linux | x64 | arm64 |
 |---|---|---|
 | Size | 35 MB | 36 MB |
-| Compressed with gzip | 7.4 MB | 7.1 MB |
-| Compressed with xz | 4.9 MB | Not measured |
+| Compressed with gzip, as it is in Jolt | 7.1 MB | 6.7 MB |
 
-- **Both add about 10 MB to each package of Jolt**, which has 27 to 63 MB now. 20 MB of a worker are the tables of the grammars that
-  search uses, which compress well. The plugins' runtime takes less than 1 MB.
-- **A Mac builds both** in 60 to 90 seconds, with Zig as the C compiler for the grammars and `wasmtime`, and Rust's own linker. Which
-  compiler is used for the packages is to be decided.
-- **Two builds in the same folder give the same file.** In another folder it differs, as the path of the generated messages is in it.
-  So the packages have to be built in the same folder each time, or the path has to be left out.
-- **Not tried:** running it on a server.
+20 MB of a worker are the tables of the grammars that search uses, which compress well. The plugins' runtime takes less than 1 MB.
 
 ## Sources
 

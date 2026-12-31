@@ -336,6 +336,8 @@ pub struct Sessions<C> {
     /// Answers what comes through the pipe of a session until that is over.
     serve: Box<dyn Fn(Pipe) -> BoxFuture<'static, ()> + Send + Sync>,
     open: Mutex<HashMap<SessionId, Sender<Link>>>,
+    /// When the last one ended, or the first could begin.
+    last_end: Mutex<Instant>,
 }
 
 /// A connection that takes a session up, and the number of the last message that Jolt has.
@@ -350,7 +352,8 @@ impl<C: Clock> Sessions<C> {
         spawn: impl Fn(BoxFuture<'static, ()>) + Send + Sync + 'static,
         serve: impl Fn(Pipe) -> BoxFuture<'static, ()> + Send + Sync + 'static,
     ) -> Arc<Self> {
-        Arc::new(Self { clock, spawn: Box::new(spawn), serve: Box::new(serve), open: Mutex::default() })
+        let last_end = Mutex::new(clock.now());
+        Arc::new(Self { clock, spawn: Box::new(spawn), serve: Box::new(serve), open: Mutex::default(), last_end })
     }
 
     /// Has a connection carry the session that it asks for.
@@ -370,6 +373,12 @@ impl<C: Clock> Sessions<C> {
                 }
             }
         }
+    }
+
+    /// Whether there has been no session for that long.
+    pub fn are_none_since(&self, duration: Duration) -> bool {
+        let last_end = *self.last_end.lock().unwrap_or_else(|e| e.into_inner());
+        self.lock().is_empty() && self.clock.now().duration_since(last_end) >= duration
     }
 
     /// Ends all sessions, as if their time were up.
@@ -394,6 +403,7 @@ impl<C: Clock> Sessions<C> {
         let (this, id) = (self.clone(), id.clone());
         (self.spawn)(Box::pin(async move {
             keep_up(session, &arriving).await;
+            *this.last_end.lock().unwrap_or_else(|e| e.into_inner()) = this.clock.now();
             this.lock().remove(&id);
         }));
         Some(links)

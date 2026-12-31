@@ -19,6 +19,7 @@ jolt-lsp = { path = "crates/jolt-lsp" }
 jolt-platform = { path = "crates/jolt-platform" }
 jolt-plugins = { path = "crates/jolt-plugins" }
 jolt-protocol = { path = "crates/jolt-protocol" }
+jolt-remote = { path = "crates/jolt-remote" }
 jolt-settings = { path = "crates/jolt-settings" }
 jolt-syntax = { path = "crates/jolt-syntax" }
 jolt-text = { path = "crates/jolt-text" }

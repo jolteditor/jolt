@@ -51,7 +51,51 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
+  # The worker for servers, which every package has, see docs/remote.md.
+  workers:
+    name: Workers for servers
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - name: Install Zig
+        env:
+          SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+        run: |
+          version=$(cat packaging/zig-version)
+          file=zig-x86_64-linux-$version.tar.xz
+          curl --fail --silent --show-error --location --retry 5 --output "$RUNNER_TEMP/$file" "https://ziglang.org/download/$version/$file"
+          echo "$SHA256  $RUNNER_TEMP/$file" | sha256sum --check
+          tar --extract --file "$RUNNER_TEMP/$file" --directory "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/zig-x86_64-linux-$version" >> "$GITHUB_PATH"
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal \
+            --target wasm32-unknown-unknown,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: inputs.environment != 'release'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Build
+        run: |
+          rm -rf target/workers
+          packaging/worker.sh x86_64 target/workers
+          packaging/worker.sh aarch64 target/workers
+      - name: Start one
+        run: packaging/try-worker.sh target/workers
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: workers
+          path: target/workers
+          if-no-files-found: error
+          retention-days: 7
+
   package:
+    needs: workers
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -128,12 +172,20 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/distribution' }}
       # The cache has the whole folder, with the packages of the build that it is from.
       - name: Remove old packages
-        run: rm -rf target/packages target/test target/broken target/try target/pictures target/licenses
+        run: rm -rf target/workers target/packages target/test target/broken target/try target/pictures target/licenses
       - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
           tool: cargo-about@0.9.3
+      - name: Get the workers for servers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: workers
+          path: target/workers
+      - name: Start the worker
+        if: runner.os == 'Linux'
+        run: packaging/try-worker.sh target/workers
       - name: Build
-        run: cargo build --locked --profile $BUILD -p jolt -p jolt-command
+        run: JOLT_WORKERS=$PWD/target/workers cargo build --locked --profile $BUILD -p jolt -p jolt-command
       - name: Collect the licenses
         run: packaging/licenses.sh ${{ matrix.target }} target/licenses
       # Only a release has the real one.

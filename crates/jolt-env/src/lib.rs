@@ -57,6 +57,16 @@ pub fn variables() -> &'static Variables {
     })
 }
 
+/// The variables that the user's login shell gives its programs, for a program that was started without them.
+pub fn of_login_shell() -> Variables {
+    let own: Variables = std::env::vars_os().collect();
+    let Some(shell) = own.get(OsStr::new("SHELL")).filter(|shell| !shell.is_empty()).cloned() else { return own };
+    read(Path::new(&shell), &own, TIMEOUT).unwrap_or_else(|error| {
+        log::warn!("can't get the shell environment: {error:#}");
+        own
+    })
+}
+
 /// Keeps a program for the terminal from opening one: Windows gives each its own window when Jolt, which has no console,
 /// starts it.
 pub fn without_console(command: &mut Command) -> &mut Command {

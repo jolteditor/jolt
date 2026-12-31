@@ -13,6 +13,8 @@ mod path;
 mod pipe;
 mod server;
 mod session;
+mod stream;
+mod timers;
 
 pub use client::{Asked, Client, NoAnswer, Speaker, Watching};
 pub use messages::{
@@ -59,6 +61,11 @@ pub use path::{Machine, MachinePath, WorkerPath};
 pub use pipe::{Message, Pipe, delay, drop_after, pipe};
 pub use server::{Heard, Updates, serve};
 pub use session::{Clock, Sessions, sessions};
+pub use stream::over;
+pub use timers::Timers;
+
+/// The line that a worker on a server says before its messages begin.
+pub const READY: &str = "jolt-worker ready";
 
 /// The types made from the files in `proto`.
 mod wire {

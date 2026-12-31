@@ -3626,6 +3626,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "jolt-remote"
+version = "0.1.0"
+dependencies = [
+ "jolt-env",
+ "jolt-protocol",
+ "log",
+ "rustix",
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "jolt-settings"
 version = "0.1.0"
 dependencies = [
@@ -3823,6 +3834,7 @@ name = "jolt-worker"
 version = "0.1.0"
 dependencies = [
  "dunce",
+ "flate2",
  "futures",
  "jolt-diff",
  "jolt-env",
@@ -3830,6 +3842,7 @@ dependencies = [
  "jolt-lsp",
  "jolt-plugins",
  "jolt-protocol",
+ "jolt-remote",
  "jolt-syntax",
  "jolt-text",
  "jolt-util",
