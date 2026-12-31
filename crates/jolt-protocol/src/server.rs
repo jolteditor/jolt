@@ -112,6 +112,15 @@ impl<R: Talk> Heard<R> {
     }
 }
 
+/// Why nobody watches something any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// It was said.
+    Cancelled,
+    /// The connection has ended, as when Jolt quits.
+    Left,
+}
+
 /// Tells who watches something what it is like now. Nobody does any more once this is dropped.
 pub struct Updates<T> {
     number: u64,
@@ -134,8 +143,13 @@ impl<T> Updates<T> {
     }
 
     /// Has `end` called once nobody wants to know any more, or now if that is so already.
-    pub fn on_end(&self, end: impl Fn() + Send + 'static) {
-        self.progress.on_cancel(end);
+    pub fn on_end(&self, end: impl Fn(End) + Send + 'static) {
+        // The requests keep `end` until this one is over.
+        let requests = Arc::downgrade(&self.requests);
+        self.progress.on_cancel(move || {
+            let has_left = requests.upgrade().is_none_or(|requests| lock(&requests).is_ended);
+            end(if has_left { End::Left } else { End::Cancelled });
+        });
     }
 }
 

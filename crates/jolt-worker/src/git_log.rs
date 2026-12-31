@@ -108,7 +108,10 @@ impl GitLogs {
         let Some(repository) = repository(&request.folder) else { return updates.tell(None) };
         let root = repository.root().to_owned();
         let forget = forget_unwatched(Arc::downgrade(&self.logs), root.clone());
-        updates.on_end(forget.clone());
+        updates.on_end({
+            let forget = forget.clone();
+            move |_| forget()
+        });
         let new = || Arc::new(GitLog { repository, state: Mutex::default(), views: Mutex::default() });
         let (log, is_first) = {
             let mut logs = lock(&self.logs);

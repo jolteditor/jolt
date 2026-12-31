@@ -32,7 +32,7 @@ pub fn find(request: FindText, listings: &Listings, updates: &Updates<TextFound>
     let progress = Progress::default();
     updates.on_end({
         let progress = progress.clone();
-        move || progress.cancel()
+        move |_| progress.cancel()
     });
     let end = search(request, listings, &progress, &mut |file| updates.tell(TextFound::File(file)));
     updates.tell(TextFound::End(end));

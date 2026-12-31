@@ -408,6 +408,12 @@ impl Opening {
     }
 }
 
+/// Quits after the last window was closed. Its views are still there.
+pub fn quit_without_window(cx: &App) {
+    workers::prepare_to_leave(cx);
+    cx.quit();
+}
+
 /// Whether a project is about to open: the app doesn't quit without a window then.
 pub fn is_opening(cx: &App) -> bool {
     cx.try_global::<Opening>().is_some_and(|opening| opening.0.iter().any(|project| project.strong_count() > 0))

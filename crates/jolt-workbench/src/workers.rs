@@ -170,6 +170,8 @@ fn client(machine: &Machine, cx: &mut App) -> Client {
     if !cx.has_global::<Workers>() {
         cx.set_global(Workers::default());
         cx.on_app_quit(|cx| {
+            // The windows close after this, and before what is awaited below.
+            prepare_to_leave(cx);
             let link =
                 |worker: &Worker| if let Host::Server(link) = &worker.host { Some((worker.client.clone(), link.clone())) } else { None };
             let links: Vec<_> = cx.try_global::<Workers>().into_iter().flat_map(|workers| workers.0.values().filter_map(link)).collect();
@@ -262,6 +264,11 @@ fn link(machine: &Machine, cx: &App) -> Option<Arc<Link<WorkerClock>>> {
         Host::Server(link) => Some(link.clone()),
         Host::Jolt(_) => None,
     }
+}
+
+/// To be called when Jolt quits, before its views are gone.
+pub(crate) fn prepare_to_leave(cx: &App) {
+    cx.try_global::<Workers>().into_iter().flat_map(|workers| workers.0.values()).for_each(|worker| worker.client.prepare_to_leave());
 }
 
 /// Ends the connection to a server, whose projects are closed.

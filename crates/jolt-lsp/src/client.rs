@@ -26,13 +26,12 @@ use serde_json::{Value, json};
 use crate::documentation::{Documentation, DocumentationLayout};
 use crate::documents::{Highlighting, OpenDocument};
 use crate::json::{from_value, message, to_value};
+use crate::passed_messages::append_error_output;
 use crate::supposition::Supposed;
 use crate::uri::uri_of;
 use crate::workspace_edit::{ServerEdit, file_changes};
 use crate::{to_position, to_range, uri_to_path};
 
-/// `LspClientImpl.MAX_ERROR_OUTPUT_SIZE`.
-const MAX_ERROR_OUTPUT: usize = 1024 * 1024;
 /// JSON-RPC's `MethodNotFound`.
 const METHOD_NOT_FOUND: i64 = -32601;
 
@@ -772,14 +771,8 @@ impl Shared {
         }
     }
 
-    /// `appendServerErrorOutput`: keeps the end.
     fn append_error_output(&mut self, text: &str) {
-        self.error_output.push_str(text);
-        let extra = self.error_output.len().saturating_sub(MAX_ERROR_OUTPUT);
-        if extra > 0 {
-            let cut = self.error_output.ceil_char_boundary(extra);
-            self.error_output.drain(..cut);
-        }
+        append_error_output(&mut self.error_output, text);
     }
 }
 

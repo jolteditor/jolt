@@ -54,8 +54,9 @@ fn errors_come_and_go() {
         Output::Errors(text) => told.wrote_errors(&text),
         Output::Ended(reason) => told.ended(&reason),
     };
-    let server = RunningServer::start(server, Box::new(listener));
+    let server = RunningServer::start(server);
     assert!(running.set(server.clone()).is_ok());
+    server.hear(Box::new(listener));
     let wait_for = |what: &str, done: &dyn Fn(&Event) -> bool| {
         while let Ok(event) = events.recv_timeout(WAIT) {
             println!("{:.2?} {event:?}", start.elapsed());

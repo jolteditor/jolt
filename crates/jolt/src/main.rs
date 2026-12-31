@@ -132,7 +132,7 @@ fn main() -> ExitCode {
         cx.set_quit_mode(gpui::QuitMode::Explicit);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() && !jolt_workbench::is_opening(cx) {
-                cx.quit();
+                jolt_workbench::quit_without_window(cx);
             }
         })
         .detach();

@@ -179,7 +179,7 @@ pub fn show(id: &str, updates: Updates<TerminalOutput>, heard: Heard<ShowTermina
     let input = send.clone();
     heard.each(move |said| input(ToTerminalProcess::Input(said)));
     let closing = incoming.clone();
-    updates.on_end(move || _ = closing.close());
+    updates.on_end(move |_| _ = closing.close());
     while let Ok(message) = incoming.recv_blocking() {
         match FromTerminalProcess::decoded(&message) {
             Some(FromTerminalProcess::Output(output)) => {

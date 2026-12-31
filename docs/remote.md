@@ -1,8 +1,8 @@
 # Remote projects
 
-How Jolt will work on projects that are on another computer, starting with servers reached over SSH. This is the plan. The
-first three of its [steps](#steps) are done: all work on the files of local projects goes through a worker inside Jolt, which also runs
-Git and the language servers, and a connection that drops is taken up again. No project can be on another computer until step 4 is done.
+How Jolt works on projects that are on another computer, starting with servers reached over SSH. This is the plan. The first five of its
+[steps](#steps) are done, except for what they say is missing: projects can be on Linux servers, with their files, Git, search, language
+servers and terminals.
 
 - [Goals](#goals)
 - [Decisions](#decisions)
@@ -339,8 +339,8 @@ session, each sends what the other is missing. VS Code does this too, and most o
 | | Terminals and runs | Language servers | Open files |
 |---|---|---|---|
 | Short drop | Go on | Go on | Can be edited; saving waits |
-| Longer drop | Go on | Go on until the session ends | Read-only; unsaved text is kept locally |
-| Jolt quits | See [Holders](#holders) | End, later after 30 minutes | Open again at the next start |
+| Longer drop | Go on | Go on | Read-only; unsaved text is kept locally |
+| Jolt quits | See [Holders](#holders) | End after 30 minutes | Open again at the next start |
 | Jolt updates | Go on | Start again | Open again |
 | The server restarts | End, and Jolt says so | Start again | Are read again |
 
@@ -564,15 +564,26 @@ that sharing works, but drops the questions of the server, and its code is not a
 **What is there now** serves one Jolt:
 
 - `ListLanguageServers` gives what the plugins know of their servers, such as the patterns of their files.
-- `RunLanguageServer` finds a server and runs it until Jolt cancels the request or the connection ends. Messages of the protocol go
-  both ways as they are, without being read but for their number and method. If the server isn't there, the answer says how to get it.
+- `RunLanguageServer` finds a server and runs it until Jolt cancels the request, as it does when the project is closed. Messages of the
+  protocol go both ways. The worker only changes the numbers of requests. If the server isn't there, the answer says how to get it.
 - `InstallLanguageServer` runs the command that the plugin gives. Jolt names the server, never a command.
 - The worker initializes and ends the server, answers its questions about settings and folders, keeps the files that it wants to hear
   of, and tells it of changes on the disk from its own watching of the project.
 - Jolt decides when a server starts, whether it starts again after a crash, and what the user is told.
 
-Keeping servers for 30 minutes after Jolt left and sharing them follows later, without a change to the UI. Local projects don't
-profit from it as long as their worker is inside Jolt.
+**A server waits for 30 minutes after Jolt has left**, and the next Jolt that asks for it takes it over. So the project isn't indexed
+again after a restart of Jolt.
+
+- When Jolt quits, it doesn't cancel its requests, but ends the session. From that the worker knows that Jolt left.
+- The worker then closes the files that Jolt had open, cancels its requests, and answers the server's open questions. Meanwhile it
+  goes on telling the server of changes on the disk.
+- The next Jolt gets the answer to `initialize`, the diagnostics and the progress that the server has reported so far.
+- A server that would now be started in another way, such as with other settings, is stopped, and a new one started.
+- After an update of Jolt, another worker runs, which starts its own servers.
+- `Settings::language_servers_kept_for` has the time. For local projects it is zero, as their worker ends with Jolt.
+
+Sharing a server between Jolts that are connected at the same time follows later, without a change to the UI. Until then each has its
+own. That also goes for a Jolt that crashed or lost its connection for good: its session keeps the servers for up to three hours.
 
 ## Several Jolts on one project
 
@@ -673,17 +684,16 @@ Each step, and each feature in the second, is merged once it works.
 3. **Taking up a dropped connection.** Done: the tests pass with connections that drop after a few messages, and Jolt gives the same
    pixels with them.
 4. **SSH.** The workers for Linux in each package, `plugin.toml` and sending plugins, connecting, questions in dialogs, Add Server, choosing a folder, and the
-   states of a server in the list, as designed. Done when a project on the Ubuntu VM can be edited, searched and committed,
-   and sleep and a change of network go unnoticed.
+   states of a server in the list, as designed. Done, except for sending plugins: it follows once plugins can be installed.
 5. **Terminal tool window**, local and remote. Done when a terminal survives a drop, a restart of Jolt and an update. In parts:
    1. The emulator and its wrapper.
    2. Lines, their messages and holders, with the measurements. Done, except on Windows.
    3. The tool window: drawing, keys, mouse, tabs, scrolling, selection, search and renaming. Done.
    4. What the shell reports about commands: done. Closing terminals: done. Links: done. The terminal's process looks for paths in a line,
       as it knows the shell's folder and the files. Jolt asks when the mouse is over the line. Local echo on slow connections: done.
-6. **Runs and forwarded ports.**
+6. **Runs and forwarded ports.** Postponed.
 
-Afterwards: macOS as a server, language servers that outlive Jolt and are shared, Hangar, WSL and Docker, Windows as a server.
+Afterwards: macOS as a server, language servers that several Jolts share, Hangar, WSL and Docker, Windows as a server.
 
 ## To confirm
 

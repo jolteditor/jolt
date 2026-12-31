@@ -4,17 +4,19 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use jolt_env::resources::Processes;
 use jolt_git::Progress;
 use jolt_lsp::{DocumentationLayout, FileChangeType, FileEvent, Output, RunningServer, ServerCommand, ServerConfig, WeakServer};
 use jolt_plugins::{Command, Plugin, ServerSource};
 use jolt_protocol::{
-    DiskChangeKind, DiskChanges, Heard, InstallLanguageServer, LanguageServer, LanguageServerActionKind, LanguageServerId,
+    DiskChangeKind, DiskChanges, End, Heard, InstallLanguageServer, LanguageServer, LanguageServerActionKind, LanguageServerId,
     LanguageServerInstallation, LanguageServerOutput, LanguageServerSource, RunLanguageServer, Updates, WorkerPath,
 };
 
+use crate::disk_changes::Watching;
 use crate::folders::{Projects, read_exclusions};
 use crate::{parallel, path_buf};
 
@@ -101,12 +103,43 @@ impl Wanted {
     }
 }
 
-/// Those that run, by the folders of their projects.
-#[derive(Default)]
-pub struct Running(Mutex<Vec<(PathBuf, WeakServer)>>);
+/// Those that run, for all sessions.
+#[derive(Clone, Default)]
+pub struct Running {
+    servers: Arc<Mutex<Vec<Server>>>,
+    /// How long a server runs after the Jolt that used it has left, for the next one.
+    kept_for: Duration,
+}
+
+struct Server {
+    root: PathBuf,
+    id: LanguageServerId,
+    running: WeakServer,
+    /// The changes on the disk that it is told.
+    watching: Watching,
+    /// Since when nobody uses it.
+    unused_since: Option<Instant>,
+}
+
+impl Server {
+    fn stop(self) {
+        if let Some(server) = self.running.upgrade() {
+            server.stop();
+        }
+        self.watching.look_who_watches();
+    }
+
+    fn is(&self, server: &RunningServer) -> bool {
+        self.running.upgrade().is_some_and(|running| running.is(server))
+    }
+}
 
 impl Running {
-    /// Runs a server until nobody hears what it says any more.
+    pub fn new(kept_for: Duration) -> Self {
+        Self { servers: Arc::default(), kept_for }
+    }
+
+    /// Runs a server until the request is cancelled, or for a while after the Jolt that asked has left.
     pub fn run(
         &self,
         request: RunLanguageServer,
@@ -114,9 +147,9 @@ impl Running {
         heard: Heard<RunLanguageServer>,
         projects: &Projects,
     ) {
-        let RunLanguageServer { folder, server, default_exclusions } = request;
-        let Some(wanted) = Wanted::new(&folder, &server, default_exclusions) else {
-            return updates.tell(LanguageServerOutput::Failed(format!("No plugin has the server {}", server.server)));
+        let RunLanguageServer { folder, server: id, default_exclusions } = request;
+        let Some(wanted) = Wanted::new(&folder, &id, default_exclusions) else {
+            return updates.tell(LanguageServerOutput::Failed(format!("No plugin has the server {}", id.server)));
         };
         let command = match wanted.locate() {
             Ok(ServerSource::Installed(command)) => command,
@@ -128,50 +161,94 @@ impl Running {
             return;
         }
         updates.tell(LanguageServerOutput::Starting);
-        let updates = Arc::new(updates);
-        let told = Mutex::new(Some(updates.clone()));
-        let listener = move |output| {
-            let is_over = matches!(output, Output::Ended(_));
-            let updates = if is_over { lock(&told).take() } else { lock(&told).clone() };
-            if let Some(updates) = updates {
-                updates.tell(match output {
-                    Output::Running(answer) => LanguageServerOutput::Running(answer),
-                    Output::Message(message) => LanguageServerOutput::Message(message),
-                    Output::Errors(text) => LanguageServerOutput::Errors(text),
-                    Output::Ended(reason) => LanguageServerOutput::Ended(reason),
-                });
-            }
-        };
         let root = wanted.project.root;
-        let server = RunningServer::start(config, Box::new(listener));
-        let weak = server.downgrade();
-        {
-            let mut running = lock(&self.0);
-            running.retain(|(_, server)| server.upgrade().is_some());
-            running.push((root.clone(), weak.clone()));
+        let server = self.take_unused(&root, &id, &config).unwrap_or_else(|| self.start(root, id, config, projects));
+        let updates = Arc::new(updates);
+        let told = updates.clone();
+        server.hear(Box::new(move |output| {
+            told.tell(match output {
+                Output::Running(answer) => LanguageServerOutput::Running(answer),
+                Output::Message(message) => LanguageServerOutput::Message(message),
+                Output::Errors(text) => LanguageServerOutput::Errors(text),
+                Output::Ended(reason) => LanguageServerOutput::Ended(reason),
+            });
+        }));
+        let (this, weak) = (self.clone(), server.downgrade());
+        heard.each(move |message| server.send(message.0));
+        updates.on_end(move |end| {
+            let Some(server) = weak.upgrade() else { return };
+            match end {
+                End::Left if !this.kept_for.is_zero() => this.keep(&server),
+                End::Left | End::Cancelled => this.take(|running| running.is(&server)).into_iter().for_each(Server::stop),
+            }
+        });
+    }
+
+    /// A server that a Jolt has left. One that was started in another way than it would be now is stopped.
+    fn take_unused(&self, root: &Path, id: &LanguageServerId, config: &ServerConfig) -> Option<RunningServer> {
+        let mut servers = lock(&self.servers);
+        let is_wanted = |server: &Server| server.unused_since.is_some() && server.root == root && server.id == *id;
+        let index = servers.iter().position(is_wanted)?;
+        let server = servers[index].running.upgrade().filter(|server| !server.has_ended() && server.config() == config);
+        match server {
+            Some(_) => servers[index].unused_since = None,
+            None => servers.swap_remove(index).stop(),
         }
+        server
+    }
+
+    fn start(&self, root: PathBuf, id: LanguageServerId, config: ServerConfig, projects: &Projects) -> RunningServer {
+        let server = RunningServer::start(config);
+        let running = server.downgrade();
         let watching = projects.on_changes(&root, {
-            let weak = weak.clone();
+            let running = running.clone();
             move |changes| {
-                let Some(server) = weak.upgrade().filter(|server| !server.has_ended()) else { return false };
+                let Some(server) = running.upgrade().filter(|server| !server.has_ended()) else { return false };
                 if let Some(changes) = changes {
                     server.files_changed(&events(changes));
                 }
                 true
             }
         });
-        heard.each(move |message| server.send(message.0));
-        updates.on_end(move || {
-            if let Some(server) = weak.upgrade() {
-                server.stop();
-            }
-            watching.look_who_watches();
+        // Those that have ended by themselves.
+        drop(self.take(|server| server.running.upgrade().is_none_or(|server| server.has_ended())));
+        lock(&self.servers).push(Server { root, id, running, watching, unused_since: None });
+        server
+    }
+
+    /// Lets a server go on that its Jolt has left, and stops it if no other one uses it in time.
+    fn keep(&self, server: &RunningServer) {
+        let since = Instant::now();
+        let mut servers = lock(&self.servers);
+        let Some(kept) = servers.iter_mut().find(|running| running.is(server)) else { return };
+        kept.unused_since = Some(since);
+        // Nobody can take it up before.
+        server.leave();
+        drop(servers);
+        let (this, server) = (self.clone(), server.downgrade());
+        thread::spawn(move || {
+            thread::sleep(this.kept_for);
+            let Some(server) = server.upgrade() else { return };
+            let unused = this.take(|running| running.is(&server) && running.unused_since == Some(since));
+            unused.into_iter().for_each(|unused| {
+                log::info!("{server}: nobody has used it for {:?}", this.kept_for);
+                unused.stop();
+            });
         });
+    }
+
+    fn take(&self, is_taken: impl Fn(&Server) -> bool) -> Vec<Server> {
+        lock(&self.servers).extract_if(.., |server| is_taken(server)).collect()
+    }
+
+    pub fn stop_all(&self) {
+        self.take(|_| true).into_iter().for_each(Server::stop);
     }
 
     /// The memory of a project's servers, in bytes.
     pub fn memory(&self, root: &Path, processes: &Processes) -> u64 {
-        let servers: Vec<_> = lock(&self.0).iter().filter(|(of, _)| of == root).filter_map(|(_, server)| server.upgrade()).collect();
+        let servers: Vec<_> =
+            lock(&self.servers).iter().filter(|server| server.root == root).filter_map(|server| server.running.upgrade()).collect();
         servers.iter().filter_map(RunningServer::process).map(|process| processes.memory(process)).sum()
     }
 }
@@ -275,50 +352,127 @@ mod tests {
         });
     }
 
-    /// A made-up server that is in the project. It says that it is initialized, and one thing more, and keeps what it is sent.
     #[cfg(unix)]
-    #[test]
-    fn a_server_runs_until_nobody_hears_it() {
+    mod made_up {
         use std::os::unix::fs::PermissionsExt as _;
 
-        use jolt_protocol::ToLanguageServer;
+        use jolt_protocol::{Client, Speaker, ToLanguageServer, Watching, pipe};
 
-        with_worker(|client, root| {
+        use super::*;
+
+        const PROGRESS: &str = r#"{"method":"$/progress","params":{"token":1,"value":{"kind":"begin","title":"a"}}}"#;
+
+        /// Puts a server into the project. It says that it is initialized, and starts a progress. It keeps what it is sent.
+        fn install(root: &Path) {
             let message = |text: &str| format!("printf 'Content-Length: {}\\r\\n\\r\\n%s' '{text}'\n", text.len());
+            let watches = r#"{"id":1,"method":"client/registerCapability","params":{"registrations":[{"id":"a","method":"workspace/didChangeWatchedFiles","registerOptions":{"watchers":[{"globPattern":"**/*.py"}]}}]}}"#;
             let answer = r#"{"id":0,"result":{"capabilities":{}}}"#;
-            let progress = r#"{"method":"a","params":{}}"#;
-            let script = format!("#!/bin/sh\necho warning >&2\n{}{}cat > received\n", message(answer), message(progress));
+            let says = [answer, watches, PROGRESS].map(message).concat();
+            let script = format!("#!/bin/sh\necho started $* >> starts\necho warning >&2\n{says}cat >> received\n");
             let program = root.join(".venv/bin/ruff");
             std::fs::create_dir_all(program.parent().unwrap()).unwrap();
             std::fs::write(&program, script).unwrap();
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
 
+        fn run(client: &Client, root: &Path) -> (Watching<RunLanguageServer>, Speaker<RunLanguageServer>) {
             let servers = block_on(client.ask(ListLanguageServers {})).unwrap();
             let server = servers.into_iter().find(|server| server.id.server == "ruff").unwrap().id;
-            let (mut told, speaker) = client.talk(RunLanguageServer { folder: on_worker(root), server, default_exclusions: Vec::new() });
+            client.talk(RunLanguageServer { folder: on_worker(root), server, default_exclusions: Vec::new() })
+        }
+
+        /// Whether the server says that it runs, and has started a progress.
+        fn says_all(told: &mut Watching<RunLanguageServer>) -> bool {
             let mut outputs: Vec<_> = (0..4).map(|_| block_on(told.next()).unwrap()).collect();
             // This comes on another thread.
             outputs.retain(|output| *output != LanguageServerOutput::Errors("warning\n".into()));
-            let expected = [
-                LanguageServerOutput::Starting,
-                LanguageServerOutput::Running(br#"{"capabilities":{}}"#.to_vec()),
-                LanguageServerOutput::Message(progress.into()),
-            ];
-            assert_eq!(outputs, expected);
+            let running = LanguageServerOutput::Running(br#"{"capabilities":{}}"#.to_vec());
+            outputs == [LanguageServerOutput::Starting, running, LanguageServerOutput::Message(PROGRESS.into())]
+        }
 
-            let received = |what: &str| {
-                let text = || std::fs::read_to_string(root.join("received")).unwrap_or_default();
-                let mut tries = std::iter::repeat_with(text).take(500);
-                tries.any(|text| {
-                    std::thread::sleep(Duration::from_millis(10));
-                    text.contains(what)
-                })
-            };
-            speaker.say(ToLanguageServer(b"{\"one\":1}".to_vec()));
-            assert!(received("Content-Length: 9\r\n\r\n{\"one\":1}"));
-            drop(told);
-            assert!(received("\"shutdown\""));
-        });
+        fn has(file: &Path, what: &str) -> bool {
+            let mut tries = std::iter::repeat_with(|| std::fs::read_to_string(file).unwrap_or_default()).take(1000);
+            tries.any(|text| {
+                std::thread::sleep(Duration::from_millis(10));
+                text.contains(what)
+            })
+        }
+
+        #[test]
+        fn a_server_runs_until_nobody_hears_it() {
+            with_worker(|client, root| {
+                install(root);
+                let (mut told, speaker) = run(client, root);
+                assert!(says_all(&mut told));
+                speaker.say(ToLanguageServer(b"{\"one\":1}".to_vec()));
+                let received = root.join("received");
+                assert!(has(&received, "Content-Length: 9\r\n\r\n{\"one\":1}"));
+                drop(told);
+                assert!(has(&received, "\"shutdown\""));
+            });
+        }
+
+        /// Runs `use_it` with a client that then leaves.
+        fn with_session(running: &Running, use_it: impl FnOnce(&Client)) {
+            let (here, there) = pipe();
+            let (client, read_answers) = Client::over(here);
+            let spawn = |task| _ = std::thread::spawn(|| block_on(task));
+            let running = running.clone();
+            let worker = std::thread::spawn(move || block_on(crate::serve(there, crate::Settings::default(), running, spawn)));
+            let answers = std::thread::spawn(move || block_on(read_answers));
+            use_it(&client);
+            client.leave();
+            drop(client);
+            worker.join().unwrap();
+            answers.join().unwrap();
+        }
+
+        #[test]
+        fn a_server_waits_for_the_next_jolt() {
+            let folder = tempfile::tempdir().unwrap();
+            let root = &dunce::canonicalize(folder.path()).unwrap();
+            install(root);
+            let running = Running::new(Duration::from_secs(60));
+            let received = root.join("received");
+            with_session(&running, |client| {
+                let (mut told, speaker) = run(client, root);
+                assert!(says_all(&mut told));
+                let open = r#"{"method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///a"}}}"#;
+                speaker.say(ToLanguageServer(open.into()));
+                assert!(has(&received, "didOpen"));
+                client.prepare_to_leave();
+            });
+            assert!(has(&received, "didClose"));
+            std::fs::write(root.join("new.py"), "").unwrap();
+            assert!(has(&received, "new.py"), "changes on the disk are told meanwhile");
+            with_session(&running, |client| {
+                let (mut told, _speaker) = run(client, root);
+                assert!(says_all(&mut told));
+                let starts = std::fs::read_to_string(root.join("starts")).unwrap();
+                assert_eq!(starts.matches("started server").count(), 1, "{starts}");
+                drop(told);
+                assert!(has(&received, "\"shutdown\""));
+            });
+            assert!(lock(&running.servers).is_empty());
+        }
+
+        #[test]
+        fn a_server_that_nobody_uses_again() {
+            let folder = tempfile::tempdir().unwrap();
+            let root = &dunce::canonicalize(folder.path()).unwrap();
+            install(root);
+            for kept_for in [Duration::ZERO, Duration::from_millis(300)] {
+                let running = Running::new(kept_for);
+                with_session(&running, |client| {
+                    let (mut told, _speaker) = run(client, root);
+                    assert!(says_all(&mut told));
+                    client.prepare_to_leave();
+                });
+                assert!(has(&root.join("received"), "\"shutdown\""));
+                assert!(lock(&running.servers).is_empty());
+                std::fs::remove_file(root.join("received")).unwrap();
+            }
+        }
     }
 
     #[cfg(unix)]

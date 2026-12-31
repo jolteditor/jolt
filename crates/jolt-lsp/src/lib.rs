@@ -22,6 +22,7 @@ mod hierarchy;
 mod inlay_hints;
 mod json;
 mod navigation;
+mod passed_messages;
 mod position;
 mod process;
 mod pulled_diagnostics;

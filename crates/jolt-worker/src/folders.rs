@@ -85,7 +85,7 @@ impl Projects {
         let WatchFolders { project, folders, options } = request;
         self.watch(&path_buf(&project), |project, watches, watching| {
             watching.show(path_bufs(&folders));
-            updates.on_end(move || watching.look_who_watches());
+            updates.on_end(move |_| watching.look_who_watches());
             let listings: Vec<_> = path_bufs(&folders).iter().map(|folder| project.read(folder, &options)).collect();
             let folders = path_bufs(&folders).into_iter().zip(listings.iter().map(|listing| listing.version)).collect();
             updates.tell(listings);
@@ -95,7 +95,7 @@ impl Projects {
 
     pub fn watch_changes(&self, request: WatchDiskChanges, updates: Updates<DiskChanges>) {
         self.watch(&path_buf(&request.project), |_, watches, watching| {
-            updates.on_end(move || watching.look_who_watches());
+            updates.on_end(move |_| watching.look_who_watches());
             watches.of_changes.push((request.default_exclusions, updates));
         });
     }

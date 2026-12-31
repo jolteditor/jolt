@@ -2106,6 +2106,8 @@ says how it works below that. The servers are Linux on x64 and arm64.
     remembered for the next start.
   - The trust question names the server.
   - Actions that need a file of this computer are hidden: Reveal in Finder, Open In and the path popup. In Select In the entry is disabled.
+  - After Jolt quits, the language servers of a server's projects go on for 30 minutes. If a project is opened again by then, its
+    language server is ready at once. Closing the project, Disconnect and Stop Jolt on Server end them.
   - A dropped connection is taken up again without a restart. Files can be edited for 30 seconds, then they are read-only, with a banner
     over the editor and the lock in the status bar. Unsaved text stays and is saved after that. The toolbar has the server's name in the
     color of the trouble; a click tries again or shows the details.
@@ -2122,10 +2124,12 @@ says how it works below that. The servers are Linux on x64 and arm64.
   - The branch and the last change of a repository in the folder dialog.
   - Clicking the lock in the status bar without a connection does nothing, and its tooltip doesn't say why.
   - Projects on Windows and macOS servers.
+  - Two Jolts that are connected to a server at the same time each start their own language servers. After a crash of Jolt, the old ones
+    stay for up to three hours beside the new ones.
 - **Checked on screen:** all of the above in dark, and the list, the banner and the folder dialog in light, with an Ubuntu 26.04 server on arm64 over SSH with a key, and with connections that
   `ssh` refuses or that drop.
 - **Checked with the server:** its network gone for 28 seconds and the server asleep for 40, both without a restart of the session or
-  rust-analyzer; the system's limit of watches reached.
+  rust-analyzer; the system's limit of watches reached; rust-analyzer after a restart of Jolt, after closing its project and after Stop.
 - **Not checked:** passwords and codes with a real server, sleep of this computer, the UI on Windows and Linux, and other language servers than
   rust-analyzer on a server.
 

@@ -80,6 +80,8 @@ struct Connection {
     worker: Option<Greeting>,
     /// Why there are no more answers.
     end: Option<NoAnswer>,
+    /// Whether requests are left to end with the session.
+    is_leaving: bool,
 }
 
 impl PassOn {
@@ -169,6 +171,12 @@ async fn read_answers(incoming: Receiver<Message>, connection: &Weak<Mutex<Conne
 }
 
 impl Client {
+    /// Jolt is about to quit. Requests that nobody waits for any more aren't cancelled from now on, but end with the session. So the
+    /// worker knows that Jolt has left ([`End::Left`](crate::End::Left)).
+    pub fn prepare_to_leave(&self) {
+        lock(&self.connection).is_leaving = true;
+    }
+
     /// Nothing is asked any more, not by its clones either. The worker hears it and ends the session, where it would wait for another
     /// connection otherwise.
     pub fn leave(&self) {
@@ -187,6 +195,7 @@ impl Client {
             waiting: HashMap::new(),
             worker: None,
             end: None,
+            is_leaving: false,
         };
         connection.send(wire::envelope::Kind::Greeting(Greeting::of_client().into_wire()));
         let client = Self { connection: Arc::new(Mutex::new(connection)) };
@@ -306,7 +315,7 @@ impl Client {
     /// Has the worker stop what it does for a request, unless that is answered.
     fn cancel(&self, number: u64) {
         let connection = lock(&self.connection);
-        if connection.waiting.contains_key(&number) {
+        if !connection.is_leaving && connection.waiting.contains_key(&number) {
             connection.send(wire::envelope::Kind::Cancel(wire::Cancel { number }));
         }
     }
@@ -513,6 +522,17 @@ mod tests {
         assert_eq!(block_on(later), Ok(checked_out("later")));
         assert_eq!(block_on(read), Err(NoAnswer::Lost), "it was repeated once");
         assert_eq!((numbers(&there), *anew.lock().unwrap()), (vec![0], 2));
+    }
+
+    #[test]
+    fn nothing_is_cancelled_when_jolt_quits() {
+        let (here, there) = pipe();
+        let (client, _read_answers) = Client::over(here);
+        let asked = client.ask(request("/a"));
+        client.prepare_to_leave();
+        drop(asked);
+        let sent = std::iter::from_fn(|| there.incoming.try_recv().ok()).map(|message| wire::decoded(&message).unwrap().unwrap());
+        assert!(!sent.into_iter().any(|message| matches!(message, wire::envelope::Kind::Cancel(_))));
     }
 
     #[test]

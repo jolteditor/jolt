@@ -6,7 +6,8 @@
 // - platform/lsp-impl/src/impl/connector/Lsp4jServerConnector.kt
 
 //! A server that runs, for the worker that has it. This initializes and ends the server, and answers what doesn't concern who uses it:
-//! settings, folders and registrations. The rest goes to its [`Client`](crate::Client)s and comes from them.
+//! settings, folders and registrations. The rest goes to the [`Client`](crate::Client) of the Jolt that uses it and comes from there. If
+//! that leaves, the server can go on without one, until another Jolt uses it.
 
 use std::collections::HashMap;
 use std::io::{BufRead as _, BufReader};
@@ -23,7 +24,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::capabilities::client_capabilities;
-use crate::json::{from_value, message, to_value};
+use crate::json::{from_value, message, to_value, to_vec};
+use crate::passed_messages::{PassedMessages, answer_of_nobody};
 use crate::process::{Connection, ServerCommand, terminate};
 use crate::transport;
 use crate::uri::uri_of;
@@ -33,11 +35,11 @@ use crate::watched_files::{FileEvent, FileWatch};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(100);
 /// `gracefulShutdownAndExit`.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
-/// The numbers of the worker's own requests. Those of a [`Client`](crate::Client) start at 1.
+/// The numbers of the worker's own requests. The others start at 1.
 const INITIALIZE: i64 = 0;
 const SHUTDOWN: i64 = -1;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ServerConfig {
     /// The server's name for the user.
     pub name: String,
@@ -62,8 +64,8 @@ pub enum Output {
     Ended(String),
 }
 
-/// Told what the server says, on one of its threads.
-pub type Listener = Box<dyn Fn(Output) + Send + Sync>;
+/// Told what the server says, mostly on one of its threads. It can send messages, but not end the server or leave it.
+pub type Listener = Box<dyn Fn(Output) + Send>;
 
 /// Clones are of the same server. It runs until [`RunningServer::stop`].
 #[derive(Clone)]
@@ -81,7 +83,8 @@ impl WeakServer {
 
 struct Inner {
     config: ServerConfig,
-    listener: Listener,
+    /// Who uses the server. It is locked while that is told something, and before `shared` where both are needed.
+    user: Mutex<Option<Listener>>,
     shared: Mutex<Shared>,
 }
 
@@ -94,6 +97,11 @@ enum State {
 
 struct Shared {
     state: State,
+    /// The answer to `initialize`, once the server runs.
+    answer: Vec<u8>,
+    /// Why the server has ended, if it did so by itself.
+    end: Option<String>,
+    passed: PassedMessages,
     /// To the thread that writes to the server, so that a server that doesn't read can't block the caller. Without it nothing can
     /// be sent.
     outgoing: Option<mpsc::Sender<Vec<u8>>>,
@@ -123,22 +131,26 @@ struct Body {
 }
 
 impl RunningServer {
-    /// Starts the server in the background. It runs the project's code, more or less, so only for a project the user trusts.
-    pub fn start(config: ServerConfig, listener: Listener) -> Self {
+    /// Starts the server in the background. It runs the project's code, more or less, so only for a project the user trusts. Nobody
+    /// uses it at first.
+    pub fn start(config: ServerConfig) -> Self {
         let command = config.command.clone();
-        Self::connect(config, listener, move || command.connect())
+        Self::connect(config, move || command.connect())
     }
 
-    fn connect(config: ServerConfig, listener: Listener, connect: impl FnOnce() -> std::io::Result<Connection> + Send + 'static) -> Self {
+    fn connect(config: ServerConfig, connect: impl FnOnce() -> std::io::Result<Connection> + Send + 'static) -> Self {
         let shared = Shared {
             state: State::Initializing,
+            answer: Vec::new(),
+            end: None,
+            passed: PassedMessages::default(),
             outgoing: None,
             process: None,
             initializing: None,
             shutting_down: None,
             watches: HashMap::new(),
         };
-        let server = Self(Arc::new(Inner { config, listener, shared: Mutex::new(shared) }));
+        let server = Self(Arc::new(Inner { config, user: Mutex::new(None), shared: Mutex::new(shared) }));
         let this = server.clone();
         thread::spawn(move || this.run(connect));
         server
@@ -153,6 +165,44 @@ impl RunningServer {
         self.lock().state == State::Ended
     }
 
+    /// Whether both are the same one.
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub fn config(&self) -> &ServerConfig {
+        &self.0.config
+    }
+
+    /// Has `listener` told what the server says from now on, and first what it has to know of what the server said before. There is one
+    /// listener at a time.
+    pub fn hear(&self, listener: Listener) {
+        let mut user = self.user();
+        let (known, has_ended) = {
+            let shared = self.lock();
+            let errors = Some(shared.passed.error_output()).filter(|errors| !errors.is_empty());
+            let mut known: Vec<_> = errors.map(|errors| Output::Errors(errors.to_owned())).into_iter().collect();
+            if shared.state == State::Running {
+                known.push(Output::Running(shared.answer.clone()));
+                known.extend(shared.passed.known().map(Output::Message));
+            }
+            known.extend(shared.end.clone().map(Output::Ended));
+            (known, shared.state == State::Ended)
+        };
+        known.into_iter().for_each(&listener);
+        *user = Some(listener).filter(|_| !has_ended);
+    }
+
+    /// Nobody uses the server any more. It goes on.
+    pub fn leave(&self) {
+        let mut user = self.user();
+        *user = None;
+        let mut shared = self.lock();
+        for message in shared.passed.leave() {
+            shared.send(message);
+        }
+    }
+
     /// The server's process, while it runs.
     pub fn process(&self) -> Option<u32> {
         self.lock().process.as_ref().map(|process| process.id())
@@ -160,9 +210,14 @@ impl RunningServer {
 
     /// Passes a message on to the server, which is lost unless that runs.
     pub fn send(&self, message: Vec<u8>) {
-        let shared = self.lock();
-        if shared.state == State::Running {
-            shared.send(message);
+        let mut shared = self.lock();
+        if shared.state != State::Running {
+            return;
+        }
+        match shared.passed.to_server(message) {
+            Ok(Some(message)) => _ = shared.send(message),
+            Ok(None) => {}
+            Err(error) => log::warn!("{self}: a message can't be read: {error}"),
         }
     }
 
@@ -180,6 +235,7 @@ impl RunningServer {
 
     /// Stops the server in the background: asks it to, and kills it if it doesn't.
     pub fn stop(&self) {
+        *self.user() = None;
         let (state, asked) = {
             let mut shared = self.lock();
             let state = std::mem::replace(&mut shared.state, State::Ended);
@@ -209,8 +265,8 @@ impl RunningServer {
         self.0.shared.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn tell(&self, output: Output) {
-        (self.0.listener)(output);
+    fn user(&self) -> MutexGuard<'_, Option<Listener>> {
+        self.0.user.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Connects, then reads messages until the connection ends.
@@ -248,7 +304,12 @@ impl RunningServer {
             while errors.read_until(b'\n', &mut line).is_ok_and(|count| count > 0) {
                 let text = String::from_utf8_lossy(&line);
                 log::info!("{this}: {}", text.trim_end());
-                this.tell(Output::Errors(text.into_owned()));
+                let user = this.user();
+                this.lock().passed.wrote_errors(&text);
+                if let Some(listener) = &*user {
+                    listener(Output::Errors(text.into_owned()));
+                }
+                drop(user);
                 line.clear();
             }
         });
@@ -313,16 +374,24 @@ impl RunningServer {
 
     /// The server is gone. Nobody hears of that if it was to be.
     fn fail(&self, error: &str) {
+        let mut user = self.user();
         let has_ended = {
             let mut shared = self.lock();
             // Nobody has to wait for their answers any more.
             shared.initializing = None;
             shared.shutting_down = None;
-            std::mem::replace(&mut shared.state, State::Ended) == State::Ended
+            let has_ended = std::mem::replace(&mut shared.state, State::Ended) == State::Ended;
+            if !has_ended {
+                shared.end = Some(error.to_owned());
+            }
+            has_ended
         };
         if !has_ended {
             log::warn!("{self}: {error}");
-            self.tell(Output::Ended(error.to_owned()));
+            if let Some(listener) = user.take() {
+                listener(Output::Ended(error.to_owned()));
+            }
+            drop(user);
             self.disconnect();
         }
     }
@@ -348,13 +417,26 @@ impl RunningServer {
             }
             (None, Some(id)) if id == INITIALIZE => self.initialized(serde_json::from_slice(&received)?),
             (None, Some(id)) if id == SHUTDOWN => self.lock().shutting_down = None,
-            _ => self.tell(Output::Message(received)),
+            (method, id) => {
+                let user = self.user();
+                let mut shared = self.lock();
+                if let (None, Some(method), Some(id)) = (&*user, method, id) {
+                    shared.send(answer_of_nobody(&id, &method));
+                    return Ok(());
+                }
+                let message = shared.passed.from_server(received)?;
+                drop(shared);
+                if let (Some(listener), Some(message)) = (&*user, message) {
+                    listener(Output::Message(message));
+                }
+            }
         }
         Ok(())
     }
 
     /// On the reader's thread, so that who uses the server hears that it runs before its next messages.
     fn initialized(&self, Body { result, error, .. }: Body) {
+        let user = self.user();
         let Some(waiting) = self.lock().initializing.take() else { return };
         if let Some(error) = error {
             let text = error.get("message").and_then(Value::as_str).map_or_else(|| error.to_string(), str::to_owned);
@@ -366,13 +448,16 @@ impl RunningServer {
                 return;
             }
             shared.state = State::Running;
+            shared.answer = to_vec(&result);
             shared.notify::<notification::Initialized>(InitializedParams {});
             // Some servers ask for their settings, others wait until they are told, and a few do both.
             if let Some(settings) = self.0.config.configuration.clone() {
                 shared.notify::<notification::DidChangeConfiguration>(DidChangeConfigurationParams { settings });
             }
         }
-        self.tell(Output::Running(to_vec(&result)));
+        if let Some(listener) = &*user {
+            listener(Output::Running(to_vec(&result)));
+        }
         drop(waiting.send(Ok(())));
     }
 
@@ -443,10 +528,6 @@ impl Shared {
     }
 }
 
-fn to_vec(value: &Value) -> Vec<u8> {
-    value.to_string().into_bytes()
-}
-
 /// The settings of a section, which is a name or, with dots, a way through nested ones; null if there are none.
 fn settings_of(configuration: &Value, section: &str) -> Value {
     let whole = configuration.get(section);
@@ -499,7 +580,8 @@ mod tests {
         let connection =
             Connection { input: Box::new(server_output), output: Box::new(server_input), errors: Box::new(empty()), process: None };
         let listener = Box::new(move |output| drop(sender.send(output)));
-        let server = RunningServer::connect(config("server"), listener, move || Ok(connection));
+        let server = RunningServer::connect(config("server"), move || Ok(connection));
+        server.hear(listener);
         let (sender, input) = mpsc::channel();
         thread::spawn(move || {
             let mut messages = BufReader::new(program_input);
@@ -560,6 +642,36 @@ mod tests {
     }
 
     #[test]
+    fn another_user() {
+        let (server, mut program) = started();
+        let open = json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///project/a"}}});
+        server.send(to_vec(&open));
+        assert_eq!(program.read(), open);
+        server.leave();
+        assert_eq!(program.read()["method"], "textDocument/didClose");
+        assert_eq!(program.told.recv_timeout(WAIT), Err(mpsc::RecvTimeoutError::Disconnected));
+        program.write(json!({"jsonrpc": "2.0", "id": 5, "method": "workspace/applyEdit", "params": {}}));
+        assert_eq!(program.read(), json!({"jsonrpc": "2.0", "id": 5, "result": {"applied": false}}));
+        let diagnostics = json!({"uri": "file:///project/a", "diagnostics": [{"message": "b"}]});
+        let publish = json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": diagnostics});
+        program.write(publish.clone());
+        // The answer to this shows that the server's messages before it were read.
+        program.write(json!({"jsonrpc": "2.0", "id": 6, "method": "workspace/workspaceFolders"}));
+        assert_eq!(program.read()["id"], 6);
+
+        let (sender, told) = mpsc::channel();
+        program.told = told;
+        server.hear(Box::new(move |output| drop(sender.send(output))));
+        assert_eq!(program.told(), Output::Running(to_vec(&json!({"capabilities": {"hoverProvider": true}}))));
+        assert_eq!(program.told(), Output::Message(to_vec(&publish)));
+        server.send(to_vec(&open));
+        assert_eq!(program.read(), open);
+        let message = json!({"jsonrpc": "2.0", "method": "$/a", "params": {}});
+        program.write(message.clone());
+        assert_eq!(program.told(), Output::Message(to_vec(&message)));
+    }
+
+    #[test]
     fn stopping_asks_the_server() {
         let (server, mut program) = started();
         server.stop();
@@ -605,7 +717,8 @@ mod tests {
     #[test]
     fn a_program_that_does_not_exist() {
         let (sender, told) = mpsc::channel();
-        let _server = RunningServer::start(config("/no/such/server"), Box::new(move |output| drop(sender.send(output))));
+        let server = RunningServer::start(config("/no/such/server"));
+        server.hear(Box::new(move |output| drop(sender.send(output))));
         let Output::Ended(error) = told.recv_timeout(WAIT).unwrap() else { panic!("it runs") };
         assert!(error.starts_with("The server did not start"), "{error}");
     }

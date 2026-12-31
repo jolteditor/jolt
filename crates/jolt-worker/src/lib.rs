@@ -112,6 +112,8 @@ pub struct Settings {
     pub changes_on_disk: ChangesOnDisk,
     /// How long terminals run without a worker.
     pub terminal_limit: Option<Duration>,
+    /// How long language servers run after the Jolt that used them has left.
+    pub language_servers_kept_for: Duration,
     /// Called after a client has stopped the worker.
     pub stopped: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -126,13 +128,14 @@ pub fn sessions<C: Clock>(
         thread::spawn(terminals::hold_all);
     }
     let of_session = spawn.clone();
-    Sessions::new(clock, spawn, move |pipe| Box::pin(serve(pipe, settings.clone(), of_session.clone())))
+    let language_servers = language_servers::Running::new(settings.language_servers_kept_for);
+    Sessions::new(clock, spawn, move |pipe| Box::pin(serve(pipe, settings.clone(), language_servers.clone(), of_session.clone())))
 }
 
 /// Answers requests until the connection ends, as `jolt_protocol::serve` does.
-async fn serve(pipe: Pipe, settings: Settings, spawn: impl Fn(BoxFuture<'static, ()>)) {
+async fn serve(pipe: Pipe, settings: Settings, language_servers: language_servers::Running, spawn: impl Fn(BoxFuture<'static, ()>)) {
     let projects = folders::Projects::new(settings.changes_on_disk);
-    jolt_protocol::serve(pipe, Arc::new(Worker { projects, settings, ..Default::default() }), spawn).await;
+    jolt_protocol::serve(pipe, Arc::new(Worker { projects, settings, language_servers, ..Default::default() }), spawn).await;
 }
 
 #[derive(Default)]
@@ -183,6 +186,7 @@ impl Answers for Worker {
 
     fn StopWorker(&self, _: StopWorker, _: &Progress) {
         terminals::stop_all();
+        self.language_servers.stop_all();
         if let Some(stopped) = &self.settings.stopped {
             stopped();
         }
@@ -959,7 +963,9 @@ pub(crate) mod tests {
         }
         let (here, there) = pipe();
         let (client, read_answers) = Client::over(here);
-        let worker = std::thread::spawn(|| block_on(serve(there, Settings::default(), |task| _ = std::thread::spawn(|| block_on(task)))));
+        let worker = std::thread::spawn(|| {
+            block_on(serve(there, Settings::default(), Default::default(), |task| _ = std::thread::spawn(|| block_on(task))))
+        });
         let answers = std::thread::spawn(|| block_on(read_answers));
         test(&client, &root);
         // Both end with the last client.

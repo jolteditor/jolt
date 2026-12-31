@@ -24,6 +24,9 @@ const CHECKS_EVERY: Duration = Duration::from_secs(60);
 /// How long the clients have to disconnect when the worker is stopped.
 const LEAVE_WITHIN: Duration = Duration::from_secs(1);
 
+/// How long a language server waits for Jolt to come back, such as after a restart.
+const LANGUAGE_SERVERS_KEPT_FOR: Duration = Duration::from_secs(30 * 60);
+
 /// For tests: the worker ends after that many seconds without a session.
 const WAITS_VARIABLE: &str = "JOLT_WORKER_WAITS";
 
@@ -59,7 +62,7 @@ pub fn run(program: &Path) -> io::Result<()> {
     let spawn = |task: BoxFuture<'static, ()>| _ = thread::spawn(|| block_on(task));
     let (stop, stopped) = mpsc::channel();
     let stopped_by_user = Arc::new(move || _ = stop.send(()));
-    let settings = Settings { stopped: Some(stopped_by_user), ..Settings::default() };
+    let settings = Settings { stopped: Some(stopped_by_user), language_servers_kept_for: LANGUAGE_SERVERS_KEPT_FOR, ..Settings::default() };
     let sessions = jolt_worker::sessions(Timers::start(), settings, spawn);
     let accepting = sessions.clone();
     thread::spawn(move || {
