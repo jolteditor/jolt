@@ -162,8 +162,9 @@ impl CloneDialog {
     }
 
     fn is_url(&self, cx: &App) -> bool {
-        let state = self.typed_repository(cx).and_then(|path| Some(self.inspected.get(&path)?.state));
-        jolt_git::is_clone_url(self.url(cx), matches!(state, Some(FolderState::Empty | FolderState::NotEmpty)))
+        // Without a folder there, `C:\lamp` would be the path `\lamp` on the server `C`. Git takes it for a path too.
+        let Some(path) = self.typed_repository(cx) else { return jolt_git::is_clone_url(self.url(cx)) };
+        self.inspected.get(&path).is_some_and(|folder| matches!(folder.state, FolderState::Empty | FolderState::NotEmpty))
     }
 
     fn url<'a>(&self, cx: &'a App) -> &'a str {
