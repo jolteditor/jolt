@@ -25,6 +25,12 @@ const LOST_AFTER: Duration = Duration::from_secs(20);
 const LOST_AFTER_ASKING: Duration = Duration::from_secs(5);
 /// How long Jolt waits before each try to connect, and before all later ones the last.
 const RETRIES: [u64; 9] = [0, 5, 5, 10, 10, 10, 10, 10, 30];
+
+/// How long to wait before an attempt to connect, after that many that failed.
+pub fn retry_after(attempts: usize) -> Duration {
+    Duration::from_secs(RETRIES[attempts.min(RETRIES.len() - 1)])
+}
+
 /// How long a worker keeps a session without a connection.
 const KEPT_FOR: Duration = Duration::from_secs(3 * 60 * 60);
 /// How much either side keeps while there is no connection. Beyond that the session ends.
@@ -267,7 +273,7 @@ async fn stay_connected<C: Clock>(
         let now = match link.take() {
             Some(link) => link,
             None => {
-                let wait = Duration::from_secs(RETRIES[(*tries).min(RETRIES.len() - 1)]);
+                let wait = retry_after(*tries);
                 *tries += 1;
                 let connecting = async {
                     if !wait.is_zero() {

@@ -3439,6 +3439,7 @@ dependencies = [
  "jolt-git",
  "jolt-icons",
  "jolt-platform",
+ "jolt-remote",
  "jolt-settings",
  "jolt-theme",
  "jolt-ui",
@@ -3629,11 +3630,14 @@ dependencies = [
 name = "jolt-remote"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "jolt-env",
  "jolt-protocol",
  "log",
  "rustix",
  "sha2 0.11.3",
+ "tempfile",
+ "uds_windows",
 ]
 
 [[package]]

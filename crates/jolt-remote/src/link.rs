@@ -1,0 +1,160 @@
+//! Keeps the connection to a server: makes it, makes it again when it drops, and tells how it stands.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use futures::channel::oneshot;
+use futures::future::{Either, select};
+use jolt_protocol::{Clock, Pipe};
+
+use crate::{Connector, Failure, Question, QuestionKind, Server, Step, Stop, lock};
+
+/// How the connection to a server stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum State {
+    /// `again` if there was one that dropped.
+    Connecting {
+        step: Step,
+        again: bool,
+    },
+    Connected,
+    /// It dropped, and couldn't be made again so far. The next attempt comes by itself, or with [`Link::connect_now`].
+    Waiting(Failure),
+    /// There is none, and only [`Link::connect_now`] makes one.
+    Failed(Failure),
+}
+
+/// What hears of a server, on any thread.
+pub trait Listener: Send + Sync + 'static {
+    fn changed(&self, state: State);
+    fn asked(&self, question: Question);
+}
+
+pub struct Link<C> {
+    server: Server,
+    connector: Arc<Connector>,
+    listener: Arc<dyn Listener>,
+    clock: C,
+    now: Mutex<Now>,
+}
+
+#[derive(Default)]
+struct Now {
+    was_connected: bool,
+    /// Stops the attempt that is made.
+    stop: Option<Stop>,
+    /// Ends the wait for the next one.
+    wake: Option<oneshot::Sender<()>>,
+    /// What the user has answered, by the question. It is kept in memory only.
+    passwords: HashMap<String, String>,
+}
+
+impl<C: Clock + Clone> Link<C> {
+    pub fn new(server: Server, connector: Arc<Connector>, listener: Arc<dyn Listener>, clock: C) -> Arc<Self> {
+        Arc::new(Self { server, connector, listener, clock, now: Mutex::default() })
+    }
+
+    /// For [`jolt_protocol::sessions`]: a connection, however long it takes until there is one.
+    pub async fn connect(self: Arc<Self>) -> Option<Pipe> {
+        let mut attempts = 0;
+        loop {
+            let again = lock(&self.now).was_connected;
+            let failure = match self.clone().attempt(again).await {
+                Ok(pipe) => {
+                    lock(&self.now).was_connected = true;
+                    self.listener.changed(State::Connected);
+                    return Some(pipe);
+                }
+                Err(failure) => failure,
+            };
+            let (wake, woken) = oneshot::channel();
+            lock(&self.now).wake = Some(wake);
+            // A name that is wrong stays wrong, and each attempt with a wrong password may be one too many.
+            if again && !is_final(&failure) {
+                self.listener.changed(State::Waiting(failure));
+                attempts += 1;
+                let waiting = self.clock.wait(jolt_protocol::retry_after(attempts));
+                if let Either::Left(_) = select(woken, waiting).await {
+                    attempts = 0;
+                }
+            } else {
+                self.listener.changed(State::Failed(failure));
+                // The link is gone if this isn't sent.
+                woken.await.ok()?;
+                attempts = 0;
+            }
+        }
+    }
+
+    /// Doesn't wait for the next attempt.
+    pub fn connect_now(&self) {
+        if let Some(wake) = lock(&self.now).wake.take() {
+            _ = wake.send(());
+        }
+    }
+
+    /// Ends the attempt that is made. Another comes only with [`Self::connect_now`].
+    pub fn stop(&self) {
+        let stop = lock(&self.now).stop.take();
+        if let Some(stop) = stop {
+            stop.stop();
+        }
+    }
+
+    async fn attempt(self: Arc<Self>, again: bool) -> Result<Pipe, Failure> {
+        let (done, result) = oneshot::channel();
+        let stop = Stop::default();
+        lock(&self.now).stop = Some(stop.clone());
+        thread::spawn(move || {
+            let given = Arc::new(Mutex::new(HashMap::new()));
+            let asked = {
+                let (link, stop, given, used) = (self.clone(), stop.clone(), given.clone(), Mutex::new(HashSet::new()));
+                move |question| link.asked(question, &stop, &given, &used)
+            };
+            let tell = |step| self.listener.changed(State::Connecting { step, again });
+            let connected = self.connector.connect(&self.server, tell, Arc::new(asked), &stop);
+            let mut now = lock(&self.now);
+            now.stop = None;
+            if connected.is_ok() {
+                now.passwords.extend(lock(&given).drain());
+            }
+            drop(now);
+            // Nobody waits for it once the server was removed.
+            drop(done.send(connected));
+        });
+        result.await.unwrap_or(Err(Failure::Stopped))
+    }
+
+    /// Answers a question that was answered in an earlier attempt, and passes on the others.
+    fn asked(&self, question: Question, stop: &Stop, given: &Arc<Mutex<HashMap<String, String>>>, used: &Mutex<HashSet<String>>) {
+        if question.kind == QuestionKind::Password {
+            // What is asked twice was answered wrongly.
+            let is_first = lock(used).insert(question.text.clone());
+            let known = {
+                let mut now = lock(&self.now);
+                if is_first { now.passwords.get(&question.text).cloned() } else { now.passwords.remove(&question.text) }
+            };
+            if let Some(known) = known.filter(|_| is_first) {
+                return question.answer(Some(known));
+            }
+        }
+        let (stop, given, text, kind) = (stop.clone(), given.clone(), question.text.clone(), question.kind);
+        self.listener.asked(question.heard(move |answer| match answer {
+            Some(answer) if kind == QuestionKind::Password => _ = lock(&given).insert(text, answer.to_owned()),
+            // `ssh` would ask again, or try another way.
+            None if kind != QuestionKind::Notice => stop.stop(),
+            _ => {}
+        }));
+    }
+}
+
+/// Whether it makes no sense to try again without the user.
+fn is_final(failure: &Failure) -> bool {
+    match failure {
+        Failure::Refused(complaint) => ["Permission denied", "Host key verification failed", "Too many authentication failures"]
+            .iter()
+            .any(|refusal| complaint.contains(refusal)),
+        Failure::NoSsh(_) | Failure::Unsupported { .. } | Failure::Stopped => true,
+    }
+}

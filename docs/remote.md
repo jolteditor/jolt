@@ -365,8 +365,8 @@ Connecting:
 
 The worker is a static Linux program, so the version of the system's C library doesn't matter.
 
-**What is there now:** the worker's program (`jolt-worker`), Jolt's side of a connection (`jolt-remote`) and the workers in every package.
-Jolt's UI has no servers yet.
+**What is there now:** the worker's program (`jolt-worker`) and Jolt's side of a connection (`jolt-remote`). Jolt's UI has no servers yet.
+The packages are built with the workers, but the linker leaves them out until the UI uses them.
 
 - **The folder of a worker** is `~/.jolt/workers/HASH`, which only the user can open. It has the program, its log and its socket.
 - **The worker has the environment of the user's login shell**, as Jolt has on macOS. `ssh` starts programs with hardly any variables.
@@ -375,6 +375,11 @@ Jolt's UI has no servers yet.
 - **Workers that weren't started for 30 days are deleted** when another one starts.
 - **No folder is trusted** by a worker on a server until Jolt can tell it which are.
 - **What a startup file prints** on the server before the script runs is skipped.
+- **`ssh` starts Jolt for each question** (`SSH_ASKPASS`). That one passes the question through a socket to the Jolt that runs.
+- **Passwords and passphrases are kept until Jolt quits**, once a login with them has worked. One that is asked for a second time in a
+  login was wrong and is forgotten. Codes and other questions of the server are always passed on.
+- **A dropped connection is made again** after 0, 5, 5, 10, 10, 10, 10, 10 and then every 30 seconds. After a refused login, a host key
+  that doesn't fit or a cancelled question, Jolt waits for the user, as it does if the first connection fails.
 - **Messages have their length before them.** One of more than 1 GB ends the connection.
 
 `packaging/worker.sh` builds the workers, with Zig as the compiler of C code for both processors, on a Mac and in CI. The version is in

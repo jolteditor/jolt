@@ -14,8 +14,12 @@ use std::time::{Duration, Instant};
 
 use jolt_protocol::Pipe;
 
+mod link;
+mod questions;
 mod workers;
 
+pub use link::{Link, Listener, State};
+pub use questions::{Question, QuestionKind, answer_ssh};
 pub use workers::{WorkerFile, worker_for};
 
 /// Run by the login shell of the user on the server, which may be any. So it is one line, without single quotes, backslashes and
@@ -126,7 +130,7 @@ fn end(ssh: &mut Child) {
     }
     #[cfg(unix)]
     if let Some(group) = rustix::process::Pid::from_raw(ssh.id() as i32) {
-        drop(rustix::process::kill_process_group(group, rustix::process::Signal::KILL));
+        _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
     }
     drop(jolt_env::kill_tree(ssh));
 }
@@ -139,8 +143,8 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Connector {
     /// The program, `ssh` for that on the `PATH`.
     pub ssh: PathBuf,
-    /// Variables for it, such as what shows its questions.
-    pub environment: Vec<(String, String)>,
+    /// Jolt's own program, which calls [`answer_ssh`].
+    pub asks: PathBuf,
     /// The worker for a system and a processor, as `uname` calls them.
     pub worker: Box<dyn Fn(&str, &str) -> Option<WorkerFile> + Send + Sync>,
 }
@@ -159,7 +163,7 @@ impl Connector {
             command.args(["-p", &port.to_string()]);
         }
         command.args(["--", &server.address, &format!("exec sh -c '{SCRIPT}'")]);
-        command.envs(jolt_env::variables()).envs(self.environment.iter().map(|(name, value)| (name, value)));
+        command.envs(jolt_env::variables());
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         jolt_env::without_console(&mut command);
         #[cfg(unix)]
@@ -168,10 +172,18 @@ impl Connector {
     }
 
     /// Connects to a server, and installs the worker there if it lacks that. This takes as long as the user needs to answer what `ssh`
-    /// asks.
-    pub fn connect(&self, server: &Server, tell: impl Fn(Step), stop: &Stop) -> Result<Pipe, Failure> {
+    /// asks. `asked` hears of that on another thread.
+    pub fn connect(
+        &self,
+        server: &Server,
+        tell: impl Fn(Step),
+        asked: Arc<dyn Fn(Question) + Send + Sync>,
+        stop: &Stop,
+    ) -> Result<Pipe, Failure> {
         tell(Step::LoggingIn);
-        let mut ssh = self.command(server).spawn().map_err(|error| Failure::NoSsh(error.to_string()))?;
+        let listening = questions::Listening::start(asked).map_err(|error| Failure::NoSsh(error.to_string()))?;
+        let mut ssh =
+            self.command(server).envs(listening.variables(&self.asks)).spawn().map_err(|error| Failure::NoSsh(error.to_string()))?;
         let (mut to_server, from_server) = (ssh.stdin.take().expect("it is piped"), ssh.stdout.take().expect("it is piped"));
         let complaints = Complaints::listen(ssh.stderr.take().expect("it is piped"));
         let ssh = Arc::new(Mutex::new(ssh));
@@ -336,7 +348,7 @@ mod tests {
 
     #[test]
     fn an_address_is_no_option() {
-        let connector = Connector { ssh: "ssh".into(), environment: Vec::new(), worker: Box::new(|_, _| None) };
+        let connector = Connector { ssh: "ssh".into(), asks: "jolt".into(), worker: Box::new(|_, _| None) };
         let server = Server { address: "-oProxyCommand=x".into(), port: Some(2222), passes_agent_on: false };
         let command = connector.command(&server);
         let arguments: Vec<_> = command.get_args().map(|argument| argument.to_str().unwrap()).collect();

@@ -40,7 +40,7 @@ impl TestServer {
     }
 
     fn connector(&self) -> Connector {
-        Connector { ssh: self.folder.path().join("ssh"), environment: Vec::new(), worker: Box::new(|_, _| Some(worker())) }
+        Connector { ssh: self.folder.path().join("ssh"), asks: "jolt".into(), worker: Box::new(|_, _| Some(worker())) }
     }
 
     /// The processes that were started as `ssh`, which the worker's connections are by now.
@@ -91,7 +91,8 @@ fn client(test: &TestServer) -> (Client, Arc<AtomicUsize>) {
     let connect = move || {
         let (connector, count) = (connector.clone(), count.clone());
         async move {
-            let pipe = connector.connect(&server(), |_| (), &Stop::default()).inspect_err(|error| eprintln!("{error}")).ok()?;
+            let pipe =
+                connector.connect(&server(), |_| (), Arc::new(drop), &Stop::default()).inspect_err(|error| eprintln!("{error}")).ok()?;
             count.fetch_add(1, Ordering::Relaxed);
             Some(pipe)
         }
@@ -116,7 +117,7 @@ fn a_worker_is_installed_once_and_outlives_its_connections() {
     let steps = RefCell::new(Vec::new());
     let connect = || {
         steps.borrow_mut().clear();
-        connector.connect(&server(), |step| steps.borrow_mut().push(step), &Stop::default()).unwrap()
+        connector.connect(&server(), |step| steps.borrow_mut().push(step), Arc::new(drop), &Stop::default()).unwrap()
     };
     let first = connect();
     let size = steps.borrow().iter().find_map(|step| if let Step::Installing { size, .. } = step { Some(*size) } else { None }).unwrap();
@@ -178,7 +179,7 @@ fn a_session_goes_on_after_its_connection_was_killed() {
 #[test]
 fn what_is_wrong_is_told() {
     let failure = |test: &TestServer, connector: Connector| {
-        let result = connector.connect(&server(), |_| (), &Stop::default());
+        let result = connector.connect(&server(), |_| (), Arc::new(drop), &Stop::default());
         assert!(!test.connections().is_empty());
         result.err().unwrap()
     };
@@ -199,7 +200,7 @@ fn what_is_wrong_is_told() {
     assert_eq!(fs::read_dir(broken.installed()).unwrap().count(), 0);
 
     let missing = Connector { ssh: "/no/ssh".into(), ..broken.connector() };
-    assert!(matches!(missing.connect(&server(), |_| (), &Stop::default()), Err(Failure::NoSsh(_))));
+    assert!(matches!(missing.connect(&server(), |_| (), Arc::new(drop), &Stop::default()), Err(Failure::NoSsh(_))));
 }
 
 #[test]
@@ -212,7 +213,7 @@ fn an_attempt_can_be_stopped() {
         thread::sleep(Duration::from_millis(300));
         stopping.stop();
     });
-    assert_eq!(connector.connect(&server(), |_| (), &stop).err(), Some(Failure::Stopped));
+    assert_eq!(connector.connect(&server(), |_| (), Arc::new(drop), &stop).err(), Some(Failure::Stopped));
     assert!(start.elapsed() < Duration::from_secs(10));
-    assert_eq!(connector.connect(&server(), |_| (), &stop).err(), Some(Failure::Stopped));
+    assert_eq!(connector.connect(&server(), |_| (), Arc::new(drop), &stop).err(), Some(Failure::Stopped));
 }

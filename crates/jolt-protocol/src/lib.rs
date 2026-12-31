@@ -60,7 +60,7 @@ pub use messages::{
 pub use path::{Machine, MachinePath, WorkerPath};
 pub use pipe::{Message, Pipe, delay, drop_after, pipe};
 pub use server::{Heard, Updates, serve};
-pub use session::{Clock, Sessions, sessions};
+pub use session::{Clock, Sessions, retry_after, sessions};
 pub use stream::over;
 pub use timers::Timers;
 

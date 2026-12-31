@@ -7,10 +7,20 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+futures = "0.3"
 jolt-env.workspace = true
 jolt-protocol.workspace = true
 log.workspace = true
 sha2 = "0.11"
+tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }
+
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1"
+
+[[test]]
+name = "questions"
+# It is also the program that `ssh` asks.
+harness = false

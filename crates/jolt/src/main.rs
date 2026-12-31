@@ -29,6 +29,10 @@ use gpui::App;
 use jolt_platform as platform;
 
 fn main() -> ExitCode {
+    // `ssh` has this program ask the user.
+    if let Some(code) = jolt_remote::answer_ssh() {
+        return code;
+    }
     // A copy of this program installs updates.
     if let Some(code) = jolt_update::run_if_asked() {
         return code;
