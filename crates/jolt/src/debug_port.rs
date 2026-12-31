@@ -784,6 +784,8 @@ impl State {
                 }
                 // hierarchy: the Hierarchy tool window's tabs, and what the selected one lists.
                 "hierarchy" => return jolt_workbench::debug_hierarchy(window, cx),
+                // terminal: the Terminal tool window's tabs, and the text and the state of the selected one.
+                "terminal" => return jolt_workbench::debug_terminal(window, cx),
                 // paraminfo [LABEL|START|END;;...]: the parameter info that shows, or what the selected editor says from now on.
                 // occurrences [START,END,WRITTEN;…]: the highlighted usages, or shows these.
                 "occurrences" => {

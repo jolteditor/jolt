@@ -30,6 +30,8 @@ pub struct State {
     pub wheel_is_arrows: bool,
     /// Echo is turned off, as for passwords.
     pub hides_typing: bool,
+    /// The shell runs a program in the foreground.
+    pub runs_program: bool,
 }
 
 /// Line numbers of the scrollback and the screen. Numbers are not reused, except on the alternate screen.

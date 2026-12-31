@@ -110,6 +110,9 @@ done
 # The texts of the Markdown plugin's actions in crates/jolt-actions/src/markdown_actions.xml.
 markdown_bundle=plugins/markdown/core/resources/messages/MarkdownBundle.properties
 copy "$markdown_bundle" "$actions_dst/$markdown_bundle"
+# The texts of the terminal, and of its actions in crates/jolt-actions/src/terminal_actions.xml.
+terminal_bundle=plugins/terminal/resources/messages/TerminalBundle.properties
+copy "$terminal_bundle" "$actions_dst/$terminal_bundle"
 # The keymaps of the platform and of the keymap plugins IntelliJ IDEA Community bundles.
 for keymaps in platform/platform-resources/src/keymaps plugins/keymaps/{eclipse,netbeans5.6,visual-studio}-keymap/resources/keymaps; do
   git -C "$upstream" ls-tree HEAD --name-only -- "$keymaps/" | while read -r keymap; do

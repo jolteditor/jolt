@@ -112,6 +112,7 @@ impl Field<wire::TerminalState> for State {
             mouse: self.mouse.into_wire(),
             wheel_is_arrows: self.wheel_is_arrows,
             hides_typing: self.hides_typing,
+            runs_program: self.runs_program,
         }
     }
 
@@ -126,6 +127,7 @@ impl Field<wire::TerminalState> for State {
             mouse: MouseTracking::from_wire(wire.mouse).unwrap_or_default(),
             wheel_is_arrows: wire.wheel_is_arrows,
             hides_typing: wire.hides_typing,
+            runs_program: wire.runs_program,
         })
     }
 }
@@ -376,6 +378,7 @@ impl Field<wire::TerminalInput> for TerminalInput {
             Self::Look(look) => Kind::Look(look.into_wire()),
             Self::WantLines(lines) => Kind::WantLines(range(lines)),
             Self::Updated => Kind::Updated(wire::Nothing {}),
+            Self::Clear => Kind::Clear(wire::Nothing {}),
         };
         wire::TerminalInput { kind: Some(kind) }
     }
@@ -391,6 +394,7 @@ impl Field<wire::TerminalInput> for TerminalInput {
             Kind::Look(look) => Self::Look(Field::from_wire(look)?),
             Kind::WantLines(lines) => Self::WantLines(lines.start..lines.end),
             Kind::Updated(wire::Nothing {}) => Self::Updated,
+            Kind::Clear(wire::Nothing {}) => Self::Clear,
         })
     }
 }

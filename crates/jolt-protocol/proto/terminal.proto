@@ -89,6 +89,8 @@ message TerminalInput {
     TerminalLineRange want_lines = 7;
     // The client has processed the last TerminalUpdate. The next one is only sent after this.
     Nothing updated = 8;
+    // Deletes the scrollback and the screen, except on the alternate screen.
+    Nothing clear = 9;
   }
 }
 

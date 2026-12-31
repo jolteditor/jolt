@@ -106,6 +106,8 @@ pub enum TerminalInput {
     Focus(bool),
     Resize(TerminalSize),
     Look(TerminalLook),
+    /// Deletes the scrollback and the screen, except on the alternate screen.
+    Clear,
     /// Requests lines of the scrollback.
     WantLines(Range<u64>),
     /// The last [`TerminalOutput::Update`] was processed. The next one is only sent after this.

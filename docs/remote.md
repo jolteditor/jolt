@@ -673,7 +673,7 @@ Each step, and each feature in the second, is merged once it works.
 5. **Terminal tool window**, local and remote. Done when a terminal survives a drop, a restart of Jolt and an update. In parts:
    1. The emulator and its wrapper.
    2. Lines, their messages and holders, with the measurements. Done, except on Windows.
-   3. The tool window: drawing, keys, mouse, tabs, scrolling, selection, search.
+   3. The tool window: drawing, keys, mouse, tabs, scrolling and selection. Done. Next: search and renaming.
    4. Typing on slow connections, links, and what the shell reports about commands.
 6. **Runs and forwarded ports.**
 

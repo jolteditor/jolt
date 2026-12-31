@@ -68,6 +68,12 @@ impl Pty {
             .is_ok_and(|modes| modes.local_modes.contains(LocalModes::ICANON) && !modes.local_modes.contains(LocalModes::ECHO))
     }
 
+    /// Whether the shell runs a program in the foreground.
+    pub fn runs_program(&self, shell: u32) -> bool {
+        let foreground = rustix::termios::tcgetpgrp(&self.0).ok();
+        foreground.is_some_and(|foreground| i32::try_from(shell).ok().and_then(Pid::from_raw) != Some(foreground))
+    }
+
     /// Ends the shell and the program in the foreground, with their child processes. Those that are still running after `within` are killed.
     pub fn end_programs(&self, shell: u32, within: Duration) {
         let shell = i32::try_from(shell).ok().and_then(Pid::from_raw);

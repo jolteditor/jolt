@@ -131,6 +131,7 @@ impl Workbench {
         match tool {
             layout::FIND => of(&self.usage_views, cx),
             layout::HIERARCHY => of(&self.hierarchy_views, cx),
+            layout::TERMINAL => of(&self.terminals, cx),
             layout::CHANGES => of(&self.changes_window, cx),
             layout::REPOSITORIES => of(&self.repository_browsers, cx),
             layout::PROBLEMS => self.problems_header_tabs(cx),
@@ -144,6 +145,7 @@ impl Workbench {
         match tool {
             layout::FIND => Some(&self.usage_views.read(cx).contents().strip),
             layout::HIERARCHY => Some(&self.hierarchy_views.read(cx).contents().strip),
+            layout::TERMINAL => Some(&self.terminals.read(cx).contents().strip),
             layout::CHANGES => Some(&self.changes_window.read(cx).contents().strip),
             layout::REPOSITORIES => Some(&self.repository_browsers.read(cx).contents().strip),
             layout::PROBLEMS => Some(&self.problems_tab_strip),
@@ -157,6 +159,7 @@ impl Workbench {
         match tool {
             layout::FIND => self.usage_views.update(cx, |views, cx| views.select(index, cx)),
             layout::HIERARCHY => self.hierarchy_views.update(cx, |views, cx| views.select(index, cx)),
+            layout::TERMINAL => self.terminals.update(cx, |views, cx| views.select(index, cx)),
             layout::CHANGES => self.changes_window.update(cx, |views, cx| views.select(index, cx)),
             layout::REPOSITORIES => self.repository_browsers.update(cx, |views, cx| views.select(index, cx)),
             layout::PROBLEMS => self.select_problems_tab(index, cx),
@@ -277,6 +280,7 @@ impl Workbench {
             _ => match tool {
                 layout::FIND => perform(&self.usage_views, index, action, cx),
                 layout::HIERARCHY => perform(&self.hierarchy_views, index, action, cx),
+                layout::TERMINAL => perform(&self.terminals, index, action, cx),
                 layout::CHANGES => perform(&self.changes_window, index, action, cx),
                 layout::REPOSITORIES => perform(&self.repository_browsers, index, action, cx),
                 VCS_TOOL_WINDOW => self.perform_on_vcs_tab(index, action, window, cx),

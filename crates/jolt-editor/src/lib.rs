@@ -39,7 +39,7 @@ pub mod replacement;
 mod rich_copy;
 mod search_bar;
 pub mod search_context;
-mod selection_outline;
+pub mod selection_outline;
 pub mod settings;
 mod smart_keys;
 mod special_characters;

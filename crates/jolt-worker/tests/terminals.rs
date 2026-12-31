@@ -72,6 +72,11 @@ impl Terminal {
         self.speaker.say(TerminalInput::Paste(format!("{line}\n")));
     }
 
+    /// Whether a command has written this. Its first line can be after the prompt.
+    fn has_output(&self, text: &str) -> bool {
+        self.lines().iter().any(|line| line.strip_prefix("$ ").unwrap_or(line) == text)
+    }
+
     fn press_ctrl_c(&self) {
         let event = KeyEvent { modifiers: Modifiers::CONTROL, unshifted: Some('c'), ..KeyEvent::typed(Key::C, "") };
         self.speaker.say(TerminalInput::Key(event));
@@ -98,7 +103,7 @@ impl Terminal {
     fn wait_until(&mut self, is_so: impl Fn(&Self) -> bool) {
         let until = Instant::now() + PATIENCE;
         while !is_so(self) {
-            assert!(Instant::now() < until, "it didn't happen: {:#?}", self.lines());
+            assert!(Instant::now() < until, "it didn't happen: {:#?} {:?}", self.lines(), self.shown.state);
             let Some(output) = self.received.next_now() else {
                 thread::sleep(Duration::from_millis(1));
                 continue;
@@ -140,11 +145,15 @@ fn a_shell_runs_and_exits() {
     terminal.enter(r"printf '\033]52;c;Y29waWVk\007\007'");
     terminal.wait_until(|terminal| terminal.copied.as_deref() == Some("copied") && terminal.bells == 1);
 
-    // `cat` leaves editing the line to the system.
-    terminal.enter("stty -echo; cat; stty echo");
-    terminal.wait_until(|terminal| terminal.shown.state.hides_typing);
+    terminal.speaker.say(TerminalInput::Clear);
+    terminal.wait_until(|terminal| !terminal.lines().contains(&"30 100") && !terminal.shown.state.runs_program);
+
+    // `cat` leaves editing the line to the system. The echo is turned off long after the last output.
+    terminal.enter("sh -c 'sleep 0.3; stty -echo; exec cat'");
+    terminal.wait_until(|terminal| terminal.shown.state.hides_typing && terminal.shown.state.runs_program);
     terminal.press_ctrl_c();
-    terminal.wait_until(|terminal| !terminal.shown.state.hides_typing);
+    terminal.enter("stty echo");
+    terminal.wait_until(|terminal| !terminal.shown.state.hides_typing && !terminal.shown.state.runs_program);
 
     terminal.enter("exit 3");
     terminal.wait_until(|terminal| terminal.exited == Some(Some(3)));
@@ -201,7 +210,7 @@ fn much_output_is_skipped() {
     let start = Instant::now();
     terminal.press_ctrl_c();
     terminal.enter("echo stopped");
-    terminal.wait_for("stopped");
+    terminal.wait_until(|terminal| terminal.has_output("stopped"));
     assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
     let end = terminal.shown.extent().end;
 
@@ -213,7 +222,7 @@ fn much_output_is_skipped() {
     stuck.speaker.say(TerminalInput::Updated);
     stuck.wait_until(|stuck| stuck.shown.extent().end == end);
     assert_eq!(stuck.updates, 2);
-    assert!(stuck.lines().contains(&"stopped"));
+    assert!(stuck.has_output("stopped"));
 }
 
 #[test]

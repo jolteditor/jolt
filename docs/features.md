@@ -4149,7 +4149,7 @@ What the language servers tell about a declaration, in a row of its own above it
   - Keys: 1 to 9, 0, then letters choose; Left and Escape go back a step. A click elsewhere closes all steps.
   - Select Opened File, the Project view's button, goes to a scope that has the file; it hides while the view follows the editor.
     Select File in Project View from Search Everywhere.
-- **Missing:** Terminal, which Jolt doesn't have as a tool window yet (marked). IntelliJ also lists Coverage,
+- **Missing:** Open In | Terminal (marked). IntelliJ also lists Coverage,
   Project Structure and Maven, from Java's plugins.
 - **Checked:** against the reference, light: both popups and their steps (sizes, places, pixels) for an untracked and a changed
   file and a folder, from the editor, the Project view and the Commit window; where Project View, Navigation Bar, Commit and
@@ -6336,13 +6336,33 @@ Apache 2.0.
 
 ## Terminal (`plugins/terminal`)
 
-There is no tool window yet. The worker can run shells, see "Terminals and runs" in `docs/remote.md`.
+The terminals run in processes of the worker, see "Terminals and runs" in `docs/remote.md`. The tool window is the same for projects on
+this computer and on servers (`crates/jolt-workbench/src/terminal`).
 
-- **Works** (without UI): starting the user's shell in a folder; keys, mouse, paste, focus and resizing; copying with OSC 52, the bell,
-  title and progress; the scrollback, also after connecting again; several clients for one terminal; closing with all programs.
-- **Checked** by tests on macOS, with the worker's program and `sh`.
-- **Missing:** the tool window with its settings (shell path, start directory, environment variables); shell integration; links; Windows;
-  the systemd service for servers that end a user's programs at logout; the memory of terminals in the usage of a project.
+- **Works:**
+  - Tabs with the user's shell in the project's folder. New Tab, closing tabs and their menu; the question before a running program is
+    terminated. Opening the tool window without tabs starts a terminal.
+  - Terminals keep running when the project or Jolt is closed. The project shows them again as tabs when it is opened.
+  - Colors (16, 256 and RGB) with IntelliJ's minimum contrast, bold, faint, italic, inverse, the kinds of underlines, struck-through text,
+    wide characters, input methods and dead keys. The shape, color and blinking of the cursor.
+  - Keys as IntelliJ sends them, with the IDE's shortcuts that it allows in terminals. The mouse and the wheel in programs that ask for them.
+  - Scrolling by the wheel, the scroll bar, lines and pages; the text follows the output unless it is scrolled up. Older lines are loaded
+    from the server when they are shown.
+  - Selecting by dragging, words, lines and everything. Copy, Paste, Paste from History, Clear Terminal, the context menu.
+  - Copying with OSC 52, the bell, pasting as one text where the shell supports it.
+- **Checked** against the reference, light and dark: a sample of colors, styles, wrapped lines, box drawing and wide characters, pixel by
+  pixel but for the edges of letters. In Jolt only: vim, `yes`, resizing, scrolling, selecting, the menu, the question, restarting Jolt
+  with several terminals, native key events. By tests on macOS and Linux: the worker's side with `sh`.
+- **Differs from IntelliJ:** struck-through, curly, double and dotted lines are drawn, where IntelliJ draws none or a plain one; hidden text is
+  hidden; after the tool window got higher, older lines fill it, where IntelliJ leaves empty space.
+- **Missing:**
+  - Find and Rename Session.
+  - The chevron with other shells; splitting; moving tabs, also into the editor; Switch Focus to Editor.
+  - Shell integration: the lines between commands, the running command as the tab's name, completion. Titles that programs set.
+  - Links; dropping files; rectangular selection; moving the cursor by a click; typing on slow connections.
+  - The settings page. Its defaults are used. Copy on selection and Option as Meta are off.
+  - Key releases and the Super modifier for programs with the Kitty protocol.
+  - Windows; the systemd service for servers that end a user's programs at logout; the memory of terminals in the usage of a project.
 
 ## Other bundled plugins
 

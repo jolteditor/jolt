@@ -3838,6 +3838,7 @@ dependencies = [
  "jolt-remote",
  "jolt-settings",
  "jolt-syntax",
+ "jolt-terminal",
  "jolt-text",
  "jolt-theme",
  "jolt-ui",

@@ -168,6 +168,7 @@ mod table_properties;
 mod tag_dialog;
 mod target_chooser;
 mod target_popup;
+pub mod terminal;
 #[cfg(test)]
 mod test_support;
 mod tool_window;
@@ -218,6 +219,7 @@ pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
     vec![
         (jolt_ui::list_selection::SCROLLING_KEY_CONTEXT, jolt_ui::list_selection::ACTIONS.iter().map(|(id, _)| *id).collect()),
         ("ChangesTree > Tree", changes_tree::ACTIONS_BELOW_THE_TREE.to_vec()),
+        (terminal::KEY_CONTEXT, terminal::ACTIONS.to_vec()),
         (jolt_ui::tree::KEY_CONTEXT, jolt_ui::tree::ACTIONS.to_vec()),
         (jolt_ui::tree::ERROR_STRIPES_KEY_CONTEXT, jolt_ui::tree::ERROR_ACTIONS.to_vec()),
         (jolt_ui::jb_list::KEY_CONTEXT, jolt_ui::jb_list::ACTIONS.iter().map(|(id, _)| *id).collect()),
@@ -867,6 +869,16 @@ pub fn debug_hierarchy(window: &mut gpui::Window, cx: &mut App) -> Result<String
     let views = workbench.read(cx).hierarchy_views.read(cx).contents();
     let tabs: Vec<_> = views.tabs.iter().map(|tab| serde_json::json!([tab.title.as_ref(), tab.pinned])).collect();
     let shown = views.selected().map(|tab| tab.view.read(cx).describe(cx));
+    Ok(serde_json::json!({ "tabs": tabs, "selected": views.selected, "shown": shown }).to_string())
+}
+
+/// For the debug port: the Terminal tool window's tabs, and the text and the state of the selected one.
+pub fn debug_terminal(window: &mut gpui::Window, cx: &mut App) -> Result<String, String> {
+    use contents::ContentManager as _;
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
+    let views = workbench.read(cx).terminals.read(cx).contents();
+    let tabs: Vec<_> = views.tabs.iter().map(|tab| tab.title.as_ref()).collect();
+    let shown = views.selected().map(|tab| tab.view.read(cx).describe());
     Ok(serde_json::json!({ "tabs": tabs, "selected": views.selected, "shown": shown }).to_string())
 }
 

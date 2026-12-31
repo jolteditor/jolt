@@ -170,6 +170,7 @@ impl Contents {
             mouse: modes.mouse,
             wheel_is_arrows: modes.wheel_is_arrows,
             hides_typing: false,
+            runs_program: false,
         };
         Screen { state, extent, changed_from, cursor, lines }
     }

@@ -24,8 +24,10 @@ const INTERVAL: Duration = Duration::from_millis(20);
 /// How long a program can hold back the screen with mode 2026.
 const HOLDS_AT_MOST: Duration = Duration::from_secs(1);
 
-/// When to check the echo after output. A program can turn it off after it has written its prompt.
-const CHECKS_ECHO_AFTER: Duration = Duration::from_millis(50);
+/// When to check the echo and the foreground program after output, which can change later: a program turns off the echo after its prompt,
+/// or starts slowly. Each further check comes after four times the time.
+const CHECKS_PTY_AFTER: Duration = Duration::from_millis(50);
+const LAST_CHECK_AFTER: Duration = Duration::from_secs(10);
 
 /// How long to wait for the rest of the output after the shell has exited. Its background processes can keep the PTY open.
 const DRAINS_FOR: Duration = Duration::from_millis(500);
@@ -121,8 +123,8 @@ fn start(folder: &Path, id: &str) -> io::Result<(Terminal, Receiver<Event>)> {
         active: None,
         size,
         held_since: None,
-        checks_echo_at: None,
-        hides_typing: false,
+        checks_pty: None,
+        pty_state: (false, false),
         exit: None,
     };
     Ok((terminal, received))
@@ -199,8 +201,10 @@ struct Terminal {
     size: TerminalSize,
     /// Since when a program has held back the screen.
     held_since: Option<Instant>,
-    checks_echo_at: Option<Instant>,
-    hides_typing: bool,
+    /// When, and how long after the check before.
+    checks_pty: Option<(Instant, Duration)>,
+    /// Whether the echo is turned off, and whether the shell runs a program.
+    pty_state: (bool, bool),
     exit: Option<Exit>,
 }
 
@@ -317,7 +321,7 @@ impl Terminal {
             None => output,
         };
         self.write_part(rest);
-        self.checks_echo_at = Some(Instant::now() + CHECKS_ECHO_AFTER);
+        self.checks_pty = Some((Instant::now() + CHECKS_PTY_AFTER, CHECKS_PTY_AFTER));
     }
 
     fn write_part(&mut self, output: &[u8]) {
@@ -377,6 +381,12 @@ impl Terminal {
                 let bytes = self.encode_mouse(&event);
                 self.type_bytes(bytes);
             }
+            // Ported from `GhosttyTerminalSession.handleClearBuffer`. With Ctrl+L, the shell writes its prompt again.
+            TerminalInput::Clear if !self.contents.is_alternate() => {
+                self.write_part(b"\x1b[2J\x1b[3J");
+                self.type_bytes(b"\x0c".into());
+            }
+            TerminalInput::Clear => {}
             TerminalInput::Paste(text) => {
                 self.follow_active(number, true);
                 self.type_bytes(pasted(&text, self.contents.modes().brackets_paste).into());
@@ -426,6 +436,10 @@ impl Terminal {
         self.contents.encode_mouse(event)
     }
 
+    fn read_pty_state(&self) -> (bool, bool) {
+        (self.pty.hides_typing(), self.pty.runs_program(self.shell))
+    }
+
     /// Sends the updates that are due, and returns when to call this again.
     fn send_updates(&mut self, now: Instant) -> Option<Instant> {
         let mut next = self.exit.as_ref().map(|exit| exit.until);
@@ -439,15 +453,16 @@ impl Terminal {
         } else {
             self.held_since = None;
         }
-        if let Some(at) = self.checks_echo_at {
-            if now < at {
-                wake_at(at);
-            } else {
-                self.checks_echo_at = None;
-                if self.pty.hides_typing() != self.hides_typing {
-                    self.version += 1;
-                }
+        if let Some((at, after)) = self.checks_pty
+            && now >= at
+        {
+            self.checks_pty = Some((now + after * 4, after * 4)).filter(|(_, after)| *after <= LAST_CHECK_AFTER);
+            if self.read_pty_state() != self.pty_state {
+                self.version += 1;
             }
+        }
+        if let Some((at, _)) = self.checks_pty {
+            wake_at(at);
         }
 
         let version = self.version;
@@ -459,9 +474,9 @@ impl Terminal {
         if !self.clients.iter().any(|client| has_news(client) && is_due(client)) {
             return next;
         }
-        self.hides_typing = self.pty.hides_typing();
+        self.pty_state = self.read_pty_state();
         let mut screen = self.contents.screen();
-        screen.state.hides_typing = self.hides_typing;
+        (screen.state.hides_typing, screen.state.runs_program) = self.pty_state;
         for client in &mut self.clients {
             if !is_due(client) {
                 client.viewer.skip(&screen);

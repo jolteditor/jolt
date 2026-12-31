@@ -37,6 +37,8 @@ message TerminalState {
   bool wheel_is_arrows = 8;
   // Echo is turned off, as for passwords.
   bool hides_typing = 9;
+  // The shell runs a program in the foreground.
+  bool runs_program = 10;
 }
 
 enum TerminalCursorShape {

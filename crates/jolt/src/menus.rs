@@ -202,13 +202,21 @@ fn install(cx: &mut App) {
     // The tool windows' activation actions (`ActivateToolWindowAction`), which the main menu's
     // dynamic Tool Windows group holds.
     ids.extend(system.keymap.action_ids().filter(|id| id.starts_with("Activate") && id.ends_with("ToolWindow")).map(str::to_owned));
+    // `TerminalEventDispatcher`: in a terminal, most keys go to its program.
+    let outside_terminals = Some(std::rc::Rc::new(
+        gpui::KeyBindingContextPredicate::parse(&format!("!{}", jolt_workbench::terminal::KEY_CONTEXT)).expect("a valid context predicate"),
+    ));
+    let context_of = |id: &str, shortcut: &jolt_actions::Shortcut| {
+        let has_command = cfg!(target_os = "macos") && shortcut.first.meta;
+        if jolt_workbench::terminal::is_allowed(id, has_command) { None } else { outside_terminals.clone() }
+    };
     let mut bindings =
         vec![KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-h", Hide, None), KeyBinding::new("alt-cmd-h", HideOthers, None)];
     for id in ids {
         for shortcut in system.keymap.shortcuts(&id) {
             if has_modifier(shortcut) {
                 let action = PerformAction { id: id.clone().into() };
-                bind(&mut bindings, shortcut, &action, None, cx);
+                bind(&mut bindings, shortcut, &action, context_of(&id, shortcut), cx);
             }
         }
     }
@@ -227,7 +235,7 @@ fn install(cx: &mut App) {
         for shortcut in added {
             let action = PerformAction { id: id.clone().into() };
             if has_modifier(shortcut) && !jolt_editor::ACTIONS.contains(&id.as_str()) {
-                bind(&mut bindings, shortcut, &action, None, cx);
+                bind(&mut bindings, shortcut, &action, context_of(id, shortcut), cx);
             }
             bind(&mut bindings, shortcut, &action, editor_context.clone(), cx);
         }

@@ -3980,3 +3980,18 @@ Where Jolt is meant to differ from IntelliJ today.
 - **Jolt:** the same (`crates/jolt-settings/src/customize_toolbar`, `crates/jolt-actions/src/customization.rs`).
 - **Fork:** move, add and remove buttons in the toolbar itself; select the next row after Remove; keep the default icon to the toolbar;
   remember the changes by ids.
+
+### The place of the text in a terminal
+
+- **IntelliJ** (`TerminalOutputScrollingModelImpl.lastScrollYFloor`): once the text has scrolled, it doesn't scroll back when lines disappear
+  or the last ones get shorter, so there can be empty space below the prompt. The space above the first line and below the last one scrolls
+  with the text.
+- **Jolt:** the same (`crates/jolt-workbench/src/terminal/scrolling.rs`), except after the height changed.
+- **Fork:** keep the last line at the bottom while there are more lines than fit, as most terminals do.
+
+### Shortcuts in a terminal
+
+- **IntelliJ** (`TerminalEventDispatcher`, "Override IDE shortcuts"): a fixed list of actions keeps its shortcuts in a terminal, and the
+  shell gets every other key. What is on the list can't be seen or changed in the settings.
+- **Jolt:** the same (`ALLOWED` in `crates/jolt-workbench/src/terminal/keys.rs`).
+- **Fork:** a check box in the keymap for each action that works in terminals.

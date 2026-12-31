@@ -114,6 +114,9 @@ pub const FIND: &str = "Find";
 /// `ToolWindowId.HIERARCHY`.
 pub const HIERARCHY: &str = "Hierarchy";
 
+/// `TerminalToolWindowFactory.TOOL_WINDOW_ID`.
+pub const TERMINAL: &str = "Terminal";
+
 /// `ToolWindowId.PROBLEMS_VIEW`.
 pub const PROBLEMS: &str = "Problems View";
 
@@ -131,7 +134,8 @@ pub const REPOSITORIES: &str = "Repositories";
 
 /// Whether Jolt has a tool window's content; the others show their empty text.
 pub fn has_content(id: &str) -> bool {
-    let with_content = [PROJECT, "Commit", CHANGES, REPOSITORIES, "Version Control", FIND, HIERARCHY, PROBLEMS, STRUCTURE, BOOKMARKS];
+    let with_content =
+        [PROJECT, "Commit", CHANGES, REPOSITORIES, "Version Control", FIND, HIERARCHY, PROBLEMS, STRUCTURE, BOOKMARKS, TERMINAL];
     with_content.contains(&id)
 }
 
@@ -166,7 +170,7 @@ pub fn default_layout() -> Vec<ToolWindowInfo> {
         ToolWindowInfo::new("Notifications", "Notifications", toolwindows::NOTIFICATIONS, Right).quarter().empty_text("No notifications"),
         ToolWindowInfo::new("Version Control", "Git", toolwindows::VCS, Bottom).empty_text("No commits"),
         ToolWindowInfo::new(PROBLEMS, "Problems", toolwindows::PROBLEMS, Bottom),
-        ToolWindowInfo::new("Terminal", "Terminal", toolwindows::TERMINAL, Bottom),
+        ToolWindowInfo::new(TERMINAL, "Terminal", toolwindows::TERMINAL, Bottom),
         ToolWindowInfo::new("Services", "Services", toolwindows::SERVICES, Bottom).empty_text("No services configured"),
         // The platform's tool windows without a stripe button until shown.
         // `secondary` in `intellij.platform.bookmarks.xml`.

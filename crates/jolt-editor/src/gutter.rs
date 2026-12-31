@@ -203,6 +203,12 @@ impl GutterLayout {
     }
 }
 
+/// The width of the gutter of an editor that isn't a file's, without line numbers, icons and folding: the empty annotations' area
+/// and the extra right free painters'.
+pub fn bare_width(scale: GutterScale) -> f32 {
+    scale.gaps.empty_annotations + right_areas(scale).1 + LAST_GAP
+}
+
 impl GutterLayout {
     /// Where the extra right free painters area starts (`getExtraLineMarkerFreePaintersAreaOffset`),
     /// before its 1-pixel gap at the gutter's right edge.

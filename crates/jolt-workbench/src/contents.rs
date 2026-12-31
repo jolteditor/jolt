@@ -75,14 +75,21 @@ pub(crate) trait ContentManager: Sized + 'static {
     }
 
     fn close(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.close_now(index, cx);
+    }
+
+    fn close_now(&mut self, index: usize, cx: &mut Context<Self>) {
         if index >= self.contents().tabs.len() {
             return;
         }
         let tab = self.contents_mut().remove(index);
+        let view = tab.view.clone();
         self.closed(tab, cx);
         if self.contents().tabs.is_empty() {
             self.emptied(cx);
         }
+        // Kept until the frame has handled the events, which looks whether the focus was in the tab.
+        cx.defer(move |_| drop(view));
         cx.notify();
     }
 

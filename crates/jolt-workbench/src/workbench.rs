@@ -79,6 +79,7 @@ use crate::changes_window::ChangesWindow;
 use crate::contents::ContentManager as _;
 use crate::hierarchy_view::HierarchyViews;
 use crate::repository_browser::RepositoryBrowsers;
+use crate::terminal::TerminalViews;
 use crate::usage_view::UsageViewEvent;
 use crate::usage_view::contents::{UsageViews, UsageViewsEvent};
 
@@ -108,6 +109,7 @@ mod log_tabs;
 pub(crate) mod menu;
 pub(crate) mod modal_progress;
 mod navigation_bar;
+mod terminals;
 use navigation_bar::{choose_nav_bar_option, nav_bar_option};
 use received_commits::Received;
 mod window_actions;
@@ -265,6 +267,9 @@ pub struct Workbench {
     /// The Find tool window's tabs.
     usage_views: Entity<UsageViews>,
     pub(crate) hierarchy_views: Entity<HierarchyViews>,
+    pub(crate) terminals: Entity<TerminalViews>,
+    /// Terminals to ask about before their tabs are closed, one after the other.
+    terminals_to_close: Vec<Entity<crate::terminal::TerminalView>>,
     pub(crate) changes_window: Entity<ChangesWindow>,
     pub(crate) repository_browsers: Entity<RepositoryBrowsers>,
     /// Recent Files or the Switcher, while it shows.
@@ -530,6 +535,9 @@ impl Workbench {
         let hierarchy_views = cx.new(|cx| HierarchyViews::new(&root, cx));
         cx.observe(&hierarchy_views, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&hierarchy_views, window, Self::hierarchy_views_event).detach();
+        let terminals = cx.new(|cx| TerminalViews::new(&root, window, cx));
+        cx.observe(&terminals, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&terminals, window, Self::terminals_event).detach();
         let changes_window = cx.new(|cx| ChangesWindow::new(&root, cx));
         cx.observe(&changes_window, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&changes_window, window, Self::changes_window_event).detach();
@@ -839,6 +847,8 @@ impl Workbench {
             got_it_tooltips: cx.new(|cx| jolt_ui::got_it_tooltip::GotItTooltips::new(window, cx)),
             usage_views,
             hierarchy_views,
+            terminals,
+            terminals_to_close: Vec::new(),
             changes_window,
             repository_browsers,
             switcher: None,
@@ -873,6 +883,7 @@ impl Workbench {
             ],
         };
         workbench.restore_layout(window, cx);
+        workbench.start_shown_terminal(window, cx);
         workbench.read_branch(cx);
         workbench
     }
@@ -3940,6 +3951,8 @@ impl Workbench {
             self.usage_views.read(cx).focus_handle(cx)
         } else if id == layout::HIERARCHY {
             self.hierarchy_views.read(cx).focus_handle(cx)
+        } else if id == layout::TERMINAL {
+            self.terminals.read(cx).focus_handle(cx)
         } else if id == layout::CHANGES {
             self.changes_window.read(cx).focus_handle(cx)
         } else if id == layout::REPOSITORIES {
@@ -4011,6 +4024,9 @@ impl Workbench {
         }
         if id == "Version Control" && !target.visible {
             self.log_view.update(cx, |view, cx| view.refresh(cx));
+        }
+        if id == layout::TERMINAL {
+            self.terminals.update(cx, |terminals, cx| terminals.shown(window, cx));
         }
         if target.floating {
             if let Some(tw) = self.tool_windows.iter_mut().find(|tw| tw.id == id) {
@@ -4300,6 +4316,22 @@ impl Workbench {
                     .when(id == layout::HIERARCHY, |header| {
                         header.child(self.content_tabs(layout::HIERARCHY, &self.hierarchy_views, active, cx))
                     })
+                    .when(id == layout::TERMINAL && off.is_none(), |header| {
+                        header.child(self.content_tabs(layout::TERMINAL, &self.terminals, active, cx)).child(
+                            div()
+                                .flex_none()
+                                .when(!icons_visible, |d| d.hidden())
+                                .self_start()
+                                .mt(((header_height - button_size) / 2.).floor())
+                                .child(
+                                    ActionButton::new("terminal-new-tab", general::ADD)
+                                        .action("Terminal.NewTab", Some(TOOLWINDOW_TITLE))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.terminals.update(cx, |terminals, cx| terminals.new_tab(window, cx));
+                                        })),
+                                ),
+                        )
+                    })
                     .when(id == layout::CHANGES, |header| {
                         // `IslandsUICustomization.getTabLayoutStart` without the title.
                         const TAB_LAYOUT_START: Pixels = px(4.);
@@ -4474,6 +4506,8 @@ impl Workbench {
             self.usage_views.clone().into_any_element()
         } else if id == layout::HIERARCHY {
             self.hierarchy_views.clone().into_any_element()
+        } else if id == layout::TERMINAL {
+            self.terminals.clone().into_any_element()
         } else if id == layout::CHANGES {
             self.changes_window.clone().into_any_element()
         } else if id == layout::REPOSITORIES {

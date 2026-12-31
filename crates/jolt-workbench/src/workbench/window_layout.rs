@@ -202,6 +202,7 @@ impl Workbench {
                 self.docked.set_side_weight(new.anchor, new.split, new.side_weight);
             }
         }
+        self.start_shown_terminal(window, cx);
         self.activate_editor(window, cx);
         cx.notify();
     }

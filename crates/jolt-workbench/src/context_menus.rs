@@ -649,6 +649,18 @@ pub(crate) fn hierarchy_menu(context: &FileContext, relation: jolt_lsp::Relation
     })
 }
 
+/// The popup menu of a terminal (`TerminalEditorFactory`).
+pub(crate) fn terminal_menu(is_enabled: &dyn Fn(&str) -> bool, cx: &App) -> Vec<MenuEntry> {
+    const GROUP: &str = "Terminal.ReworkedTerminalContextMenu";
+    present(ActionGroups::entries_at(GROUP, GROUP, cx), &|item| {
+        let id = item.id.clone();
+        if id.as_ref() != "Terminal.Find" {
+            item.set_enabled(is_enabled(&id) || id.as_ref() == "Terminal.PasteFromHistory");
+        }
+        true
+    })
+}
+
 /// EditorImpl.DefaultPopupHandler uses EditorPopupMenu with ActionPlaces.EDITOR_POPUP.
 /// The generic inspection popup uses a different place, which always shows Cut and Copy.
 /// The editor's popup menu (`EditorPopupMenu`), and the ids of its file actions (the version
