@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::predictions::Predictions;
 use crate::{Blocks, Cursor, CursorLook, Found, Line, MouseTracking, NewBlocks, Progress, Size};
 
 /// The number of scrollback lines sent without a request.
@@ -259,11 +260,13 @@ impl Sent {
 #[derive(Clone, Debug, Default)]
 pub struct Shown {
     pub state: State,
-    pub cursor: Cursor,
+    /// The received one.
+    pub(crate) cursor: Cursor,
     /// Of the main screen.
     pub blocks: Blocks,
     main: Lines,
     alternate: Lines,
+    pub(crate) predictions: Predictions,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -286,7 +289,7 @@ impl Shown {
         self.lines().extent
     }
 
-    pub fn line(&self, number: u64) -> Option<&Arc<Line>> {
+    pub(crate) fn received_line(&self, number: u64) -> Option<&Arc<Line>> {
         self.lines().lines.get(&number)
     }
 

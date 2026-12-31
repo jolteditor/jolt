@@ -106,7 +106,14 @@ message TerminalInput {
     TerminalQuery search = 10;
     // The new name of the terminal.
     string rename = 11;
+    // Looks for paths of existing files in a line, and sends TerminalFileLinks.
+    TerminalLineText find_files = 12;
   }
+}
+
+message TerminalLineText {
+  uint64 line = 1;
+  string text = 2;
 }
 
 message TerminalQuery {
@@ -125,7 +132,25 @@ message TerminalOutput {
     TerminalExit exited = 4;
     // There is no such terminal. This is the last message.
     Nothing missing = 5;
+    // The answer to `find_files`.
+    TerminalFileLinks files = 6;
   }
+}
+
+message TerminalFileLinks {
+  uint64 line = 1;
+  repeated TerminalFileLink links = 2;
+}
+
+// The path of a file or folder in a line of the terminal. The offsets are in bytes.
+message TerminalFileLink {
+  uint32 start = 1;
+  uint32 end = 2;
+  Path path = 3;
+  bool is_folder = 4;
+  // Counted from 1, or 0 if there is no position after the path.
+  uint32 line = 5;
+  uint32 column = 6;
 }
 
 // The program sets the clipboard, or clears it if there is no text.

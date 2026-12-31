@@ -17,9 +17,9 @@ use std::time::Duration;
 
 use gpui::{
     App, AppContext as _, Bounds, ContentMask, Context, CursorStyle, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    FontStyle, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton as Button, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent, ShapedLine, SharedString, Styled as _, Subscription, Task, TextAlign,
-    TextRun, UTF16Selection, Window, canvas, div, fill, point, px, size,
+    FontStyle, FontWeight, Hitbox, HitboxBehavior, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton as Button,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent, ShapedLine, SharedString, Styled as _,
+    Subscription, Task, TextAlign, TextRun, UTF16Selection, Window, canvas, div, fill, point, px, size,
 };
 use jolt_editor::gutter::{self, GutterGaps, GutterScale};
 use jolt_editor::metrics::{EditorMetrics, Spacing};
@@ -28,7 +28,7 @@ use jolt_editor::settings::EditorSettings;
 use jolt_protocol::{ShowTerminal, Speaker, StartTerminal, TerminalInput, TerminalLook, TerminalOutput, TerminalSize, TerminalStarted};
 use jolt_terminal::{
     CellSize, CellStyle, CursorLook, CursorShape, Key, KeyAction, KeyEvent, Line, Modifiers, MouseAction, MouseButton, MouseEvent,
-    MouseTracking, Rgb, Shown, Size, State, Underline, Update,
+    MouseTracking, Rgb, Shown, Size, State, Typed, Underline, Update,
 };
 use jolt_theme::EditorColorsScheme;
 use jolt_ui::scrollbar::{self, Axis, ScrollRange, Scrollbar};
@@ -39,6 +39,7 @@ use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 use jolt_util::strings::shorten_text_with_ellipsis;
 
 use super::keys;
+use super::links::{Links, Looks, Target};
 use super::palette::{self, Palette};
 use super::rows::{Place, Rows};
 use super::scrolling::{Content, Scrolling};
@@ -63,6 +64,8 @@ pub(crate) enum TerminalEvent {
     NewTab,
     Close,
     ContextMenu(gpui::Point<Pixels>),
+    /// A link was opened that leads to a file or a folder.
+    Open(Target),
     /// The terminal has another name.
     Renamed,
     /// An action on the tab, or one that leaves the terminal.
@@ -77,7 +80,7 @@ pub(crate) enum Source {
 }
 
 pub(crate) struct TerminalView {
-    root: MachinePathBuf,
+    pub(super) root: MachinePathBuf,
     /// The working directory of the shell, or a file in it.
     folder: MachinePathBuf,
     focus_handle: FocusHandle,
@@ -101,8 +104,13 @@ pub(crate) struct TerminalView {
     grid: Grid,
     /// The width of the view.
     width: Pixels,
+    /// The top left of the view in the window.
+    view_origin: gpui::Point<Pixels>,
     pub(super) selection: Option<Selection>,
     pub(super) search: Option<TerminalSearch>,
+    pub(super) links: Links,
+    /// Until a prediction is given up.
+    settles: Option<Task<()>>,
     /// The search was closed while it had the focus.
     takes_focus: bool,
     /// The mouse button that is held down, and what its drag does.
@@ -155,6 +163,8 @@ enum Drag {
         _scroll: Option<Task<()>>,
     },
     Reported(MouseButton),
+    /// A click with the modifier that opens a link.
+    Link,
 }
 
 /// What is painted.
@@ -189,6 +199,7 @@ struct Picture {
     metrics: EditorMetrics,
     font: (SharedString, Pixels),
     cursor: Option<CursorPicture>,
+    hitbox: Hitbox,
 }
 
 struct TextLine {
@@ -251,8 +262,11 @@ impl TerminalView {
             size: None,
             grid: Grid::default(),
             width: px(0.),
+            view_origin: gpui::Point::default(),
             selection: None,
             search: None,
+            links: Links::default(),
+            settles: None,
             takes_focus: false,
             drag: None,
             reported_cell: None,
@@ -341,7 +355,8 @@ impl TerminalView {
             "id": self.id, "error": self.error, "size": [self.shown.state.size.columns, self.shown.state.size.rows],
             "alternate": self.shown.state.is_alternate, "runs program": self.shown.state.runs_program, "title": self.shown.state.title,
             "first": extent.first, "top": extent.top, "lines": lines, "scroll": self.scrolling.y, "follows": self.scrolling.follows,
-            "rows": content.rows, "cursor": [self.shown.cursor.column, self.shown.cursor.row],
+            "rows": content.rows, "links": self.links.describe(),
+            "cursor": [self.shown.cursor().column, self.shown.cursor().row],
             "search": self.search.as_ref().map(TerminalSearch::describe),
             "selection": self.selection.as_ref().map(|selection| selection.text(&self.shown)),
         })
@@ -371,6 +386,7 @@ impl TerminalView {
     }
 
     fn connect(&mut self, cx: &mut Context<Self>) {
+        self.links.reconnected();
         let Some(id) = self.id.clone() else { return };
         let (mut received, speaker) = workers::talk(&self.root, |_| ShowTerminal { id }, cx);
         if let Some(size) = self.size {
@@ -408,6 +424,42 @@ impl TerminalView {
         }
     }
 
+    /// Shows a typed letter before the shell answers, if the connection is slow.
+    fn predict(&mut self, input: &TerminalInput, cx: &mut Context<Self>) {
+        let typed = match input {
+            TerminalInput::Key(event) if event.action == KeyAction::Release => return,
+            TerminalInput::Key(event) => {
+                let is_plain = event.modifiers == Modifiers::NONE || event.modifiers == event.consumed;
+                match event.key {
+                    Key::Backspace if is_plain => Typed::Backspace,
+                    _ if is_plain && !event.text.is_empty() => Typed::Text(&event.text),
+                    _ => Typed::Other,
+                }
+            }
+            _ => Typed::Other,
+        };
+        let line = self.shown.press(typed, cx.background_executor().now());
+        self.rows.update(&self.shown, line);
+        self.settle_later(cx);
+    }
+
+    /// Gives up a prediction that isn't answered in time.
+    fn settle_later(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        self.settles = self.shown.settles_at().map(|at| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(at.saturating_duration_since(now)).await;
+                this.update(cx, |this, cx| {
+                    let line = this.shown.settle(cx.background_executor().now());
+                    this.rows.update(&this.shown, line);
+                    this.settle_later(cx);
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
+    }
+
     fn take(&mut self, output: TerminalOutput, cx: &mut Context<Self>) {
         match output {
             TerminalOutput::Update(update) => self.update(*update, cx),
@@ -420,6 +472,7 @@ impl TerminalView {
                     clipboard::write(text, cx);
                 }
             }
+            TerminalOutput::Files { line, links } => self.take_files(line, links, cx),
             TerminalOutput::Exited(_) | TerminalOutput::Missing => cx.emit(TerminalEvent::Exited),
         }
     }
@@ -447,6 +500,8 @@ impl TerminalView {
             return self.connect(cx);
         }
         self.say(TerminalInput::Updated);
+        changed.extend(self.shown.settle(cx.background_executor().now()));
+        self.settle_later(cx);
         self.rows.update(&self.shown, changed);
         self.block_rows = self.rows.indexes(self.shown.blocks.all().iter().skip(1).map(|block| block.line)).into();
         if was_alternate != self.shown.state.is_alternate {
@@ -474,6 +529,8 @@ impl TerminalView {
         if let Some(found) = found {
             self.take_found(found, cx);
         }
+        self.links.changed();
+        self.update_hovered_link(cx);
         self.show_cursor(cx);
         if self.copies {
             self.copy(cx);
@@ -488,7 +545,7 @@ impl TerminalView {
 
     /// What the scroll position depends on.
     pub(super) fn content(&self) -> Content {
-        let (extent, state, cursor) = (self.shown.extent(), &self.shown.state, self.shown.cursor);
+        let (extent, state, cursor) = (self.shown.extent(), &self.shown.state, self.shown.cursor());
         let screen_top = self.rows.index(Place { line: extent.top, row: extent.rows_above as usize });
         let cursor_row = screen_top + usize::from(cursor.row);
         let is_blank = |number: u64| self.shown.line(number).is_some_and(|line| line.text.trim_end().is_empty());
@@ -508,6 +565,7 @@ impl TerminalView {
     }
 
     fn scroll(&mut self, scroll: impl FnOnce(&mut Scrolling, &Content), cx: &mut Context<Self>) {
+        self.hide_link_hint(cx);
         let content = self.content();
         if !content.is_alternate {
             scroll(&mut self.scrolling, &content);
@@ -518,6 +576,7 @@ impl TerminalView {
     /// Typing scrolls to the cursor and removes the selection.
     fn type_input(&mut self, input: TerminalInput, cx: &mut Context<Self>) {
         self.selection = None;
+        self.predict(&input, cx);
         self.scrolling.follows = true;
         let content = self.content();
         self.follow(&content);
@@ -615,6 +674,7 @@ impl TerminalView {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.hide_link_hint(cx);
         // `CancelSelection` and `CloseSearch`, the first of the escape handlers.
         if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
             if self.selection.take().is_some() {
@@ -673,6 +733,49 @@ impl TerminalView {
         Point { line: place.line, offset: offset_at(line, range, f32::from(relative.x) / self.grid.cell_width) }
     }
 
+    /// The line and the offset of the character under a position in the window.
+    pub(super) fn offset_under(&self, at: gpui::Point<Pixels>) -> Option<(u64, usize)> {
+        let (place, _) = self.row_under(at)?;
+        let line = self.shown.line(place.line)?;
+        let column = f32::from(at.x - self.grid.bounds.left()) / self.grid.cell_width;
+        let cells = cells_of(line, row_range(line, place.row, self.shown.state.size.columns));
+        let cell = cells.iter().find(|cell| cell.column as f32 <= column && column < (cell.column + usize::from(cell.columns)) as f32)?;
+        Some((place.line, cell.range.start))
+    }
+
+    /// The row under a position in the window, and its top.
+    fn row_under(&self, at: gpui::Point<Pixels>) -> Option<(Place, Pixels)> {
+        let (content, bounds) = (self.content(), self.grid.bounds);
+        let y = f32::from(at.y - bounds.top()) + self.scrolling.y;
+        let index = content.row_at(y);
+        let top = content.y(index);
+        let is_inside = bounds.contains(&at) && index < self.rows.count() && (top..top + content.row_height).contains(&y);
+        is_inside.then(|| (self.rows.at(index), bounds.top() + px(top - self.scrolling.y)))
+    }
+
+    /// The columns of a line's range that are in the row under a position, and the top of the row.
+    pub(super) fn columns_in_row(&self, at: gpui::Point<Pixels>, range: &Range<usize>) -> Option<(Range<usize>, Pixels)> {
+        let (place, top) = self.row_under(at)?;
+        let line = self.shown.line(place.line)?;
+        let cells = cells_of(line, row_range(line, place.row, self.shown.state.size.columns));
+        let mut inside = cells.iter().filter(|cell| cell.range.start < range.end && range.start < cell.range.end);
+        let first = inside.next()?;
+        let last = inside.next_back().unwrap_or(first);
+        Some((first.column..last.column + usize::from(last.columns), top))
+    }
+
+    pub(super) fn text_left(&self) -> Pixels {
+        self.grid.bounds.left()
+    }
+
+    pub(super) fn cell_width(&self) -> f32 {
+        self.grid.cell_width
+    }
+
+    pub(super) fn line_height(&self) -> f32 {
+        self.grid.line_height
+    }
+
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // `isFocusedOnPress`
         let is_click = self.has_focus && !event.modifiers.modified();
@@ -684,6 +787,10 @@ impl TerminalView {
             Button::Middle => MouseButton::Middle,
             Button::Navigate(_) => return,
         };
+        if self.press_link(event, cx) {
+            self.drag = Some(Drag::Link);
+            return;
+        }
         self.reported_cell = None;
         if self.report(MouseAction::Press, Some(button), event.position, event.modifiers) {
             self.drag = Some(Drag::Reported(button));
@@ -709,7 +816,10 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn mouse_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+    fn mouse_moved(&mut self, event: &MouseMoveEvent, is_over: bool, cx: &mut Context<Self>) {
+        if event.pressed_button.is_none() {
+            self.move_over_links(is_over.then_some(event.position), event.modifiers, cx);
+        }
         match &self.drag {
             Some(Drag::Selecting { .. }) => self.drag_to(event.position, cx),
             Some(Drag::Reported(button)) => {
@@ -720,7 +830,7 @@ impl TerminalView {
             None if self.shown.state.mouse == MouseTracking::Motion && self.grid.bounds.contains(&event.position) => {
                 self.report(MouseAction::Motion, None, event.position, event.modifiers);
             }
-            None => {}
+            Some(Drag::Link) | None => {}
         }
     }
 
@@ -757,7 +867,7 @@ impl TerminalView {
             Some(Drag::Selecting { is_click, .. }) => {
                 self.selection.take_if(|selection| selection.is_empty());
                 if is_click && self.selection.is_none() {
-                    self.move_cursor_to(event.position);
+                    self.move_cursor_to(event.position, cx);
                 }
                 if let Some(selection) = &self.selection
                     && clipboard::system_selection::EXISTS
@@ -766,12 +876,13 @@ impl TerminalView {
                 }
                 cx.notify();
             }
-            None => {}
+            Some(Drag::Link) | None => {}
         }
+        self.release_link(event, cx);
     }
 
     /// Ported from `installPromptClickHandling`: sends arrow keys that move the cursor to the clicked character of the typed command.
-    fn move_cursor_to(&mut self, at: gpui::Point<Pixels>) {
+    fn move_cursor_to(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
         let (content, extent) = (self.content(), self.shown.extent());
         let relative = at - self.grid.bounds.origin;
         let (y, block) = (f32::from(relative.y) + self.scrolling.y, *self.shown.blocks.active());
@@ -785,7 +896,7 @@ impl TerminalView {
             return;
         }
         let Some(cursor) =
-            self.rows.at(content.screen_top + usize::from(self.shown.cursor.row)).cell(self.shown.cursor.column.into(), columns)
+            self.rows.at(content.screen_top + usize::from(self.shown.cursor().row)).cell(self.shown.cursor().column.into(), columns)
         else {
             return;
         };
@@ -797,7 +908,9 @@ impl TerminalView {
         let keys = keys_between(line, cursor.cell as usize, clicked);
         let key = if keys < 0 { Key::ArrowLeft } else { Key::ArrowRight };
         for _ in 0..keys.unsigned_abs() {
-            self.say(TerminalInput::Key(KeyEvent::typed(key, "")));
+            let input = TerminalInput::Key(KeyEvent::typed(key, ""));
+            self.predict(&input, cx);
+            self.say(input);
         }
     }
 
@@ -882,6 +995,7 @@ impl TerminalView {
                 cx.notify();
             }
         }
+        self.view_origin = bounds.origin;
         let area = size((bounds.size.width - gutter - bar).max(px(0.)), bounds.size.height);
         let bounds = Bounds::new(point(bounds.left() + gutter, bounds.top()), area);
         self.measure(bounds, &metrics, window, cx);
@@ -925,14 +1039,16 @@ impl TerminalView {
             metrics,
             font: (family.clone(), font_size),
             cursor: None,
+            hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal),
         };
         let selected_text = scheme_color("SELECTION_FOREGROUND");
 
         let (first, last) = (content.row_at(self.scrolling.y), content.row_at(self.scrolling.y + content.height));
-        let cursor = self.shown.cursor;
+        let cursor = self.shown.cursor();
         let cursor_row = content.cursor.filter(|_| self.error.is_none() && self.id.is_some());
         let mut missing: Option<Range<u64>> = None;
         let mut colors: HashMap<Rgb, usize> = HashMap::new();
+        let looks = Looks::new(palette::hsla(self.palette.foreground), cx);
         let columns = self.shown.state.size.columns;
         for index in first..=last {
             let place = self.rows.at(index);
@@ -980,7 +1096,18 @@ impl TerminalView {
                         cursor_cell = Some(cell.clone());
                     }
                 }
-                let mut colored: Vec<_> = selected.map(|(part, _)| part).zip(selected_text).into_iter().collect();
+                // The last color of a character is the one that it has.
+                let mut colored = Vec::new();
+                for (link, look) in self.links.looks(place.line, line, &self.root, &looks) {
+                    let part = link.start.max(range.start)..link.end.min(range.end);
+                    if part.start < part.end {
+                        let columns = column_of(part.start)..column_of(part.end);
+                        let line = |(effect, color)| TextLine { row: index, top: row_top, columns, effect, color };
+                        picture.lines.extend(look.effect.map(line));
+                        colored.extend(look.color.map(|color| (part, color)));
+                    }
+                }
+                colored.extend(selected.map(|(part, _)| part).zip(selected_text));
                 for found in self.search.iter().flat_map(|search| search.matches.in_line(place.line)) {
                     let part = found.start.max(range.start)..found.end.min(range.end);
                     if part.start < part.end {
@@ -1032,6 +1159,7 @@ impl TerminalView {
                 picture.errors.push(Bounds::new(point(left, px(top)), size(px(ERROR_LINE_WIDTH), px(bottom - top))));
             }
         }
+        self.links.keep(self.rows.at(first).line..self.rows.at(last).line + 1);
         if let Some(missing) = missing {
             // Some more on both sides, for scrolling.
             let margin = u64::from(self.shown.state.size.rows);
@@ -1058,7 +1186,7 @@ impl TerminalView {
                 return None;
             }
         }
-        let column = cell.map_or(self.shown.cursor.column.into(), |cell| cell.column);
+        let column = cell.map_or(self.shown.cursor().column.into(), |cell| cell.column);
         let (left, right) = (x(column), x(column + cell.map_or(1, |cell| cell.columns.max(1).into())));
         let bounds = Bounds::new(point(px(left), px(top)), size(px(right - left), px(self.grid.line_height)));
         let foreground = cell.map_or(self.palette.foreground, |cell| self.palette.of(&cell.style, false).foreground);
@@ -1080,7 +1208,7 @@ impl TerminalView {
 
     /// Paints again when the cursor's blinking changes it.
     fn keep_blinking(&mut self, cx: &mut Context<Self>) {
-        if !self.has_focus || !self.shown.state.cursor.blinks || !self.shown.cursor.is_visible {
+        if !self.has_focus || !self.shown.state.cursor.blinks || !self.shown.cursor().is_visible {
             self.blink = None;
         } else if self.blink.is_none() {
             let period = EditorSettings::get(cx).blink_period_ms.max(1);
@@ -1141,6 +1269,7 @@ impl TerminalView {
             }
         });
         self.keep_blinking(cx);
+        let hitbox = picture.hitbox;
         if std::mem::take(&mut self.rings) {
             window.play_system_bell();
         }
@@ -1148,11 +1277,16 @@ impl TerminalView {
         // A drag goes on outside.
         window.on_mouse_event({
             let entity = entity.clone();
-            move |event: &MouseMoveEvent, phase, _, cx| {
+            move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase == gpui::DispatchPhase::Bubble {
-                    entity.update(cx, |this, cx| this.mouse_moved(event, cx));
+                    let is_over = hitbox.is_hovered(window);
+                    entity.update(cx, |this, cx| this.mouse_moved(event, is_over, cx));
                 }
             }
+        });
+        window.on_mouse_event({
+            let entity = entity.clone();
+            move |event: &gpui::MouseExitEvent, _, _, cx| entity.update(cx, |this, cx| this.move_over_links(None, event.modifiers, cx))
         });
         window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
             if phase == gpui::DispatchPhase::Bubble {
@@ -1382,7 +1516,13 @@ impl Render for TerminalView {
             move |bounds, picture, window, cx| for_paint.update(cx, |this, cx| this.paint(bounds, picture, window, cx)),
         );
         let search = self.search_component(self.width, cx);
-        let takes_mouse = self.shown.state.mouse != MouseTracking::None;
+        let hint = self.link_hint(cx);
+        let tooltip = self.link_tooltip(self.view_origin);
+        let cursor = match self.shown.state.mouse {
+            _ if self.links.shows_hand() => CursorStyle::PointingHand,
+            MouseTracking::None => CursorStyle::IBeam,
+            _ => CursorStyle::Arrow,
+        };
         let State { is_alternate, .. } = self.shown.state;
         div()
             .size_full()
@@ -1400,7 +1540,10 @@ impl Render for TerminalView {
                     .key_context(keys::KEY_CONTEXT)
                     .track_focus(&self.focus_handle)
                     // `TerminalMouseEventsHandler`: the arrow while the program takes the mouse.
-                    .cursor(if takes_mouse { CursorStyle::Arrow } else { CursorStyle::IBeam })
+                    .cursor(cursor)
+                    .on_modifiers_changed(
+                        cx.listener(|this, event: &gpui::ModifiersChangedEvent, _, cx| this.hold_modifiers(event.modifiers, cx)),
+                    )
                     .on_key_down(cx.listener(Self::key_down))
                     .on_mouse_down(Button::Left, cx.listener(Self::mouse_down))
                     .on_mouse_down(Button::Right, cx.listener(Self::mouse_down))
@@ -1419,6 +1562,8 @@ impl Render for TerminalView {
                     .child(error)
             }))
             .children((!is_alternate).then(|| scrollbar::overlay(&self.scrollbar, Axis::Vertical, false)))
+            .children(tooltip)
+            .children(hint)
             .children(search.map(|search| div().absolute().top_0().right_0().child(search)))
     }
 }
@@ -1465,7 +1610,7 @@ impl EntityInputHandler for TerminalView {
 
     /// Where an input method shows its window.
     fn bounds_for_range(&mut self, _: Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
-        let (content, cursor, grid) = (self.content(), self.shown.cursor, self.grid);
+        let (content, cursor, grid) = (self.content(), self.shown.cursor(), self.grid);
         let row = content.screen_top + usize::from(cursor.row);
         let at = point(px(f32::from(cursor.column) * grid.cell_width), px(content.y(row) - self.scrolling.y));
         Some(Bounds::new(grid.bounds.origin + at, size(px(grid.cell_width), px(grid.line_height))))

@@ -7,6 +7,8 @@
 use gpui::{App, Bounds, FontWeight, Hsla, Pixels, SharedString, Window, fill, point, px, size};
 
 use crate::FontMetrics;
+use jolt_theme::EffectType;
+
 use crate::java2d::{self, Paint, Segment, Stroke, StrokeControl};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +18,20 @@ pub enum Effect {
     WaveUnderscore,
     BoldDottedUnderscore,
     StrikeThrough,
+}
+
+impl Effect {
+    /// `None` for one that isn't a line.
+    pub fn of(effect_type: EffectType) -> Option<Self> {
+        Some(match effect_type {
+            EffectType::LineUnderscore => Self::LineUnderscore,
+            EffectType::BoldLineUnderscore => Self::BoldLineUnderscore,
+            EffectType::WaveUnderscore => Self::WaveUnderscore,
+            EffectType::BoldDottedLine => Self::BoldDottedUnderscore,
+            EffectType::Strikeout => Self::StrikeThrough,
+            EffectType::Boxed | EffectType::Faded => return None,
+        })
+    }
 }
 
 /// The text's font and the space under its baseline.

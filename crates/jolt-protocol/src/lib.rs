@@ -56,9 +56,9 @@ pub use messages::{
     ResolveGitRevision, RestoreGitPaths, RestoreGitTag, RevertGitCommits, RewordGitCommit, RewriteGitCommits, RollBackGitChanges,
     RunGitOperation, RunLanguageServer, SaveFiles, SaveGitStagedFile, SearchEnd, SearchPattern, SearchPosition, SearchScope, SearchedFiles,
     SearchedTexts, ShowGitLog, ShowTerminal, SourceFolder, StartTerminal, StashGitChanges, StopTerminal, StopWorker, TagGitCommit, Talk,
-    TellGitOfFiles, TerminalClipboard, TerminalInfo, TerminalInput, TerminalLook, TerminalOutput, TerminalSize, TerminalStarted, TextFound,
-    ToLanguageServer, ToTerminalProcess, ToggleFilesReadOnly, TrustFolders, UndoGitRewriting, UnsavedText, UnstashGitChanges,
-    UpdateFromGit, UpdateGitBranch, UsagesFound, Watch, WatchDiskChanges, WatchFolders, WatchGitConsole, WatchGitLog,
+    TellGitOfFiles, TerminalClipboard, TerminalFileLink, TerminalInfo, TerminalInput, TerminalLook, TerminalOutput, TerminalSize,
+    TerminalStarted, TextFound, ToLanguageServer, ToTerminalProcess, ToggleFilesReadOnly, TrustFolders, UndoGitRewriting, UnsavedText,
+    UnstashGitChanges, UpdateFromGit, UpdateGitBranch, UsagesFound, Watch, WatchDiskChanges, WatchFolders, WatchGitConsole, WatchGitLog,
 };
 pub use path::{Machine, MachinePath, WorkerPath};
 pub use pipe::{Message, Pipe, delay, drop_after, pipe};

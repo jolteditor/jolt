@@ -1,21 +1,25 @@
 //! The process of a terminal. It runs the shell and the emulator, and sends updates to the clients that are connected.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread;
 use std::time::{Duration, Instant, SystemTime};
+use std::{env, iter, thread};
 
 use jolt_emulator::{Clipboard, Contents, Emulator, Event as Emitted, Options};
 use jolt_protocol::{
-    FromTerminalProcess, StartTerminal, TerminalClipboard, TerminalInfo, TerminalInput, TerminalLook, TerminalOutput, TerminalSize,
-    TerminalStarted, ToTerminalProcess,
+    FromTerminalProcess, StartTerminal, TerminalClipboard, TerminalFileLink, TerminalInfo, TerminalInput, TerminalLook, TerminalOutput,
+    TerminalSize, TerminalStarted, ToTerminalProcess,
 };
 use jolt_terminal::{Key, KeyEvent, MouseAction, MouseButton, MouseEvent, MouseTracking, Viewer};
 
+use jolt_util::machine_path::MachinePath;
+
+use super::links;
 use super::pty::Pty;
 use super::searching::Searching;
 use super::{shell, unix};
@@ -53,7 +57,7 @@ const LEAVES_WITHIN: Duration = Duration::from_secs(5);
 const RELEASES_SCREEN: &[u8] = b"\x1b[?2026l";
 
 /// Sends a message to a client.
-type Send = Box<dyn Fn(FromTerminalProcess) + std::marker::Send>;
+type Send = Arc<dyn Fn(FromTerminalProcess) + std::marker::Send + Sync>;
 
 enum Event {
     Output(Vec<u8>),
@@ -140,6 +144,8 @@ fn start(Arguments { folder, id, limit }: &Arguments) -> io::Result<(Terminal, R
         let code = child.wait().ok().and_then(|status| status.code());
         drop(exits.send(Event::Exited(code)));
     });
+    let (wants_files, wanted_files) = mpsc::channel();
+    thread::spawn(move || find_files(&wanted_files));
     let info = TerminalInfo {
         id: id.clone(),
         project,
@@ -162,6 +168,7 @@ fn start(Arguments { folder, id, limit }: &Arguments) -> io::Result<(Terminal, R
         pty,
         shell,
         typed,
+        wants_files,
         clients: Vec::new(),
         connections: 0,
         limit: *limit,
@@ -208,6 +215,32 @@ fn write(mut pty: File, typed: &Receiver<Vec<u8>>) {
     }
 }
 
+/// A line in which paths of files are looked for.
+struct WantedFiles {
+    client: u64,
+    send: Send,
+    folder: PathBuf,
+    line: u64,
+    text: String,
+}
+
+/// Only answers the last request of each client.
+fn find_files(wanted: &Receiver<WantedFiles>) {
+    while let Ok(first) = wanted.recv() {
+        let last: HashMap<u64, WantedFiles> = iter::once(first).chain(wanted.try_iter()).map(|wanted| (wanted.client, wanted)).collect();
+        for WantedFiles { send, folder, line, text, .. } in last.into_values() {
+            let found = links::find(&text, Some(&folder), env::home_dir().as_deref(), &links::kind_of);
+            let links = found.into_iter().map(|links::Found { range, path, kind, position }| TerminalFileLink {
+                range,
+                path: MachinePath::new(&path).on_machine(),
+                is_folder: kind == links::Kind::Folder,
+                position,
+            });
+            send(FromTerminalProcess::Output(TerminalOutput::Files { line, links: links.collect() }));
+        }
+    }
+}
+
 fn lock(info: &Mutex<TerminalInfo>) -> MutexGuard<'_, TerminalInfo> {
     info.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -225,7 +258,7 @@ fn accept(listener: &UnixListener, describe: &impl Fn() -> TerminalInfo, events:
         thread::spawn(move || {
             while let Ok(message) = pipe.incoming.recv_blocking() {
                 let event = match ToTerminalProcess::decoded(&message) {
-                    Some(ToTerminalProcess::Show) => Event::Shows(number, Box::new(send.clone())),
+                    Some(ToTerminalProcess::Show) => Event::Shows(number, Arc::new(send.clone())),
                     Some(ToTerminalProcess::Input(input)) => Event::Input(number, input),
                     Some(ToTerminalProcess::Stop) => Event::Stop,
                     // From a newer worker.
@@ -248,6 +281,8 @@ struct Terminal {
     shell: u32,
     /// Written to the PTY by another thread.
     typed: Sender<Vec<u8>>,
+    /// Another thread looks them up, as a file system can be slow.
+    wants_files: Sender<WantedFiles>,
     clients: Vec<Client>,
     /// Also those that don't show the output, with which a worker keeps the terminal running.
     connections: usize,
@@ -469,6 +504,12 @@ impl Terminal {
             TerminalInput::Rename(name) => {
                 lock(&self.info).name = name;
                 self.version += 1;
+            }
+            TerminalInput::FindFiles { line, text } => {
+                let started_in = lock(&self.info).folder.to_path_buf().unwrap_or_default();
+                let folder = self.contents.folder().map_or(started_in, PathBuf::from);
+                let send = self.clients[at].send.clone();
+                drop(self.wants_files.send(WantedFiles { client: number, send, folder, line, text }));
             }
             TerminalInput::Paste(text) => {
                 self.follow_active(number, true);

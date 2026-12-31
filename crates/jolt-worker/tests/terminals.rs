@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use futures::executor::block_on;
 use jolt_protocol::{
-    Client, ListTerminals, MachinePath, Pipe, ReadFile, ShowTerminal, Speaker, StartTerminal, StopTerminal, StopWorker, TerminalInput,
-    TerminalLook, TerminalOutput, TerminalSize, TerminalStarted, Watching, WorkerPath,
+    Client, ListTerminals, MachinePath, Pipe, ReadFile, ShowTerminal, Speaker, StartTerminal, StopTerminal, StopWorker, TerminalFileLink,
+    TerminalInput, TerminalLook, TerminalOutput, TerminalSize, TerminalStarted, Watching, WorkerPath,
 };
 use jolt_terminal::{CellSize, Colors, CursorLook, Key, KeyEvent, Matches, Modifiers, Query, Rgb, Shown, Size};
 use test_server::{TestServer, client, client_through, wait_until};
@@ -66,13 +66,25 @@ struct Terminal {
     copied: Option<String>,
     exited: Option<Option<i32>>,
     is_missing: bool,
+    files: Option<(u64, Vec<TerminalFileLink>)>,
 }
 
 impl Terminal {
     fn show(client: &Client, id: &str) -> Self {
         let (received, speaker) = client.talk(ShowTerminal { id: id.into() });
         let shown = Shown::default();
-        Self { received, speaker, shown, updates: 0, matches: Matches::default(), bells: 0, copied: None, exited: None, is_missing: false }
+        Self {
+            received,
+            speaker,
+            shown,
+            updates: 0,
+            matches: Matches::default(),
+            bells: 0,
+            copied: None,
+            exited: None,
+            is_missing: false,
+            files: None,
+        }
     }
 
     fn enter(&self, line: &str) {
@@ -83,6 +95,13 @@ impl Terminal {
     /// Whether a command has written this. Its first line can be after the prompt.
     fn has_output(&self, text: &str) -> bool {
         self.lines().iter().any(|line| line.strip_prefix("$ ").unwrap_or(line) == text)
+    }
+
+    fn find_files(&mut self, line: u64, text: &str) -> (u64, Vec<TerminalFileLink>) {
+        self.files = None;
+        self.speaker.say(TerminalInput::FindFiles { line, text: text.into() });
+        self.wait_until(|terminal| terminal.files.is_some());
+        self.files.take().unwrap()
     }
 
     fn press_ctrl_c(&self) {
@@ -109,6 +128,7 @@ impl Terminal {
             TerminalOutput::Copy { text, .. } => self.copied = text,
             TerminalOutput::Exited(code) => self.exited = Some(code),
             TerminalOutput::Missing => self.is_missing = true,
+            TerminalOutput::Files { line, links } => self.files = Some((line, links)),
         }
     }
 
@@ -226,15 +246,30 @@ fn the_shell_reports_its_commands() {
         }
         // The shell writes the prompt again.
         terminal.speaker.say(TerminalInput::Resize(size(50, 24)));
-        terminal.enter("sleep 100");
+        terminal.enter("cd .; sleep 100");
         terminal.wait_until(|terminal| terminal.shown.blocks.active().is_started && terminal.shown.state.runs_program);
         let terminals = block_on(client.ask(ListTerminals { project: None })).unwrap();
-        assert_eq!(terminals[0].command, "sleep 100", "{shell:?}");
+        assert_eq!(terminals[0].command, "cd .; sleep 100", "{shell:?}");
         terminal.press_ctrl_c();
         terminal.wait_until(is_ready);
         let blocks = terminal.shown.blocks.all();
         assert_eq!(blocks[blocks.len() - 2].exit_code, Some(130), "{shell:?}");
     }
+}
+
+#[test]
+fn files_are_found_in_a_line() {
+    let test = TestServer::new("");
+    let (client, _) = client(&test);
+    let id = start(&test, &client);
+    let mut terminal = Terminal::show(&client, &id.0);
+    std::fs::create_dir(test.folder.path().join("src")).unwrap();
+    std::fs::write(test.folder.path().join("src/main.rs"), "").unwrap();
+    let text = "error: src/main.rs:3:5, ~/ and none.rs";
+    let (line, found) = terminal.find_files(7, text);
+    let found: Vec<_> = found.iter().map(|link| (&text[link.range.clone()], link.is_folder, link.position)).collect();
+    assert_eq!((line, found), (7, vec![("src/main.rs:3:5", false, Some((3, 5))), ("~/", true, None)]));
+    assert_eq!(terminal.find_files(8, "none.rs"), (8, Vec::new()));
 }
 
 #[test]
@@ -360,7 +395,8 @@ fn a_list_tells_what_runs() {
     let info = || block_on(client.ask(ListTerminals { project: None })).unwrap().remove(0);
     wait_until("the shell is ready", || !info().runs_program);
     terminal.enter("sh -c 'printf \"\\033]0;title\\007started\"; cat'");
-    terminal.wait_for("started");
+    // Bash 3.2 writes it behind the command if that was typed before the prompt.
+    terminal.wait_until(|terminal| terminal.lines().iter().any(|line| line.ends_with("started")));
     let running = info();
     assert_eq!((running.runs_program, running.title.as_str(), running.limit_seconds), (true, "title", None));
 }
@@ -375,7 +411,7 @@ fn a_stopped_worker_ends_its_terminals() {
     terminal.wait_until(|terminal| terminal.lines().iter().any(|line| line.starts_with("shell=")));
     let shell = terminal.lines().iter().find_map(|line| line.strip_prefix("shell=")).unwrap().to_owned();
     block_on(client.ask(StopWorker {})).unwrap();
-    assert!(!is_running(&shell));
+    wait_until("the shell ends", || !is_running(&shell));
     client.leave();
     let log = test.installed().join("log");
     wait_until("the worker ends", || std::fs::read_to_string(&log).unwrap().contains("a client has stopped the worker"));

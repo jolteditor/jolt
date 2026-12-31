@@ -10,8 +10,8 @@ use jolt_terminal::{
 
 use super::{Field, NOT_KNOWN, Unknown, read};
 use crate::messages::{
-    FromTerminalProcess, ListTerminals, ShowTerminal, StartTerminal, StopTerminal, TerminalClipboard, TerminalInfo, TerminalInput,
-    TerminalLook, TerminalOutput, TerminalSize, TerminalStarted, ToTerminalProcess,
+    FromTerminalProcess, ListTerminals, ShowTerminal, StartTerminal, StopTerminal, TerminalClipboard, TerminalFileLink, TerminalInfo,
+    TerminalInput, TerminalLook, TerminalOutput, TerminalSize, TerminalStarted, ToTerminalProcess,
 };
 use crate::wire;
 
@@ -391,6 +391,7 @@ impl Field<wire::TerminalInput> for TerminalInput {
             Self::Clear => Kind::Clear(wire::Nothing {}),
             Self::Search(query) => Kind::Search(query.into_wire()),
             Self::Rename(name) => Kind::Rename(name),
+            Self::FindFiles { line, text } => Kind::FindFiles(wire::TerminalLineText { line, text }),
         };
         wire::TerminalInput { kind: Some(kind) }
     }
@@ -409,6 +410,7 @@ impl Field<wire::TerminalInput> for TerminalInput {
             Kind::Clear(wire::Nothing {}) => Self::Clear,
             Kind::Search(query) => Self::Search(Field::from_wire(query)?),
             Kind::Rename(name) => Self::Rename(name),
+            Kind::FindFiles(wire::TerminalLineText { line, text }) => Self::FindFiles { line, text },
         })
     }
 }
@@ -422,6 +424,7 @@ impl Field<wire::TerminalOutput> for TerminalOutput {
             Self::Copy { clipboard, text } => Kind::Copy(wire::TerminalCopy { clipboard: clipboard.into_wire(), text }),
             Self::Exited(code) => Kind::Exited(wire::TerminalExit { code }),
             Self::Missing => Kind::Missing(wire::Nothing {}),
+            Self::Files { line, links } => Kind::Files(wire::TerminalFileLinks { line, links: links.into_wire() }),
         };
         wire::TerminalOutput { kind: Some(kind) }
     }
@@ -434,12 +437,38 @@ impl Field<wire::TerminalOutput> for TerminalOutput {
             Kind::Copy(copy) => Self::Copy { clipboard: read(copy.clipboard, "clipboard")?, text: copy.text },
             Kind::Exited(exit) => Self::Exited(exit.code),
             Kind::Missing(wire::Nothing {}) => Self::Missing,
+            Kind::Files(files) => Self::Files { line: files.line, links: Field::from_wire(files.links)? },
+        })
+    }
+}
+
+impl Field<wire::TerminalFileLink> for TerminalFileLink {
+    fn into_wire(self) -> wire::TerminalFileLink {
+        let (line, column) = self.position.unwrap_or_default();
+        wire::TerminalFileLink {
+            start: self.range.start as u32,
+            end: self.range.end as u32,
+            path: Some(self.path.into_wire()),
+            is_folder: self.is_folder,
+            line,
+            column,
+        }
+    }
+
+    fn from_wire(wire: wire::TerminalFileLink) -> Result<Self, Unknown> {
+        Ok(Self {
+            range: wire.start as usize..wire.end as usize,
+            path: read(wire.path, "path")?,
+            is_folder: wire.is_folder,
+            position: (wire.line > 0).then_some((wire.line, wire.column)),
         })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use jolt_util::machine_path::MachinePath;
+
     use super::*;
 
     #[test]
@@ -457,6 +486,8 @@ mod tests {
         line.push("你", 2, &style, Some("https://example.com"));
         line.push("e\u{301}", 1, &CellStyle::default(), None);
         line.push("👩‍👧", 2, &style, None);
+        let path = MachinePath::new("/a.rs").on_machine();
+        let link = TerminalFileLink { range: 1..7, path, is_folder: true, position: Some((3, 4)) };
         let update = Update {
             state: Some(State {
                 progress: Some(Progress::Paused(Some(3))),
@@ -491,6 +522,7 @@ mod tests {
             TerminalOutput::Update(Box::default()),
             TerminalOutput::Copy { clipboard: TerminalClipboard::Primary, text: None },
             TerminalOutput::Exited(Some(-1)),
+            TerminalOutput::Files { line: 3, links: vec![link.clone(), TerminalFileLink { position: None, ..link }] },
         ] {
             assert_eq!(TerminalOutput::decoded(&output.clone().encoded()), Some(output));
         }
@@ -505,6 +537,7 @@ mod tests {
             TerminalInput::WantLines(3..5),
             TerminalInput::Search(Query { number: 1, text: "a".into(), is_case_sensitive: true, is_regex: false }),
             TerminalInput::Rename("build".into()),
+            TerminalInput::FindFiles { line: 3, text: "a.rs:1".into() },
         ] {
             assert_eq!(TerminalInput::decoded(&input.clone().encoded()), Some(input));
         }

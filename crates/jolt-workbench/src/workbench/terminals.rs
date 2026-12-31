@@ -2,15 +2,21 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - plugins/terminal/frontend/src/com/intellij/terminal/frontend/toolwindow/impl/TerminalTabCloseListenerImpl.kt
 // - plugins/terminal/frontend/src/com/intellij/terminal/frontend/action/RevealFileInReworkedTerminalAction.kt
+// - platform/consoleView/impl/src/com/intellij/execution/filters/impl/FileHyperlinkNavigationImpl.kt
+// - platform/consoleView/impl/src/com/intellij/ide/browsers/OpenUrlHyperlinkInfo.java
 // - platform/platform-impl/src/com/intellij/ide/actions/ToolWindowTabRenameActionBase.kt
 
 //! The Terminal tool window in the frame.
 
+use jolt_ui::popup_menu::{MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::rename_popup::{RenamePopup, RenamePopupEvent};
 
 use super::*;
 use crate::terminal::closing::{self, Answer};
+use crate::terminal::links::Target;
 use crate::terminal::{TerminalView, TerminalViewsEvent};
+
+const COPY_URL: &str = "$CopyUrl";
 
 impl Workbench {
     pub(super) fn terminals_event(
@@ -40,12 +46,21 @@ impl Workbench {
                     self.ask_to_close_terminal(window, cx);
                 }
             }
+            TerminalViewsEvent::Open(target) => self.open_terminal_link(target, window, cx),
             TerminalViewsEvent::ContextMenu(view, position) => {
                 let shown = view.read(cx);
-                let entries = context_menus::terminal_menu(&|id| shown.is_enabled(id), cx);
+                let mut entries = context_menus::terminal_menu(&|id| shown.is_enabled(id), cx);
                 let view = view.clone();
-                let choose = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
-                    this.perform_in_terminal(&view, &id, window, cx);
+                let url = view.update(cx, |view, _| view.url_at(*position));
+                if url.is_some() {
+                    // `OpenUrlHyperlinkInfo.getPopupMenuGroup`
+                    let icon = MenuIcon::Path("expui/general/copy.svg".into());
+                    let copy = MenuItem { icon, ..MenuItem::new(COPY_URL, "Copy URL") };
+                    entries.splice(0..0, [MenuEntry::Item(copy), MenuEntry::Separator]);
+                }
+                let choose = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| match &url {
+                    Some(url) if id == COPY_URL => jolt_ui::clipboard::write(url.clone(), cx),
+                    _ => this.perform_in_terminal(&view, &id, window, cx),
                 };
                 jolt_ui::popup_menu::ContextMenu::show(self, |this| &mut this.context_menu, entries, *position, choose, window, cx);
             }
@@ -57,6 +72,24 @@ impl Workbench {
     pub(super) fn start_shown_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tool_windows.iter().any(|tool| tool.id == layout::TERMINAL && tool.visible) {
             self.terminals.update(cx, |terminals, cx| terminals.shown(window, cx));
+        }
+    }
+
+    /// `FileHyperlinkNavigationImpl.navigateFileHyperlinkLegacy`
+    fn open_terminal_link(&mut self, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
+        match target {
+            Target::Url(url) => cx.open_url(url),
+            Target::File { path, is_folder: false, position } => {
+                let (line, column) = position.map_or((None, 1), |(line, column)| (Some(line.max(1) as usize - 1), column.max(1)));
+                self.open_file_at(path.clone(), line, column as usize - 1, window, cx);
+            }
+            Target::File { path, .. } if path.starts_with(&self.root) => self.select_in_project(path, window, cx),
+            // The system shows folders of this computer.
+            Target::File { path, .. } => {
+                if let Some(path) = path.as_local() {
+                    cx.open_with_system(path);
+                }
+            }
         }
     }
 

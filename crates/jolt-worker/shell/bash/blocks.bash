@@ -33,6 +33,13 @@ __jolt_command_preexec() {
   __jolt_should_update_prompt="1"
 
   builtin local entered_command="${BASH_COMMAND:-}"
+  # `BASH_COMMAND` is only the first command of a line. The history has the whole line, unless the user's settings leave it out.
+  builtin local line="$(HISTTIMEFORMAT= builtin history 1)"
+  # Without the number and the mark of a changed entry.
+  line="${line#"${line%%[![:space:]]*}"}"
+  line="${line#"${line%%[!0-9]*}"}"
+  line="${line#"${line%%[![:space:]*]*}"}"
+  [[ "$line" == "$entered_command"* ]] && entered_command="$line"
   # OSC 133;C: the end of the input and the start of the command output.
   builtin printf '\e]133;C\a\e]1341;command_started;command=%s\a' "$(__jolt_encode "$entered_command")"
 

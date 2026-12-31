@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gpui::{App, AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px};
 use jolt_ui::balloon::Position;
-use jolt_ui::editor_hint::{EditorHint, HintLink};
+use jolt_ui::editor_hint::{EditorHint, HintLink, HintLinkColors};
 use jolt_ui::label_balloon::LabelBalloons;
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationBalloons, NotificationType};
 use jolt_ui::parameter_info::{ParameterInfo, Signature};
@@ -103,7 +103,7 @@ pub fn hints(_: &mut Window, cx: &mut App) -> Content {
             text: "Show usages".into(),
             suffix: " ⌥F7".into(),
             run: Rc::new(|_, cx| say("Pressed Show usages", cx)),
-            is_gray: false,
+            colors: HintLinkColors::Link,
         };
         let signature = |label: &'static str, current| Signature { label: label.into(), current: Some(current) };
         let overloads =

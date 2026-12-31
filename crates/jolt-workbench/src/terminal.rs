@@ -8,6 +8,7 @@
 
 pub(crate) mod closing;
 mod keys;
+pub(crate) mod links;
 mod palette;
 mod rows;
 mod scrolling;
@@ -39,6 +40,8 @@ pub(crate) enum TerminalViewsEvent {
     /// Ask whether to close a tab whose shell runs a program.
     AskToClose(Entity<TerminalView>),
     ContextMenu(Entity<TerminalView>, gpui::Point<gpui::Pixels>),
+    /// A link to a file or a folder was opened.
+    Open(links::Target),
     /// Ask for a new name of a tab.
     Rename(usize),
     FocusEditor,
@@ -147,6 +150,7 @@ impl TerminalViews {
             TerminalEvent::Perform("rename") => cx.emit(TerminalViewsEvent::Rename(index)),
             TerminalEvent::Perform(_) => cx.emit(TerminalViewsEvent::FocusEditor),
             TerminalEvent::Close => self.close(index, cx),
+            TerminalEvent::Open(target) => cx.emit(TerminalViewsEvent::Open(target.clone())),
             TerminalEvent::ContextMenu(position) => cx.emit(TerminalViewsEvent::ContextMenu(view.clone(), *position)),
         }
     }

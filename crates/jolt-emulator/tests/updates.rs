@@ -22,7 +22,7 @@ fn send_screen(contents: &Contents, screen: &Screen, viewer: &mut Viewer, shown:
 
 /// Compares the client with the lines of the emulator, and the wrapped lines with its rows.
 fn check(contents: &Contents, screen: &Screen, shown: &Shown) {
-    assert_eq!((&shown.state, shown.cursor, shown.extent()), (&screen.state, screen.cursor, screen.extent));
+    assert_eq!((&shown.state, shown.cursor(), shown.extent()), (&screen.state, screen.cursor, screen.extent));
     let Extent { first, top, rows_above, end } = screen.extent;
     for (number, line) in (top..end).zip(&screen.lines) {
         assert_eq!(shown.line(number), Some(line), "line {number} of {:?}", screen.extent);

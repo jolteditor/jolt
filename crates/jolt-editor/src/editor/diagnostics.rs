@@ -223,17 +223,6 @@ struct Segment {
 }
 
 /// `TextAttributesEffectsBuilder.EffectSlot`: a place shows one underline and one strikeout.
-fn effect_of(effect_type: EffectType) -> Option<Effect> {
-    Some(match effect_type {
-        EffectType::LineUnderscore => Effect::LineUnderscore,
-        EffectType::BoldLineUnderscore => Effect::BoldLineUnderscore,
-        EffectType::WaveUnderscore => Effect::WaveUnderscore,
-        EffectType::BoldDottedLine => Effect::BoldDottedUnderscore,
-        EffectType::Strikeout => Effect::StrikeThrough,
-        EffectType::Boxed | EffectType::Faded => return None,
-    })
-}
-
 /// Adds `segment` where `segments`, those above it, leave its slot free (`slipUnder`), and outside of the columns `not_in`.
 fn slip_under(segments: &mut Vec<Segment>, segment: Segment, not_in: &[Range<usize>]) {
     let strikes = |effect| effect == Effect::StrikeThrough;
@@ -781,7 +770,7 @@ impl Frame {
         let mut after_end = Vec::new();
         for painted in problems {
             let (start, end) = painted.span;
-            let Some((effect, color)) = effect_of(painted.attributes.effect_type).zip(painted.attributes.effect_color) else { continue };
+            let Some((effect, color)) = Effect::of(painted.attributes.effect_type).zip(painted.attributes.effect_color) else { continue };
             if start.line > line || end.line < line {
                 continue;
             }
@@ -796,7 +785,7 @@ impl Frame {
         }
         // The syntax's are the lowest.
         for (columns, kind, color) in highlighting::with_effects(styles, first, len) {
-            if let Some(effect) = effect_of(kind) {
+            if let Some(effect) = Effect::of(kind) {
                 slip_under(&mut segments, Segment { from: columns.start, to: columns.end, effect, color }, &placeholders);
             }
         }

@@ -124,6 +124,11 @@ pub enum TerminalInput {
     Search(Query),
     /// Changes the name.
     Rename(String),
+    /// Looks for paths of existing files in a line of the terminal, and sends [`TerminalOutput::Files`].
+    FindFiles {
+        line: u64,
+        text: String,
+    },
     /// The last [`TerminalOutput::Update`] was processed. The next one is only sent after this.
     Updated,
 }
@@ -148,6 +153,22 @@ pub enum TerminalOutput {
     Exited(Option<i32>),
     /// There is no such terminal. This is the last message.
     Missing,
+    /// The answer to [`TerminalInput::FindFiles`], in order.
+    Files {
+        line: u64,
+        links: Vec<TerminalFileLink>,
+    },
+}
+
+/// The path of a file or folder in a line of the terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalFileLink {
+    /// In bytes, with the position.
+    pub range: Range<usize>,
+    pub path: WorkerPath,
+    pub is_folder: bool,
+    /// The line and the column after the path, counted from 1.
+    pub position: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -106,4 +106,4 @@ pub use settings::{
     ViewMode, word_settings,
 };
 pub use text_field::{EditorTextField, Outline};
-pub use web_links::{links_in, with_links};
+pub use web_links::{FileAddress, file_addresses_in, links_in, with_links};

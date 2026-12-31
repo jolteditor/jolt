@@ -1064,8 +1064,7 @@ impl TipLayout {
     /// The rows in a column, each a Swing label.
     fn rows_element(self, on_link: Option<LinkAction>, unported_link: bool, cx: &App) -> gpui::Div {
         let t = cx.theme();
-        let shortcut_color =
-            self.shortcut_color.unwrap_or_else(|| t.color_or("ToolTip.shortcutForeground", if t.is_dark() { 0x999999 } else { 0x787878 }));
+        let shortcut_color = self.shortcut_color.unwrap_or_else(|| shortcut_foreground(t));
         let width = self.width;
         div().font(crate::fonts::ui_font(&t.ui_font_family)).whitespace_nowrap().flex().flex_col().children(self.rows.into_iter().map(
             move |row| {
@@ -1151,6 +1150,11 @@ impl gpui::Render for TipPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         TipLayout::new(&self.0, false, None, None, None, None, window, cx).render_with_link(None, false, cx)
     }
+}
+
+/// `JBUI.CurrentTheme.Tooltip.shortcutForeground`
+pub(crate) fn shortcut_foreground(theme: &crate::Theme) -> gpui::Hsla {
+    theme.color_or("ToolTip.shortcutForeground", if theme.is_dark() { 0x999999 } else { 0x787878 })
 }
 
 /// A component with a tooltip text of its own (`setToolTipText`), shown over all of it.

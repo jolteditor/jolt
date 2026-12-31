@@ -4,6 +4,8 @@
 //! `~/.jolt/terminals` has a socket for each process, with the terminal's ID as its name. Workers of all versions use this folder.
 
 #[cfg(unix)]
+mod links;
+#[cfg(unix)]
 mod process;
 #[cfg(unix)]
 mod pty;

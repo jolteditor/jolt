@@ -679,7 +679,8 @@ Each step, and each feature in the second, is merged once it works.
    1. The emulator and its wrapper.
    2. Lines, their messages and holders, with the measurements. Done, except on Windows.
    3. The tool window: drawing, keys, mouse, tabs, scrolling, selection, search and renaming. Done.
-   4. Typing on slow connections, links, and what the shell reports about commands.
+   4. What the shell reports about commands: done. Closing terminals: done. Links: done. The terminal's process looks for paths in a line,
+      as it knows the shell's folder and the files. Jolt asks when the mouse is over the line. Local echo on slow connections: done.
 6. **Runs and forwarded ports.**
 
 Afterwards: macOS as a server, language servers that outlive Jolt and are shared, Hangar, WSL and Docker, Windows as a server.

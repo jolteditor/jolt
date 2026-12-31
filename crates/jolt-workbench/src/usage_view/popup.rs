@@ -24,7 +24,7 @@ use jolt_ui::action_toolbar::{self, ActionToolbar};
 use jolt_ui::advanced_settings::USAGES_PAGE_SIZE;
 use jolt_ui::balloon::Position;
 use jolt_ui::colored_text::{ColoredCell, Fragment, ICON_SIZE};
-use jolt_ui::editor_hint::{EditorHint, HintLink};
+use jolt_ui::editor_hint::{EditorHint, HintLink, HintLinkColors};
 use jolt_ui::help_tooltip::HelpTooltip;
 use jolt_ui::list_popup::{ListEntry, ListItem, ListStyle};
 use jolt_ui::name_matcher::MinusculeMatcher;
@@ -1256,7 +1256,7 @@ fn usages_hint(text: String, again: Option<String>, restart: Restart, editor: &E
         text: message("link.display.name.find.options", &[], cx).into(),
         suffix: options_shortcut(cx),
         run: Rc::new(run),
-        is_gray: false,
+        colors: HintLinkColors::Link,
     };
     EditorHint::new(text, Position::Above).paragraph(again).link(link)
 }

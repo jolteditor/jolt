@@ -21,6 +21,10 @@ static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(address).expect("the pattern is right")
 });
 
+/// `URLUtil.FILE_URL_PATTERN_OPTIMIZED`.
+static FILE_ADDRESS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\bfile:(?:/|[A-Za-z]:)[^\s()\[\]]*[^\s()\[\]:;?!,.]").expect("the pattern is right"));
+
 /// Lines longer than this aren't searched, nor what is further from a place in a line than this.
 pub(crate) const LONGEST_LINE: usize = 4096;
 
@@ -69,6 +73,44 @@ pub fn links_in(text: &str) -> Vec<(Range<usize>, String)> {
         links.push((found, if address.starts_with("www.") { format!("http://{address}") } else { address.to_owned() }));
     }
     links
+}
+
+/// The `file:` addresses in a plain text.
+pub fn file_addresses_in(text: &str) -> Vec<(Range<usize>, FileAddress)> {
+    if !text.contains("file:") {
+        return Vec::new();
+    }
+    FILE_ADDRESS.find_iter(text).filter_map(|found| Some((found.range(), FileAddress::of(found.as_str())?))).collect()
+}
+
+/// The path in a `file:` address, and the line and the column after it, counted from 1.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileAddress {
+    pub path: String,
+    pub position: Option<(u32, u32)>,
+}
+
+impl FileAddress {
+    /// `UrlFilter.buildFileHyperlinkInfo`. IntelliJ opens an address with a host in the browser. Here the host is left out, as programs
+    /// write the name of their own computer.
+    pub fn of(address: &str) -> Option<Self> {
+        let rest = address.strip_prefix("file:")?;
+        let path = rest.strip_prefix("//").map_or(Some(rest), |rest| Some(&rest[rest.find('/')?..]))?;
+        let number = |path: &str| {
+            let (path, number) = path.rsplit_once(':')?;
+            Some((path.len(), number.parse::<u32>().ok()?))
+        };
+        let (end, position) = match number(path) {
+            Some((end, last)) => match number(&path[..end]) {
+                Some((end, line)) => (end, Some((line, last))),
+                None => (end, Some((last, 1))),
+            },
+            None => (path.len(), None),
+        };
+        let path = percent_encoding::percent_decode_str(&path[..end]).decode_utf8_lossy();
+        let is_windows = matches!(path.as_bytes(), [b'/', drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic());
+        Some(Self { path: path[usize::from(is_windows)..].into(), position })
+    }
 }
 
 /// A plain text as HTML with its addresses as links (`IssueLinkHtmlRenderer.formatTextWithLinks`).
@@ -218,5 +260,19 @@ mod tests {
     fn addresses_in_markdown() {
         let text = "a https://a.b/c, www.a.b/d [e](https://a.b/f) mailto:a@b.c x.www.g.h\n";
         assert_eq!(links("a.md", text), ["https://a.b/c", "http://www.a.b/d", "https://a.b/f"]);
+    }
+
+    #[test]
+    fn file_addresses_have_a_path_and_a_position() {
+        let found = |text: &str| {
+            let found = file_addresses_in(text).into_iter();
+            found.map(|(range, address)| (text[range].to_owned(), address.path, address.position)).collect::<Vec<_>>()
+        };
+        let one = |address: &str, path: &str, position| vec![(address.to_owned(), path.to_owned(), position)];
+        assert_eq!(found("See file:///a/b%20c.rs:3:4."), one("file:///a/b%20c.rs:3:4", "/a/b c.rs", Some((3, 4))));
+        assert_eq!(found("(file:/a/b.rs:3)"), one("file:/a/b.rs:3", "/a/b.rs", Some((3, 1))));
+        assert_eq!(found("file://build/a+b, next"), one("file://build/a+b", "/a+b", None));
+        assert_eq!(found("file:///C:/a.rs"), one("file:///C:/a.rs", "C:/a.rs", None));
+        assert_eq!(found("file: a, profile:/a"), Vec::new());
     }
 }

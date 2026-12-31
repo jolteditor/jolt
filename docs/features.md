@@ -6358,20 +6358,34 @@ this computer and on servers (`crates/jolt-workbench/src/terminal`).
   - Rename Session. The name is stored by the terminal's process, so it is kept after a restart of Jolt and on other computers.
   - Shell integration for bash and zsh, with IntelliJ's scripts (`crates/jolt-worker/shell`): lines between the commands, a red mark beside
     a failed one. A click in the typed command moves the cursor. While a command runs, the tab has the title that the program set.
+  - Links (`terminal/links.rs`): URLs and `file:` addresses are colored and open with a click. Hyperlinks of programs (OSC 8) and paths
+    of files and folders are underlined under the mouse and open with ⌘Click (Ctrl+Click elsewhere); a plain click shows a hint with
+    "Open", and hyperlinks of programs show their address in a tooltip. Files open at the line and column after the path. Folders of the
+    project are selected in the Project tool window, others open in the file manager. The terminal's process looks for the files, relative
+    to the shell's folder. Copy URL in the context menu.
+  - Local echo (`jolt-terminal/src/predictions.rs`): if the shell answers a key after more than 30 ms, letters and Backspace in a command
+    show at once, fainter until the answer. They are only predicted at the end of the command and with shell integration.
   - Open In | Terminal for files and folders; Move Tab Left and Right and Switch Focus to Editor (Find Action, no default shortcuts).
 - **Checked** against the reference, light and dark: a sample of colors, styles, wrapped lines, box drawing and wide characters, pixel by
   pixel but for the edges of letters; commands with separators and marks, while one runs, scrolled, after `clear`, with everything
   selected; the search box (identical), the matches, the popup of Rename Session, the entries of the tab's menu
-  and of Open In. In Jolt only: searching 3,000 lines, options, a wrong pattern, more matches than the limit, a narrow panel; vim, `yes`, resizing, scrolling, selecting, the menu, the question, restarting Jolt
+  and of Open In; links under the mouse, with ⌘ held, their hint and the place of their tooltip. In Jolt only: opening links of every
+  kind, in wrapped lines and while a program takes the mouse; searching 3,000 lines, options, a wrong pattern, more matches than the limit, a narrow panel; vim, `yes`, resizing, scrolling, selecting, the menu, the question, restarting Jolt
   with several terminals, native key events, clicks in the command and behind it, titles. By tests: the worker's side with `sh`, bash and
   zsh.
-- **Differs from IntelliJ:** the question at closing names the running command instead of the tab, if the shell reports it; struck-through, curly, double and dotted lines are drawn, where IntelliJ draws none or a plain one; hidden text is
-  hidden; after the tool window got higher, older lines fill it, where IntelliJ leaves empty space.
+- **Differs from IntelliJ:** the question at closing names the running command instead of the tab, if the shell reports it (in bash the whole
+  line, where IntelliJ gets its first command); struck-through, curly, double and dotted lines are drawn, where IntelliJ draws none or a plain one; hidden text is
+  hidden; after the tool window got higher, older lines fill it, where IntelliJ leaves empty space; in `src/main.rs:1:message` the
+  line belongs to the link, and every quoted path in a line is found; a `file:` address with the name of a computer opens the file, where
+  IntelliJ opens the browser; the measured delay decides about local echo, where IntelliJ always has it for remote projects and never for
+  local ones; Enter isn't predicted; the received part of a command gets its real colors while later letters are still unanswered.
 - **Missing:**
   - The chevron with other shells; splitting; opening a terminal as an editor tab.
   - Shell integration for fish (IntelliJ's terminal has none either) and PowerShell; completion; a history of commands per project. With
     Powerlevel10k, IntelliJ's scripts turn themselves off.
-  - Links; dropping files; rectangular selection; typing on slow connections.
+  - Links: "Open in" the installed browsers in the context menu; a program's address over several lines is underlined line by line;
+    folders of a server outside of the project; `localhost` addresses of servers (step 6 of `docs/remote.md`).
+  - Dropping files; rectangular selection.
   - The settings page. Its defaults are used. Copy on selection and Option as Meta are off.
   - The question at quitting when Jolt is quit from the Dock or the user logs out: the terminals end after 5 minutes. The question stays
     open when the programs end by themselves. Background jobs of a shell aren't recognized as running programs.

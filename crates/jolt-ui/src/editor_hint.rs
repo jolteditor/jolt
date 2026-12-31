@@ -16,8 +16,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Div, Hsla, InteractiveElement as _, IntoElement, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, SharedString,
-    Styled, Window, canvas, div, px,
+    AnyElement, App, Bounds, Div, Hsla, InteractiveElement as _, IntoElement, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels,
+    SharedString, Styled, Window, canvas, div, px,
 };
 
 use crate::FontMetrics;
@@ -230,8 +230,17 @@ pub struct HintLink {
     /// Plain text after it, as its shortcut.
     pub suffix: SharedString,
     pub run: Rc<dyn Fn(&mut Window, &mut App)>,
-    /// Whether both are in `JBColor.GRAY`.
-    pub is_gray: bool,
+    pub colors: HintLinkColors,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HintLinkColors {
+    #[default]
+    Link,
+    /// Link and suffix are in `JBColor.GRAY`.
+    Gray,
+    /// The suffix is in `Tooltip.shortcutForeground`.
+    Shortcut,
 }
 
 /// The lines of a hint, one part under the other, and how large they are.
@@ -286,6 +295,8 @@ pub struct EditorHint {
     paragraph: Option<SharedString>,
     remark: Option<SharedString>,
     link: Option<HintLink>,
+    /// The hint stays while the mouse is over it.
+    area: Option<Bounds<Pixels>>,
     status: Status,
     is_plain: bool,
     previous: Rc<Cell<Option<(f32, f32)>>>,
@@ -300,6 +311,7 @@ impl EditorHint {
             paragraph: None,
             remark: None,
             link: None,
+            area: None,
             status: Status::Info,
             is_plain: false,
             previous: Default::default(),
@@ -320,6 +332,11 @@ impl EditorHint {
     /// A link on the last line, which hides the hint.
     pub fn link(self, link: HintLink) -> Self {
         Self { link: Some(link), ..self }
+    }
+
+    /// Keeps the hint while the mouse is over a part of the window, such as the text that it is about.
+    pub fn stays_over(self, area: Bounds<Pixels>) -> Self {
+        Self { area: Some(area), ..self }
     }
 
     /// `HintHint.Status.Error`.
@@ -367,7 +384,9 @@ impl EditorHint {
         let pane = Pane::of(window, cx);
         let on_hide: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(on_hide);
         let mut text = Lines::new(window, cx);
-        text.add(vec![Run::new(soft_breaks(&self.text), font.clone(), foreground)], None, window, cx);
+        if !self.text.is_empty() {
+            text.add(vec![Run::new(soft_breaks(&self.text), font.clone(), foreground)], None, window, cx);
+        }
         if let Some(remark) = &self.remark {
             let mut run = Run::new(soft_breaks(remark), font.clone(), crate::color_util::gray());
             run.size = Some(px(small_html_size(size.into())));
@@ -383,9 +402,11 @@ impl EditorHint {
             }
         }
         if let Some(link) = &self.link {
-            let (color, after) = match link.is_gray {
-                true => (crate::color_util::gray(), crate::color_util::gray()),
-                false => (cx.theme().color_or("Link.activeForeground", 0x548AF7), foreground),
+            let color = cx.theme().color_or("Link.activeForeground", 0x548AF7);
+            let (color, after) = match link.colors {
+                HintLinkColors::Link => (color, foreground),
+                HintLinkColors::Gray => (crate::color_util::gray(), crate::color_util::gray()),
+                HintLinkColors::Shortcut => (color, crate::help_tooltip::shortcut_foreground(cx.theme())),
             };
             let runs = vec![Run::new(link.text.clone(), font.clone(), color), Run::new(link.suffix.clone(), font, after)];
             let (run, hide) = (link.run.clone(), on_hide.clone());
@@ -425,7 +446,7 @@ impl EditorHint {
         on_hide: Rc<dyn Fn(&mut Window, &mut App)>,
     ) -> impl IntoElement + use<> {
         let bounds = placement.component_bounds(&style);
-        let (previous, hide_request) = (self.previous.clone(), self.hide_request.clone());
+        let (previous, hide_request, area) = (self.previous.clone(), self.hide_request.clone(), self.area);
         let at = |position: gpui::Point<Pixels>| (f32::from(position.x), f32::from(position.y));
         canvas(
             |_, _, _| {},
@@ -441,7 +462,8 @@ impl EditorHint {
                         return;
                     }
                     let mouse = at(event.position);
-                    let stays = contains(bounds, mouse) || is_movement_towards(previous.get(), mouse, bounds);
+                    let is_in_area = area.is_some_and(|area| area.contains(&event.position));
+                    let stays = contains(bounds, mouse) || is_in_area || is_movement_towards(previous.get(), mouse, bounds);
                     previous.set(Some(mouse));
                     let request = hide_request.get() + 1;
                     hide_request.set(request);

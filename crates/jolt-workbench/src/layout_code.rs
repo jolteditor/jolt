@@ -28,7 +28,7 @@ use jolt_lsp::{Client, FileChange, FileEdit, SourceAction, edited, placed_edits}
 use jolt_settings::AppProperties;
 use jolt_ui::PerformAction;
 use jolt_ui::balloon::Position;
-use jolt_ui::editor_hint::{EditorHint, HintLink};
+use jolt_ui::editor_hint::{EditorHint, HintLink, HintLinkColors};
 use jolt_ui::popup_menu::{ActionShortcuts, ActionTexts};
 use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
@@ -453,7 +453,7 @@ fn hint(text: &str, editor: &Entity<Editor>, cx: &App) -> EditorHint {
             window.dispatch_action(Box::new(PerformAction { id: SHOW_DIALOG.into() }), cx);
         }
     };
-    let link = HintLink { text: link.into(), suffix: format!("{rest}{shortcut}").into(), run: Rc::new(show), is_gray: true };
+    let link = HintLink { text: link.into(), suffix: format!("{rest}{shortcut}").into(), run: Rc::new(show), colors: HintLinkColors::Gray };
     EditorHint::new(text.to_owned(), Position::Below).link(link)
 }
 
