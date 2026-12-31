@@ -97,7 +97,7 @@ fn learn(path: &MachinePath) {
             changed(cx);
         }
     };
-    if !workers::ask_from_anywhere(asked_for(folder), answered) {
+    if !workers::ask_from_anywhere(&folder.machine(), asked_for(folder), answered) {
         state().asked.remove(folder);
     }
 }
@@ -115,7 +115,8 @@ impl State {
     /// Takes what was read in `folder` and in those that it is in. Whether something counts that didn't, or the other way round.
     fn take(&mut self, folder: &MachinePath, files: Vec<FileAbove>) -> bool {
         self.asked.remove(folder);
-        let mut files: HashMap<MachinePathBuf, _> = files.into_iter().map(|file| (workers::path(&file.folder), file.content)).collect();
+        let machine = folder.machine();
+        let mut files: HashMap<_, _> = files.into_iter().map(|file| (machine.path(&file.folder), file.content)).collect();
         let mut has_changed = false;
         for folder in folder.ancestors() {
             let content = files.remove(folder);

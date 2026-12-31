@@ -46,7 +46,7 @@ pub fn run(program: &Path) -> io::Result<()> {
     drop(fs::write(folder.join("used"), ""));
     delete_unused(folder);
     // Until a Jolt says which folders are trusted, none is.
-    jolt_git::set_trust_check(|_| false);
+    jolt_worker::trust_nothing_untold();
 
     let listener = super::listen(folder)?;
     log::info!("serves as process {}", std::process::id());

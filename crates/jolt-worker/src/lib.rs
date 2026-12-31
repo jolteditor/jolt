@@ -22,6 +22,7 @@ mod parallel;
 mod repositories;
 mod search;
 mod trash;
+mod trust;
 mod unsaved;
 mod worktrees;
 
@@ -71,10 +72,11 @@ use jolt_protocol::{
     RemoveGitRemote, RenameGitBranch, RepeatFileCommand, ResetGitPaths, ResolveGitRevision, RestoreGitPaths, RestoreGitTag,
     RevertGitCommits, RewordGitCommit, RewriteGitCommits, RollBackGitChanges, RunGitOperation, RunLanguageServer, SaveFiles,
     SaveGitStagedFile, Sessions, ShowGitLog, SourceFolder, StashGitChanges, TagGitCommit, TellGitOfFiles, TextFound, ToggleFilesReadOnly,
-    UndoGitRewriting, UnstashGitChanges, UpdateFromGit, UpdateGitBranch, Updates, UsagesFound, WatchDiskChanges, WatchFolders,
-    WatchGitConsole, WatchGitLog, WorkerPath,
+    TrustFolders, UndoGitRewriting, UnstashGitChanges, UpdateFromGit, UpdateGitBranch, Updates, UsagesFound, WatchDiskChanges,
+    WatchFolders, WatchGitConsole, WatchGitLog, WorkerPath,
 };
 use jolt_vcs_log::{CommitPlace, HistoryError, KeptRows, NotLinear};
+pub use trust::trust_nothing_untold;
 
 /// A path as this computer has it. One of another system is none here.
 fn path_buf(path: &WorkerPath) -> PathBuf {
@@ -119,6 +121,7 @@ struct Worker {
     projects: folders::Projects,
     searched: search::scopes::Listings,
     stashed_for_rebase: operations::StashedForRebase,
+    trust: trust::Trust,
 }
 
 #[allow(non_snake_case)]
@@ -133,6 +136,10 @@ impl Answers for Worker {
 
     fn InstallLanguageServer(&self, request: InstallLanguageServer, progress: &Progress) -> LanguageServerInstallation {
         language_servers::install(request, progress)
+    }
+
+    fn TrustFolders(&self, told: TrustFolders, _: &Progress) {
+        self.trust.set(told);
     }
 
     fn ReadMachineUsage(&self, request: ReadMachineUsage, _: &Progress) -> MachineUsage {

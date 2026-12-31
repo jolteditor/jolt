@@ -185,7 +185,7 @@ impl Workbench {
             let of = of.await;
             let has_refs = matches!(&of.commits[..], [commit] if !shown.refs_of(&commit.hash).is_empty());
             let refs = if has_refs { worker.ask(ReadGitRefs { folder: worker.folder() }).await.flatten() } else { None };
-            (of, refs.map(RefsState::of))
+            (of, refs.map(|refs| RefsState::of(worker.machine(), refs)))
         });
         let view = view.clone();
         let show = move |this: &mut Self, (of, refs), cx: &mut Context<Self>| this.show_log_menu_with(&view, of, refs, position, cx);

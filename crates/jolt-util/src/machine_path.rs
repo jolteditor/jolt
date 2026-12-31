@@ -22,6 +22,13 @@ pub enum Machine {
     Server(Arc<str>),
 }
 
+impl Machine {
+    /// A path that the machine's worker has told.
+    pub fn path(&self, path: &WorkerPath) -> MachinePathBuf {
+        MachinePathBuf::on(self, path)
+    }
+}
+
 /// The path of a file or folder: on which machine, and its path there. It has what `Path` has, and is used like it, but nothing that
 /// uses the disk takes it. One that starts at another folder, such as `src/main.rs`, has no machine until it is joined to that.
 ///

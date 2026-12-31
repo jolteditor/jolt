@@ -61,7 +61,8 @@ impl TabResults {
     ) {
         if let Some(files) = self.files {
             let found = cx.update(|cx| workers::ask(&self.root, |_| files.search, cx)).await.unwrap_or_default();
-            let found = found.files.into_iter().map(FileItem::from);
+            let machine = self.root.machine();
+            let found = found.files.into_iter().map(|file| FileItem::of(&machine, file));
             let has_text = |item: &FileItem| !item.folder && !crate::file_type::of_file(&item.path).is_binary();
             let (texts, others): (Vec<_>, Vec<_>) = found.partition(has_text);
             let others: Vec<_> = others.iter().map(|item| target(&item.path, item.folder, &self.root)).collect();

@@ -357,6 +357,8 @@ pub struct EditorArea {
     /// The files whose conflict between their document and their changed file waits for its
     /// dialog (`MemoryDiskConflictResolver`'s conflict queue), in the order they came; a save of
     /// one of them, or of the one whose dialog shows, is vetoed.
+    /// How many texts were sent to be saved.
+    saves: u64,
     conflicts: Vec<files::Stored>,
     loading: loading::AfterLoading,
     /// The files to be read again in another encoding.
@@ -524,6 +526,7 @@ impl EditorArea {
             history: Default::default(),
             selected_editor: None,
             prompting: false,
+            saves: 0,
             conflicts: Vec::new(),
             loading: Default::default(),
             reloading: Default::default(),
@@ -994,7 +997,7 @@ impl EditorArea {
                     let scope = scope_of(&root, &root, SearchedFiles::Project);
                     Box::pin(async move {
                         let files = worker.ask(ListSearchedFiles { scope }).await.unwrap_or_default().into_iter();
-                        let files = files.map(|path| workers::path(&path));
+                        let files = files.map(|path| worker.machine().path(&path));
                         files.filter_map(|path| Some(system_independent(path.strip_prefix(&root).ok()?))).collect()
                     })
                 }),

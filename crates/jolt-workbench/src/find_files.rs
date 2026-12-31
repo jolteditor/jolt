@@ -845,7 +845,7 @@ impl FindFiles {
             loop {
                 let (files, end) = found_meanwhile(&mut page).await;
                 let matches = files.iter().map(|file| file.count).sum();
-                let rows: Vec<_> = files.into_iter().flat_map(Hit::of_file).collect();
+                let rows: Vec<_> = files.into_iter().flat_map(|file| Hit::of_file(&page.machine, file)).collect();
                 count += matches;
                 added += rows.len();
                 if matches > 0 && this.update(cx, |this, cx| this.add_rows(rows, matches, frozen, cx)).is_err() {
@@ -1421,7 +1421,8 @@ impl FindFiles {
         hits.retain(|hit| !places.iter().any(|place| place.path == hit.path && place.range.start == hit.start));
         // The info label keeps its counts (`onRowRemoved` only forgets the row).
         self.set_hits(Arc::new(hits), cx);
-        cx.emit(FindEvent::Replace(planned.files.into_iter().map(Into::into).collect(), false));
+        let machine = self.buffers.machine();
+        cx.emit(FindEvent::Replace(planned.files.into_iter().map(|file| FileChange::of(&machine, file)).collect(), false));
         // The next usage shows once the document has the replacement.
         cx.spawn(async move |this, cx| {
             this.update(cx, |this, cx| {
@@ -1471,6 +1472,7 @@ impl FindFiles {
         let search = self.text_search(&root, MatchRows::PerMatch, cx);
         let Some(pattern) = search.pattern.clone() else { return };
         let page = search.page(&self.buffers, usize::MAX, |_| Vec::new(), cx);
+        let machine = self.buffers.machine();
         self.job = Some(cx.spawn(async move |this, cx| {
             let (hits, _) = TextSearch::whole_page(page).await;
             let places: Vec<_> = hits.iter().map(Hit::place).collect();
@@ -1478,7 +1480,7 @@ impl FindFiles {
             let Ok(planned) = this.update(cx, plan) else { return };
             // Those before a malformed one are replaced.
             let Some(planned) = planned.await else { return };
-            let changes = planned.files.into_iter().map(Into::into).collect();
+            let changes = planned.files.into_iter().map(|file| FileChange::of(&machine, file)).collect();
             this.update(cx, |_, cx| cx.emit(FindEvent::Replace(changes, true))).ok();
         }));
     }

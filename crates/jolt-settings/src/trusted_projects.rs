@@ -9,12 +9,13 @@
 //! in `trusted-paths.json` in the configuration directory (`trusted-paths.xml`), and can be read
 //! from any thread.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::RwLock;
 
 use gpui::{App, BorrowAppContext as _};
 use jolt_git::LinkedWorktree;
-use jolt_util::machine_path::{MachinePath, MachinePathBuf};
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
+use jolt_util::trusted_folders::TrustedFolders;
 use serde_json::{Value, json};
 
 /// `ThreeState`, as `getProjectTrustedState` gives it.
@@ -29,13 +30,7 @@ pub enum TrustedState {
 /// `TrustedPaths` and `TrustedPathsSettings`.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct TrustedPaths {
-    /// The answers given for projects, by their folders.
-    projects: BTreeMap<MachinePathBuf, bool>,
-    /// The folders whose projects are all trusted.
-    locations: Vec<MachinePathBuf>,
-    /// The repositories whose worktrees are all trusted, by the folders that those share. Jolt's own, as is that a worktree isn't trusted
-    /// with the folder it is in.
-    worktrees: BTreeSet<MachinePathBuf>,
+    folders: TrustedFolders,
     /// The projects that the user was asked about. Jolt's own: they can leave the question open.
     asked: BTreeSet<MachinePathBuf>,
 }
@@ -45,51 +40,40 @@ impl TrustedPaths {
         let projects = value["projects"].as_object().into_iter().flatten();
         let folders = |key: &str| value[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(MachinePathBuf::from);
         Self {
-            projects: projects.filter_map(|(path, trusted)| Some((MachinePathBuf::from(path), trusted.as_bool()?))).collect(),
-            locations: folders("locations").collect(),
-            worktrees: folders("worktrees").collect(),
+            folders: TrustedFolders {
+                projects: projects.filter_map(|(path, trusted)| Some((MachinePathBuf::from(path), trusted.as_bool()?))).collect(),
+                locations: folders("locations").collect(),
+                worktrees: folders("worktrees").collect(),
+            },
             asked: folders("asked").collect(),
         }
     }
 
     fn to_json(&self) -> Value {
         let projects: serde_json::Map<String, Value> =
-            self.projects.iter().map(|(path, trusted)| (path.to_stored().into_owned(), json!(trusted))).collect();
+            self.folders.projects.iter().map(|(path, trusted)| (path.to_stored().into_owned(), json!(trusted))).collect();
         let list = |folders: &mut dyn Iterator<Item = &MachinePathBuf>| folders.map(|path| path.to_stored()).collect::<Value>();
         json!({
             "projects": projects,
-            "locations": list(&mut self.locations.iter()),
-            "worktrees": list(&mut self.worktrees.iter()),
+            "locations": list(&mut self.folders.locations.iter()),
+            "worktrees": list(&mut self.folders.worktrees.iter()),
             "asked": list(&mut self.asked.iter()),
         })
     }
 
-    /// `getProjectTrustedState`: the answer for the project or the nearest folder above it that
-    /// has one, then whether it is in a trusted location. A worktree can have anyone's branch, so what is above it doesn't tell.
+    /// `getProjectTrustedState`.
     fn state(&self, path: &MachinePath) -> TrustedState {
-        for folder in path.ancestors() {
-            if let Some(trusted) = self.projects.get(folder) {
-                return if *trusted { TrustedState::Yes } else { TrustedState::No };
-            }
-            if let Some(worktree) = crate::linked_worktree(folder) {
-                if self.is_one_of_all(&worktree) {
-                    return TrustedState::Yes;
-                }
-                break;
-            }
+        let worktree = |folder: &MachinePath| crate::linked_worktree(folder).map(|worktree| worktree.shared.map(Into::into));
+        match self.folders.state(path, worktree) {
+            Some(true) => TrustedState::Yes,
+            Some(false) => TrustedState::No,
+            None => TrustedState::Unsure,
         }
-        if self.is_in_location(path) { TrustedState::Yes } else { TrustedState::Unsure }
-    }
-}
-
-impl TrustedPaths {
-    fn is_in_location(&self, path: &MachinePath) -> bool {
-        self.locations.iter().any(|location| path.starts_with(location))
     }
 
     /// Whether every worktree of its repository is trusted.
     fn is_one_of_all(&self, worktree: &LinkedWorktree) -> bool {
-        worktree.shared.as_ref().is_some_and(|shared| self.worktrees.contains(MachinePath::new(shared)))
+        self.folders.has_worktrees_of(worktree.shared.as_ref().map(MachinePath::new))
     }
 }
 
@@ -131,6 +115,14 @@ fn is_scratch(path: &MachinePath) -> bool {
     crate::scratch_folder().is_some_and(|scratches| path.starts_with(scratches))
 }
 
+/// What the user has said about the folders of a computer, for its worker. `None` if every folder is trusted.
+pub fn on_machine(machine: &Machine) -> Option<TrustedFolders> {
+    let mut folders = PATHS.read().unwrap_or_else(|e| e.into_inner()).as_ref()?.folders.clone();
+    // Scratch files are in no repository, even if the user keeps the settings in one.
+    folders.projects.extend(crate::scratch_folder().map(|scratches| (scratches.into(), false)));
+    Some(folders.on(machine))
+}
+
 /// `getProjectTrustedState`.
 pub fn state(path: &MachinePath) -> TrustedState {
     if is_scratch(path) {
@@ -159,7 +151,7 @@ pub fn set_asked(path: &MachinePath, cx: &mut App) {
 /// `setProjectTrusted`: records the user's answer for the project at `path`.
 pub fn set_trusted(path: &MachinePath, trusted: bool, cx: &mut App) {
     change(cx, |paths| {
-        paths.projects.insert(path.to_owned(), trusted);
+        paths.folders.projects.insert(path.to_owned(), trusted);
         paths.asked.remove(path);
     });
 }
@@ -168,7 +160,7 @@ pub fn set_trusted(path: &MachinePath, trusted: bool, cx: &mut App) {
 /// worktree that is trusted as all of its repository are is so only as long as those.
 pub fn opened(path: &MachinePath, cx: &mut App) {
     let is_one_of_all = |paths: &TrustedPaths| {
-        !paths.projects.contains_key(path) && crate::linked_worktree(path).is_some_and(|worktree| paths.is_one_of_all(&worktree))
+        !paths.folders.projects.contains_key(path) && crate::linked_worktree(path).is_some_and(|worktree| paths.is_one_of_all(&worktree))
     };
     let is_one_of_all = PATHS.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(is_one_of_all);
     if is_trusted(path) && !is_one_of_all && !is_scratch(path) {
@@ -181,31 +173,31 @@ pub fn opened(path: &MachinePath, cx: &mut App) {
 pub fn set_worktrees_trusted(shared: &MachinePath, trusted: bool, cx: &mut App) {
     change(cx, |paths| {
         if trusted {
-            paths.worktrees.insert(shared.to_owned());
+            paths.folders.worktrees.insert(shared.to_owned());
         } else {
-            paths.worktrees.remove(shared);
+            paths.folders.worktrees.remove(shared);
         }
     });
 }
 
 /// Whether every worktree of the repository whose worktrees share the folder `shared` is trusted.
 pub fn trusts_worktrees(shared: &MachinePath) -> bool {
-    PATHS.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_none_or(|paths| paths.worktrees.contains(shared))
+    PATHS.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_none_or(|paths| paths.folders.worktrees.contains(shared))
 }
 
 /// Whether a new worktree in `folder` is trusted without an answer of its own. The repository's worktrees share the folder `shared`.
 pub fn trusts_new_worktree(folder: &MachinePath, shared: &MachinePath) -> bool {
     let paths = PATHS.read().unwrap_or_else(|e| e.into_inner());
-    paths.as_ref().is_none_or(|paths| paths.worktrees.contains(shared) || paths.is_in_location(folder))
+    paths.as_ref().is_none_or(|paths| paths.folders.worktrees.contains(shared) || paths.folders.is_in_location(folder))
 }
 
 /// A worktree was made in `folder`: what was answered about another one that was there isn't about it.
 pub fn worktree_made(folder: &MachinePath, trusted: bool, cx: &mut App) {
     change(cx, |paths| {
         if trusted {
-            paths.projects.insert(folder.to_owned(), true);
+            paths.folders.projects.insert(folder.to_owned(), true);
         } else {
-            paths.projects.remove(folder);
+            paths.folders.projects.remove(folder);
         }
         paths.asked.remove(folder);
     });
@@ -214,8 +206,8 @@ pub fn worktree_made(folder: &MachinePath, trusted: bool, cx: &mut App) {
 /// `TrustedPathsSettings.addTrustedPath`: trusts every project under `path`.
 pub fn add_location(path: &MachinePath, cx: &mut App) {
     change(cx, |paths| {
-        if !paths.locations.iter().any(|location| location == path) {
-            paths.locations.push(path.to_owned());
+        if !paths.folders.locations.iter().any(|location| location == path) {
+            paths.folders.locations.push(path.to_owned());
         }
     });
 }
@@ -252,9 +244,11 @@ mod tests {
 
     fn paths(projects: &[(&str, bool)], locations: &[&str]) -> TrustedPaths {
         TrustedPaths {
-            projects: projects.iter().map(|(path, trusted)| (MachinePathBuf::from(path), *trusted)).collect(),
-            locations: locations.iter().map(MachinePathBuf::from).collect(),
-            worktrees: BTreeSet::from([MachinePathBuf::from("/work/app/.git")]),
+            folders: TrustedFolders {
+                projects: projects.iter().map(|(path, trusted)| (MachinePathBuf::from(path), *trusted)).collect(),
+                locations: locations.iter().map(MachinePathBuf::from).collect(),
+                worktrees: BTreeSet::from([MachinePathBuf::from("/work/app/.git")]),
+            },
             asked: BTreeSet::from([MachinePathBuf::from("/asked")]),
         }
     }
@@ -296,19 +290,20 @@ mod tests {
         write("other/.git", "gitdir: ../app/.git/worktrees/review\n");
         let path = |name: &str| dunce::canonicalize(folder.path()).expect("it is there").join(name);
         let mut paths = TrustedPaths::default();
-        paths.projects.insert(path("app").into(), true);
+        paths.folders.projects.insert(path("app").into(), true);
         let states = |paths: &TrustedPaths| {
             ["app/src", "app/part/src", "app/trees/review/src", "other"].map(|name| paths.state(MachinePath::new(&path(name))))
         };
         use TrustedState::{No, Unsure, Yes};
         assert_eq!(states(&paths), [Yes, Yes, Unsure, Unsure]);
-        paths.worktrees.insert(path("app/.git").into());
+        paths.folders.worktrees.insert(path("app/.git").into());
         assert_eq!(states(&paths), [Yes, Yes, Yes, Unsure]);
         // An answer for the worktree itself counts more.
-        paths.projects.insert(path("app/trees/review").into(), false);
+        paths.folders.projects.insert(path("app/trees/review").into(), false);
         assert_eq!(states(&paths), [Yes, Yes, No, Unsure]);
         // As before one in a trusted folder is trusted.
-        let paths = TrustedPaths { locations: vec![path("").into()], ..TrustedPaths::default() };
+        let mut paths = TrustedPaths::default();
+        paths.folders.locations.push(path("").into());
         assert_eq!(states(&paths), [Yes; 4]);
     }
 

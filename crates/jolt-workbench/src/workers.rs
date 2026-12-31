@@ -1,7 +1,8 @@
-//! The connections to the workers, which have the projects' files and run their programs (`docs/remote.md`). The one for this
-//! computer's projects runs in Jolt.
+//! The connections to the workers, which have the projects' files and run their programs (`docs/remote.md`): one for each computer.
+//! The worker of this computer runs in Jolt.
 
 use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,11 +11,16 @@ use futures::future::BoxFuture;
 use futures::{FutureExt as _, StreamExt as _};
 use gpui::{App, AsyncApp, BackgroundExecutor, Global};
 use jolt_git::{Error, Progress};
-use jolt_protocol::{Ask, Client, Clock, GitRepository, ReadGitRepositories, Sessions, Speaker, Talk, Watch, Watching, WorkerPath, pipe};
+use jolt_protocol::{
+    Ask, Client, Clock, GitRepository, Pipe, ReadGitRepositories, Sessions, Speaker, Talk, TrustFolders, Watch, Watching, WorkerPath, pipe,
+};
+use jolt_remote::{Link, State};
+use jolt_settings::trusted_projects::{self, TrustChanged};
 pub(crate) use jolt_ui::answers::{detach, in_time, in_time_on, then, then_in};
 use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 use jolt_worker::ChangesOnDisk;
 
+mod servers;
 #[cfg(test)]
 mod tests;
 mod trial;
@@ -24,28 +30,46 @@ pub(crate) use trial::delay_in_test;
 #[cfg(test)]
 use trial::drop_in_test;
 
-struct Workers {
-    local: Client,
-    /// Has the worker forget all that it was asked for.
-    forget: Box<dyn Fn()>,
-    trial: Arc<trial::Trial>,
-}
+#[derive(Default)]
+struct Workers(HashMap<Machine, Worker>);
 
 impl Global for Workers {}
 
+struct Worker {
+    client: Client,
+    host: Host,
+    trial: Arc<trial::Trial>,
+}
+
+/// Where a worker runs.
+enum Host {
+    Jolt(Arc<Sessions<WorkerClock>>),
+    Server(Arc<Link<WorkerClock>>),
+}
+
 /// Is set each time that a worker has forgotten what it was asked for, as when its computer started again. What was watched has ended
 /// then, and anything may have changed.
-pub(crate) struct NewSession;
+pub(crate) struct NewSession(Machine);
 
 impl Global for NewSession {}
 
-/// For the debug port: what happens to the connection to the worker.
+impl NewSession {
+    /// Whether it is about the worker that has the project at `root`.
+    pub fn concerns(root: &MachinePath, cx: &App) -> bool {
+        cx.global::<Self>().0 == root.machine()
+    }
+}
+
+/// For the debug port: what happens to the connections to the workers.
 pub fn disturb(how: &str, cx: &App) -> bool {
     let Some(workers) = cx.try_global::<Workers>() else { return false };
-    match how {
-        "drop" => workers.trial.drop_now(),
-        "forget" => (workers.forget)(),
-        _ => return false,
+    for worker in workers.0.values() {
+        match (how, &worker.host) {
+            ("drop", _) => worker.trial.drop_now(),
+            ("forget", Host::Jolt(sessions)) => sessions.end_all(),
+            ("forget", Host::Server(_)) => {}
+            _ => return false,
+        }
     }
     true
 }
@@ -57,13 +81,14 @@ pub(crate) fn ask<R: Ask>(
     request: impl FnOnce(WorkerPath) -> R,
     cx: &mut App,
 ) -> BoxFuture<'static, Option<R::Answer>> {
-    ask_local(request(folder(root)), cx)
+    ask_on(&root.machine(), request(folder(root)), cx)
 }
 
 /// The worker that has a project, to ask several things one after the other.
 #[derive(Clone)]
 pub(crate) struct ProjectWorker {
     client: Client,
+    machine: Machine,
     folder: WorkerPath,
 }
 
@@ -71,6 +96,11 @@ impl ProjectWorker {
     /// The project's folder as the worker has it.
     pub fn folder(&self) -> WorkerPath {
         self.folder.clone()
+    }
+
+    /// Where the project is, which tells what the worker's paths are.
+    pub fn machine(&self) -> &Machine {
+        &self.machine
     }
 
     /// There is no answer if the connection ends.
@@ -85,17 +115,18 @@ impl ProjectWorker {
 }
 
 pub(crate) fn of_project(root: &MachinePath, cx: &mut App) -> ProjectWorker {
-    ProjectWorker { client: client(cx).clone(), folder: folder(root) }
+    let machine = root.machine();
+    ProjectWorker { client: client(&machine, cx), machine, folder: folder(root) }
 }
 
 /// Watches something of the project at `root`, for as long as what this gives is kept.
 pub(crate) fn watch<R: Watch>(root: &MachinePath, request: impl FnOnce(WorkerPath) -> R, cx: &mut App) -> Watching<R> {
-    client(cx).watch(request(folder(root)))
+    client(&root.machine(), cx).watch(request(folder(root)))
 }
 
 /// The same for what is also told more later.
 pub(crate) fn talk<R: Talk>(root: &MachinePath, request: impl FnOnce(WorkerPath) -> R, cx: &mut App) -> (Watching<R>, Speaker<R>) {
-    client(cx).talk(request(folder(root)))
+    client(&root.machine(), cx).talk(request(folder(root)))
 }
 
 /// The folder of a project, or of another worktree, as its worker has it.
@@ -103,12 +134,7 @@ pub(crate) fn folder(root: &MachinePath) -> WorkerPath {
     root.on_machine()
 }
 
-/// A path of the worker's as it is known here.
-pub(crate) fn path(path: &WorkerPath) -> MachinePathBuf {
-    MachinePathBuf::on(&Machine::Local, path)
-}
-
-/// The folders of projects on this computer as its worker has them.
+/// The folders of projects as the workers that have them know them.
 pub(crate) fn folders(roots: &[MachinePathBuf]) -> Vec<WorkerPath> {
     roots.iter().map(|root| folder(root)).collect()
 }
@@ -127,7 +153,7 @@ pub(crate) fn change<R: Ask>(
     progress: &Progress,
     cx: &mut App,
 ) -> BoxFuture<'static, Result<R::Answer, Error>> {
-    let answer = client(cx).ask_with_progress(request(folder(root)), progress);
+    let answer = client(&root.machine(), cx).ask_with_progress(request(folder(root)), progress);
     Box::pin(async move { answer.await.map_err(no_answer) })
 }
 
@@ -135,51 +161,117 @@ fn no_answer(error: impl std::fmt::Display) -> Error {
     Error(format!("No answer from the project's worker: {error}"))
 }
 
-fn client(cx: &mut App) -> &Client {
+/// The connection to a computer's worker. One to a server is made when it is first needed.
+fn client(machine: &Machine, cx: &mut App) -> Client {
     if !cx.has_global::<Workers>() {
-        let trial = Arc::new(trial::Trial::new(cx.background_executor().clone()));
-        let (local, worker) = local(cx.background_executor(), trial.clone());
-        let (tell, mut told) = mpsc::unbounded();
-        local.on_new_session(move || drop(tell.unbounded_send(())));
-        cx.spawn(async move |cx| {
-            while told.next().await.is_some() {
-                cx.update(|cx| cx.set_global(NewSession));
+        cx.set_global(Workers::default());
+        jolt_ui::files::set(Arc::new(crate::files::OfWorkers), cx);
+        cx.observe_global::<TrustChanged>(|cx| {
+            for (machine, worker) in &cx.global::<Workers>().0 {
+                worker.client.tell_first(trusted(machine));
             }
         })
         .detach();
-        ANYWHERE.set(Some((local.clone(), cx.to_async())));
-        jolt_ui::files::set(std::sync::Arc::new(crate::files::OfWorker(local.clone())), cx);
-        cx.set_global(Workers { local, forget: Box::new(move || worker.end_all()), trial });
     }
-    &cx.global::<Workers>().local
+    if let Some(worker) = cx.global::<Workers>().0.get(machine) {
+        return worker.client.clone();
+    }
+    let (events, mut told) = mpsc::unbounded();
+    let trial = Arc::new(trial::Trial::new(cx.background_executor().clone()));
+    let clock = WorkerClock(cx.background_executor().clone());
+    let (client, host) = match machine {
+        Machine::Local => local(cx.background_executor(), clock, trial.clone()),
+        Machine::Server(name) => {
+            let link = servers::link(name, events.clone(), clock.clone());
+            let (link_now, impair) = (link.clone(), trial.clone());
+            let connect = move || {
+                let (link, trial) = (link_now.clone(), impair.clone());
+                async move { link.connect().await.map(|pipe| trial.impair(pipe)) }.boxed()
+            };
+            (connected(clock, connect, cx.background_executor()), Host::Server(link))
+        }
+    };
+    client.tell_first(trusted(machine));
+    client.on_new_session(move || drop(events.unbounded_send(servers::Event::NewSession)));
+    ANYWHERE.with_borrow_mut(|clients| clients.insert(machine.clone(), (client.clone(), cx.to_async())));
+    cx.global_mut::<Workers>().0.insert(machine.clone(), Worker { client: client.clone(), host, trial });
+    let of = machine.clone();
+    cx.spawn(async move |cx| {
+        while let Some(event) = told.next().await {
+            cx.update(|cx| match (event, &of) {
+                (servers::Event::NewSession, _) => cx.set_global(NewSession(of.clone())),
+                (event, Machine::Server(name)) => servers::take(name, event, cx),
+                (_, Machine::Local) => {}
+            });
+        }
+    })
+    .detach();
+    client
 }
 
 /// Starts the worker for this computer's projects, which what can only ask it needs.
 pub(crate) fn start(cx: &mut App) {
-    client(cx);
+    client(&Machine::Local, cx);
 }
 
-/// Asks the worker for this computer's projects.
-pub(crate) fn ask_local<R: Ask>(request: R, cx: &mut App) -> BoxFuture<'static, Option<R::Answer>> {
-    let answer = client(cx).ask(request);
+/// Whether there is a connection to the computer's worker, or one is being made. Lists don't connect to servers.
+pub(crate) fn is_used(machine: &Machine, cx: &App) -> bool {
+    *machine == Machine::Local || cx.try_global::<Workers>().is_some_and(|workers| workers.0.contains_key(machine))
+}
+
+/// Whether the computer's worker can answer now.
+pub(crate) fn is_connected(machine: &Machine, cx: &App) -> bool {
+    match machine {
+        Machine::Local => true,
+        Machine::Server(name) => servers::Servers::state(name, cx) == Some(&State::Connected),
+    }
+}
+
+/// What the user has said about the folders of a computer.
+fn trusted(machine: &Machine) -> TrustFolders {
+    let Some(folders) = trusted_projects::on_machine(machine) else { return TrustFolders { everything: true, ..Default::default() } };
+    let answered =
+        |answer: bool| folders.projects.iter().filter(|(_, trusted)| **trusted == answer).map(|(path, _)| folder(path)).collect();
+    TrustFolders {
+        everything: false,
+        trusted: answered(true),
+        not_trusted: answered(false),
+        locations: self::folders(&folders.locations),
+        with_worktrees: folders.worktrees.iter().map(|shared| folder(shared)).collect(),
+    }
+}
+
+/// Asks a computer's worker.
+pub(crate) fn ask_on<R: Ask>(machine: &Machine, request: R, cx: &mut App) -> BoxFuture<'static, Option<R::Answer>> {
+    let answer = client(machine, cx).ask(request);
     Box::pin(async move { answer.await.inspect_err(|error| log::error!("no answer from the worker: {error}")).ok() })
 }
 
 /// The answer to a request, if it comes in time.
-pub(crate) fn now<R: Ask>(request: R, cx: &App) -> Option<R::Answer> {
-    let answer = cx.try_global::<Workers>()?.local.ask(request);
+pub(crate) fn now<R: Ask>(machine: &Machine, request: R, cx: &App) -> Option<R::Answer> {
+    let answer = cx.try_global::<Workers>()?.0.get(machine)?.client.ask(request);
     in_time(answer, cx).ok()?.ok()
 }
 
 thread_local! {
-    /// The worker and the app, for what answers without being told the app.
-    static ANYWHERE: RefCell<Option<(Client, AsyncApp)>> = const { RefCell::new(None) };
+    /// The workers and the app, for what answers without being told the app.
+    static ANYWHERE: RefCell<HashMap<Machine, (Client, AsyncApp)>> = RefCell::default();
 }
 
-/// Asks where the app isn't at hand. `answered` hears the answer at once if it comes in time, and later with the app. It gives whether it could ask:
-/// another thread than the main one can't.
-pub(crate) fn ask_from_anywhere<R: Ask>(request: R, answered: impl FnOnce(R::Answer, Option<&mut App>) + 'static) -> bool {
-    let Some((client, app)) = ANYWHERE.with_borrow(Clone::clone) else { return false };
+/// The connection to a worker where the app isn't at hand. There is none on another thread than the main one, and none to a server that nothing
+/// has connected to.
+pub(crate) fn from_anywhere(machine: &Machine) -> Option<Client> {
+    ANYWHERE.with_borrow(|clients| clients.get(machine).map(|(client, _)| client.clone()))
+}
+
+/// Asks where the app isn't at hand. `answered` hears the answer at once if it comes in time, and later with the app. It gives whether it could
+/// ask, see [`from_anywhere`].
+pub(crate) fn ask_from_anywhere<R: Ask>(
+    machine: &Machine,
+    request: R,
+    answered: impl FnOnce(R::Answer, Option<&mut App>) + 'static,
+) -> bool {
+    let Some((client, app)) = ANYWHERE.with_borrow(|clients| clients.get(machine).cloned()) else { return false };
     match in_time_on(client.ask(request), app.foreground_executor(), app.background_executor().is_test()) {
         Ok(Ok(answer)) => answered(answer, None),
         Ok(Err(error)) => log::error!("no answer from the worker: {error}"),
@@ -192,6 +284,13 @@ pub(crate) fn ask_from_anywhere<R: Ask>(request: R, answered: impl FnOnce(R::Ans
             .detach(),
     }
     true
+}
+
+/// The paths by the computers that they are on, this one first.
+pub(crate) fn by_machine(paths: impl IntoIterator<Item = MachinePathBuf>) -> BTreeMap<Machine, Vec<MachinePathBuf>> {
+    let mut machines = BTreeMap::<_, Vec<_>>::new();
+    paths.into_iter().for_each(|path| machines.entry(path.machine()).or_default().push(path));
+    machines
 }
 
 /// Numbers requests for the same thing, since a later one may be answered first. The answer to an earlier one is outdated then.
@@ -217,23 +316,30 @@ impl Order {
 }
 
 /// Starts the worker for this computer's projects. The messages to it are the same as to any other.
-fn local(executor: &BackgroundExecutor, trial: Arc<trial::Trial>) -> (Client, Arc<Sessions<WorkerClock>>) {
+fn local(executor: &BackgroundExecutor, clock: WorkerClock, trial: Arc<trial::Trial>) -> (Client, Host) {
     let changes = if executor.is_test() { ChangesOnDisk::Ignored } else { ChangesOnDisk::Told };
-    let clock = WorkerClock(executor.clone());
     let tasks = executor.clone();
     let worker = jolt_worker::sessions(clock.clone(), changes, move |task| tasks.spawn(task).detach());
-    let (tasks, connected) = (executor.clone(), worker.clone());
+    let (tasks, accepts) = (executor.clone(), worker.clone());
     let connect = move || {
         let (here, there) = pipe();
-        tasks.spawn(connected.clone().accept(there)).detach();
-        let here = trial.impair(here);
-        std::future::ready(Some(here)).boxed()
+        tasks.spawn(accepts.clone().accept(there)).detach();
+        std::future::ready(Some(trial.impair(here))).boxed()
     };
+    (connected(clock, connect, executor), Host::Jolt(worker))
+}
+
+/// A client whose connections `connect` makes.
+fn connected(
+    clock: WorkerClock,
+    connect: impl Fn() -> BoxFuture<'static, Option<Pipe>> + Send + Sync + 'static,
+    executor: &BackgroundExecutor,
+) -> Client {
     let (pipe, later, connection) = jolt_protocol::sessions(clock, connect);
     let (client, read_answers) = Client::new(pipe, later);
     executor.spawn(connection).detach();
     executor.spawn(read_answers).detach();
-    (client, worker)
+    client
 }
 
 #[derive(Clone)]

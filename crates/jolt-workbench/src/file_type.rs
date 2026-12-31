@@ -75,7 +75,7 @@ fn holds_text(path: &MachinePath) -> bool {
         detected().insert(of, answer.first().copied());
         cx.into_iter().for_each(|cx| cx.refresh_windows());
     };
-    let is_asked = workers::ask_from_anywhere(CheckTextFiles { paths: vec![workers::folder(path)] }, answered);
+    let is_asked = workers::ask_from_anywhere(&path.machine(), CheckTextFiles { paths: vec![workers::folder(path)] }, answered);
     if !is_asked {
         detected().remove(path);
     }

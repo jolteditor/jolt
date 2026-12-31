@@ -12,10 +12,10 @@ use jolt_editor::Document;
 use jolt_protocol::{
     ConfigurationFiles, FileMatches, FileReplacement, FindText, FindUsagesAt, LinePosition, MatchRows, PlaceInFile, PlacesInFile,
     PlacesToReplace, PlanReplacements, PlannedReplacements, SearchEnd, SearchPattern, SearchPosition, SearchScope, SearchedFiles,
-    SearchedTexts, TextFound, UnsavedText, UsagesFound, Watching,
+    SearchedTexts, TextFound, UnsavedText, UsagesFound, Watch, Watching,
 };
 use jolt_settings::encodings;
-use jolt_util::machine_path::{MachinePath, MachinePathBuf};
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 
 use super::{FileChange, Hit};
 use crate::editor_area::disk;
@@ -43,6 +43,11 @@ impl Buffers {
             self.unsaved.remove(&path);
         }
         self.texts.insert(path, text);
+    }
+
+    /// The computer that has the files.
+    pub fn machine(&self) -> Machine {
+        self.root.machine()
     }
 
     pub fn remove(&mut self, path: &MachinePath) {
@@ -109,8 +114,9 @@ impl TextSearch {
         limit: usize,
         shown: impl FnOnce(&MachinePath) -> Vec<Range<usize>>,
         cx: &mut App,
-    ) -> Watching<FindText> {
-        let goes_on_in = self.after.as_ref().filter(|after| after.taken > 0).map(|after| workers::path(&after.file));
+    ) -> Finding<FindText> {
+        let machine = buffers.root.machine();
+        let goes_on_in = self.after.as_ref().filter(|after| after.taken > 0).map(|after| machine.path(&after.file));
         let request = FindText {
             scope: self.scope.clone(),
             texts: buffers.searched(),
@@ -123,20 +129,20 @@ impl TextSearch {
             after: self.after.clone(),
             found_before: goes_on_in.map(|path| shown(&path)).unwrap_or_default(),
         };
-        workers::watch(&buffers.root, |_| request, cx)
+        Finding { found: workers::watch(&buffers.root, |_| request, cx), machine }
     }
 
     /// Whether the next page starts within the file.
     pub fn goes_on_in(&self, path: &MachinePath) -> bool {
-        self.after.as_ref().is_some_and(|after| after.taken > 0 && workers::path(&after.file) == path)
+        self.after.as_ref().is_some_and(|after| after.taken > 0 && after.file == workers::folder(path))
     }
 
     /// All of the next page, and whether it is the last one.
-    pub async fn whole_page(mut page: Watching<FindText>) -> (Vec<Hit>, SearchEnd) {
+    pub async fn whole_page(mut page: Finding<FindText>) -> (Vec<Hit>, SearchEnd) {
         let mut hits = Vec::new();
         loop {
             let (files, end) = found_meanwhile(&mut page).await;
-            hits.extend(files.into_iter().flat_map(Hit::of_file));
+            hits.extend(files.into_iter().flat_map(|file| Hit::of_file(&page.machine, file)));
             if let Some(end) = end {
                 return (hits, end);
             }
@@ -162,9 +168,9 @@ impl TextSearch {
                 let (files, end) = found_meanwhile(&mut page).await;
                 if let Some(file) = files.last() {
                     let places = file.rows.iter().flat_map(|row| row.matches.iter().cloned());
-                    last = Some((workers::path(&file.path), places.collect()));
+                    last = Some((page.machine.path(&file.path), places.collect()));
                 }
-                let usages: Vec<_> = files.into_iter().flat_map(|file| usages_of(file, is_of_files)).collect();
+                let usages: Vec<_> = files.into_iter().flat_map(|file| usages_of(&page.machine, file, is_of_files)).collect();
                 if !usages.is_empty() && !take(usages).await {
                     return false;
                 }
@@ -181,10 +187,16 @@ impl TextSearch {
     }
 }
 
+/// What a computer finds.
+pub(crate) struct Finding<R: Watch> {
+    found: Watching<R>,
+    pub machine: Machine,
+}
+
 /// The files found since the last time, and the end of the page if it has come to that. Waits for either.
-pub(super) async fn found_meanwhile(page: &mut Watching<FindText>) -> (Vec<FileMatches>, Option<SearchEnd>) {
+pub(super) async fn found_meanwhile(page: &mut Finding<FindText>) -> (Vec<FileMatches>, Option<SearchEnd>) {
     let mut files = Vec::new();
-    let mut next = page.next().await;
+    let mut next = page.found.next().await;
     loop {
         match next {
             Some(TextFound::File(file)) => files.push(file),
@@ -192,7 +204,7 @@ pub(super) async fn found_meanwhile(page: &mut Watching<FindText>) -> (Vec<FileM
             // The worker is gone.
             None => return (files, Some(SearchEnd { after: None, is_in_configuration: false })),
         }
-        next = page.next_now();
+        next = page.found.next_now();
         if next.is_none() {
             return (files, None);
         }
@@ -201,8 +213,8 @@ pub(super) async fn found_meanwhile(page: &mut Watching<FindText>) -> (Vec<FileM
 
 impl Hit {
     /// The rows of a file.
-    pub fn of_file(file: FileMatches) -> impl Iterator<Item = Self> {
-        let (path, name, stamp) = (Arc::new(workers::path(&file.path)), Arc::<str>::from(file.name), file.hash);
+    pub fn of_file(machine: &Machine, file: FileMatches) -> impl Iterator<Item = Self> + use<> {
+        let (path, name, stamp) = (Arc::new(machine.path(&file.path)), Arc::<str>::from(file.name), file.hash);
         file.rows.into_iter().filter_map(move |row| {
             let mut matches = row.matches.into_iter().map(|range| (range.start, range.end));
             let (start, end) = matches.next()?;
@@ -213,8 +225,8 @@ impl Hit {
 }
 
 /// The usages in a file, which show its icon if that is all they have (`is_of_files`) or a language server found them.
-fn usages_of(file: FileMatches, file_icon: bool) -> impl Iterator<Item = Usage> {
-    let (path, name) = (Arc::new(workers::path(&file.path)), Arc::<str>::from(file.name));
+fn usages_of(machine: &Machine, file: FileMatches, file_icon: bool) -> impl Iterator<Item = Usage> + use<> {
+    let (path, name) = (Arc::new(machine.path(&file.path)), Arc::<str>::from(file.name));
     file.rows.into_iter().filter_map(move |row| {
         Some(Usage {
             id: 0,
@@ -238,7 +250,7 @@ pub(super) fn ask_usages_at(
     files: SearchedFiles,
     buffers: &Buffers,
     cx: &mut App,
-) -> Watching<FindUsagesAt> {
+) -> Finding<FindUsagesAt> {
     let position = |position: jolt_lsp::types::Position| LinePosition { line: position.line, character: position.character };
     let mut of_files: Vec<PlacesInFile> = Vec::new();
     let mut indices: HashMap<MachinePathBuf, usize> = HashMap::new();
@@ -251,21 +263,21 @@ pub(super) fn ask_usages_at(
         of_files[index].places.push(PlaceInFile { start: position(place.range.start), end: position(place.range.end) });
     }
     let request = FindUsagesAt { scope: scope_of(project, project, files), texts: buffers.searched(), files: of_files };
-    workers::watch(project, |_| request, cx)
+    Finding { found: workers::watch(project, |_| request, cx), machine: project.machine() }
 }
 
 /// Gives `take` the usages found, until it has enough. Tells how many places are outside of the scope.
-pub(crate) async fn take_usages(mut found: Watching<FindUsagesAt>, take: &mut impl AsyncFnMut(Vec<Usage>) -> bool) -> usize {
+pub(crate) async fn take_usages(mut found: Finding<FindUsagesAt>, take: &mut impl AsyncFnMut(Vec<Usage>) -> bool) -> usize {
     loop {
         let (mut usages, mut outside) = (Vec::new(), None);
-        let mut next = found.next().await;
+        let mut next = found.found.next().await;
         let is_gone = next.is_none();
         while let Some(found_now) = next {
             match found_now {
-                UsagesFound::File(file) => usages.extend(usages_of(file, true)),
+                UsagesFound::File(file) => usages.extend(usages_of(&found.machine, file, true)),
                 UsagesFound::Outside(count) => outside = Some(count),
             }
-            next = found.next_now();
+            next = found.found.next_now();
         }
         if !usages.is_empty() && !take(usages).await || is_gone {
             return 0;
@@ -300,9 +312,9 @@ pub(crate) fn plan_replacements(
     workers::ask(&buffers.root, |_| request, cx)
 }
 
-impl From<FileReplacement> for FileChange {
-    fn from(planned: FileReplacement) -> Self {
+impl FileChange {
+    pub(crate) fn of(machine: &Machine, planned: FileReplacement) -> Self {
         let Range { start, end } = planned.range;
-        Self { path: workers::path(&planned.path), stamp: planned.hash, start, end, text: planned.text }
+        Self { path: machine.path(&planned.path), stamp: planned.hash, start, end, text: planned.text }
     }
 }

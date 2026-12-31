@@ -16,6 +16,7 @@ use jolt_protocol::{
     ChangeFiles, FileAction, FileCommandRepeated, FileOperation, FileOperationDone, FileStamp, FilesChanged, ForgetFileCommands,
     IfFileExists, PathKind, PathType, ReadPathKinds, RepeatFileCommand, WorkerPath,
 };
+use jolt_util::machine_path::Machine;
 
 use super::disk;
 use super::files::Stored;
@@ -54,9 +55,9 @@ pub(super) fn moved(path: &MachinePath, from: &MachinePath, to: &MachinePath) ->
 }
 
 impl FileStep {
-    fn of(step: jolt_protocol::FileStep) -> Self {
+    fn of(machine: &Machine, step: jolt_protocol::FileStep) -> Self {
         use jolt_protocol::FileStep as Done;
-        let path = |path: WorkerPath| workers::path(&path);
+        let path = |path: WorkerPath| machine.path(&path);
         match step {
             Done::Create { path: new, stamp } => Self::Create(path(new), stamp),
             Done::CreateFolder(_) => Self::CreateFolder,
@@ -68,8 +69,8 @@ impl FileStep {
         }
     }
 
-    pub fn all_of(steps: Vec<jolt_protocol::FileStep>) -> Vec<Self> {
-        steps.into_iter().map(Self::of).collect()
+    pub fn all_of(machine: &Machine, steps: Vec<jolt_protocol::FileStep>) -> Vec<Self> {
+        steps.into_iter().map(|step| Self::of(machine, step)).collect()
     }
 
     /// Whether the step made the file at `path`, as it is with that stamp, or moved it there.
@@ -220,10 +221,11 @@ pub(super) fn repeat(
     cx: &mut App,
 ) -> BoxFuture<'static, (Vec<FileStep>, Result<(), String>)> {
     let answer = workers::change(root, |_| RepeatFileCommand { command, is_redo }, &Progress::default(), cx);
+    let machine = root.machine();
     async move {
         let FileCommandRepeated { steps, error } =
             answer.await.unwrap_or_else(|error| FileCommandRepeated { steps: Vec::new(), error: Some(error.0) });
-        (FileStep::all_of(steps), error.map_or(Ok(()), Err))
+        (FileStep::all_of(&machine, steps), error.map_or(Ok(()), Err))
     }
     .boxed()
 }
@@ -265,7 +267,8 @@ impl EditorArea {
             })
         };
         self.go_on(answer.boxed(), window, cx, move |this, FilesChanged { command, operations }, window, cx| {
-            let done = |FileOperationDone { steps, error }| (FileStep::all_of(steps), error);
+            let machine = this.root.machine();
+            let done = |FileOperationDone { steps, error }| (FileStep::all_of(&machine, steps), error);
             let operations: Vec<Operation> = operations.into_iter().map(done).collect();
             operations.iter().for_each(|(steps, _)| this.follow(steps, false, cx));
             then(this, command, operations, window, cx);

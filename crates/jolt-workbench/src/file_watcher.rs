@@ -7,7 +7,7 @@ use gpui::{Context, EventEmitter, Task};
 use jolt_lsp::FileChangeType;
 use jolt_protocol::{DiskChangeKind, DiskChanges, WatchDiskChanges};
 use jolt_settings::default_exclusions::DefaultExclusions;
-use jolt_util::machine_path::{MachinePath, MachinePathBuf};
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 
 use crate::project_files::default_lines;
 use crate::workers;
@@ -37,14 +37,14 @@ pub(crate) struct Changes {
 }
 
 impl Changes {
-    fn of(changes: DiskChanges) -> Self {
+    fn of(machine: &Machine, changes: DiskChanges) -> Self {
         let has_included = changes.files.iter().any(|file| !file.is_excluded);
         let kind = |kind| match kind {
             DiskChangeKind::Created => FileChangeType::CREATED,
             DiskChangeKind::Changed => FileChangeType::CHANGED,
             DiskChangeKind::Deleted => FileChangeType::DELETED,
         };
-        let files: Vec<_> = changes.files.iter().map(|file| FileEvent { path: workers::path(&file.path), kind: kind(file.kind) }).collect();
+        let files: Vec<_> = changes.files.iter().map(|file| FileEvent { path: machine.path(&file.path), kind: kind(file.kind) }).collect();
         Self {
             paths: files.iter().map(|file| file.path.clone()).collect(),
             files,
@@ -88,15 +88,21 @@ impl EventEmitter<FilesChanged> for FileWatcher {}
 impl FileWatcher {
     pub fn new(root: MachinePathBuf, cx: &mut Context<Self>) -> Self {
         cx.observe_global::<DefaultExclusions>(|this, cx| this.watching = Self::watch(&this.root, cx)).detach();
-        cx.observe_global::<workers::NewSession>(|this, cx| this.watching = Self::watch(&this.root, cx)).detach();
+        cx.observe_global::<workers::NewSession>(|this, cx| {
+            if workers::NewSession::concerns(&this.root, cx) {
+                this.watching = Self::watch(&this.root, cx);
+            }
+        })
+        .detach();
         Self { watching: Self::watch(&root, cx), root }
     }
 
     fn watch(root: &MachinePath, cx: &mut Context<Self>) -> Task<()> {
         let mut watching = workers::watch(root, |project| WatchDiskChanges { project, default_exclusions: default_lines() }, cx);
+        let machine = root.machine();
         cx.spawn(async move |this, cx| {
             while let Some(changes) = watching.next().await {
-                let changes = Changes::of(changes);
+                let changes = Changes::of(&machine, changes);
                 if !changes.is_empty() && this.update(cx, |_, cx| cx.emit(FilesChanged(Rc::new(changes)))).is_err() {
                     break;
                 }

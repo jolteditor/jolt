@@ -9,12 +9,14 @@ import "shared.proto";
 message MachineRequest {
   oneof kind {
     ReadMachineUsage read_machine_usage = 1;
+    TrustFolders trust_folders = 2;
   }
 }
 
 message MachineResponse {
   oneof kind {
     ReadMachineUsageAnswer read_machine_usage = 1;
+    TrustFoldersAnswer trust_folders = 2;
   }
 }
 
@@ -36,3 +38,17 @@ message MachineSpace {
   uint64 used = 1;
   uint64 total = 2;
 }
+
+// Which folders the user trusts, in place of what was said before. Programs that a project's files name only run in those.
+message TrustFolders {
+  bool everything = 1;
+  // What the user said about folders. The closest one counts for what is in them.
+  repeated Path trusted = 2;
+  repeated Path not_trusted = 3;
+  // Projects in these are trusted if nothing was said about them, also worktrees.
+  repeated Path locations = 4;
+  // The folders that the worktrees of a repository share. Those are all trusted.
+  repeated Path with_worktrees = 5;
+}
+
+message TrustFoldersAnswer {}

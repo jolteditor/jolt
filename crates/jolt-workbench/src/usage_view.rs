@@ -622,6 +622,7 @@ impl UsageView {
         let planned = plan_replacements(&places, &self.buffers(cx), pattern, request.replacement().to_owned(), cx);
         workers::detach(workers::then(planned, self, cx, move |this, planned, cx| {
             let Some(planned) = planned else { return };
+            let machine = this.root.machine();
             // The rows may be others by now.
             let malformed: HashSet<usize> =
                 planned.malformed.iter().filter_map(|malformed| Some(usages.get(malformed.place)?.id)).collect();
@@ -632,7 +633,7 @@ impl UsageView {
             let (malformed, replaced): (Vec<_>, Vec<_>) = rows.partition(is_malformed);
             this.model.set_excluded(&malformed, true);
             this.remove_rows(&replaced, cx);
-            cx.emit(UsageViewEvent::Replace(planned.files.into_iter().map(Into::into).collect()));
+            cx.emit(UsageViewEvent::Replace(planned.files.into_iter().map(|file| FileChange::of(&machine, file)).collect()));
             if this.model.is_empty() {
                 cx.emit(UsageViewEvent::Done);
             }

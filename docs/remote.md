@@ -102,7 +102,7 @@ it would change the local file, without an error. So the compiler has to find th
 - **A worker knows no machines.** The messages have a `WorkerPath`: a path on the worker's computer, with the rules of its system:
   separators, whether case matters, and names that aren't valid Unicode, which Linux allows. `PathBuf` follows the rules of the
   computer it runs on, so it would be wrong for a Linux project in Jolt on Windows.
-- **In one place each way** a path becomes a worker's (`on_machine`) and a worker's answer gets its machine (`workers::path`).
+- **In one place each way** a path becomes a worker's (`on_machine`) and a worker's answer gets its machine (`Machine::path`).
   Git's own types keep a `PathBuf`, mostly relative to the repository.
 - **Files are reached through the machine**, by messages to its worker.
 - **Copying between machines names both.**
@@ -111,9 +111,8 @@ it would change the local file, without an error. So the compiler has to find th
 - **A test rejects `std::fs`, `Path::exists` and `process::Command`** in the crates that are for the UI, but for a list of
   exceptions: `only_the_worker_uses_the_disk.rs` in `jolt-worker`.
 
-To do with the connection to servers: `workers::path` takes every answer to be about this computer, paths that the user types in
-a dialog or a search are taken to be on this computer (`on_same_machine` is for them), and a worktree on a server counts as a project
-of its own in the settings (`linked_worktree`).
+Missing: paths that the user types in a dialog or a search are taken to be on this computer (`on_same_machine` is for them), and a
+worktree on a server counts as a project of its own in the settings (`linked_worktree`).
 
 ## Protocol
 
@@ -372,15 +371,18 @@ Connecting:
 
 The worker is a static Linux program, so the version of the system's C library doesn't matter.
 
-**What is there now:** the worker's program (`jolt-worker`) and Jolt's side of a connection (`jolt-remote`). Jolt's UI has no servers yet.
-The packages are built with the workers, but the linker leaves them out until the UI uses them.
+**What is there now:** the worker's program (`jolt-worker`), Jolt's side of a connection (`jolt-remote`) and one connection for each
+machine that has an open project (`jolt-workbench/src/workers.rs`). Servers are kept in `servers.json`. The UI can't add one, and doesn't
+show the state of a connection or what `ssh` asks.
 
 - **The folder of a worker** is `~/.jolt/workers/HASH`, which only the user can open. It has the program, its log and its socket.
 - **The worker has the environment of the user's login shell**, as Jolt has on macOS. `ssh` starts programs with hardly any variables.
 - **It ends a minute after its last session.** A session lasts up to three hours without a connection, see
   [Connections that drop](#connections-that-drop).
 - **Workers that weren't started for 30 days are deleted** when another one starts.
-- **No folder is trusted** by a worker on a server until Jolt can tell it which are.
+- **No folder is trusted until Jolt says so.** Jolt tells each worker which folders of its machine are trusted (`TrustFolders`), before
+  anything else, after every change and again after a new session. The worker decides with it, also for worktrees. A folder is
+  trusted while one of the connected sessions trusts it.
 - **What a startup file prints** on the server before the script runs is skipped.
 - **`ssh` starts Jolt for each question** (`SSH_ASKPASS`). That one passes the question through a socket to the Jolt that runs.
 - **Passwords and passphrases are kept until Jolt quits**, once a login with them has worked. One that is asked for a second time in a

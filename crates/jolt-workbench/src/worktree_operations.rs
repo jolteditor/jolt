@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Context, Entity, Global, Window};
-use jolt_git::{Error, NewWorktree, Progress, RefKind};
+use jolt_git::{Error, Progress, RefKind};
 use jolt_protocol::{
     AddGitWorktree, AddedGitWorktree, DeleteGitWorktree, GitBranchInUse, GitRefs, GitRepository, GitWorktreeLoss, ReadGitRefs,
     ReadGitWorktreeLoss,
@@ -72,8 +72,9 @@ fn show_dialog(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let location = usual_location(&root, &crate::workers::path(&repository.root));
-    let content = cx.new(|cx| NewWorktreeDialog::new(&repository, refs, from.as_ref(), &location.display().to_string(), window, cx));
+    let location = usual_location(&root, &root.machine().path(&repository.root));
+    let content =
+        cx.new(|cx| NewWorktreeDialog::new(root.machine(), &repository, refs, from.as_ref(), &location.display().to_string(), window, cx));
     let (preferred, least) = content.update(cx, |dialog, cx| {
         let preferred = dialog.preferred_size(DIALOG_WIDTH - 2. * INSET_X, window, cx);
         (preferred, gpui::size(dialog.least_width(window, cx), preferred.height))
@@ -127,8 +128,8 @@ fn create(root: MachinePathBuf, chosen: Chosen, shares_branch: bool, cx: &mut Ap
         let id = processes.update(cx, |processes, cx| processes.start("Creating worktree", Some(cancel), Default::default(), cx));
         (processes, id)
     });
-    let NewWorktree { folder, from, branch, is_trusted } = chosen.worktree.clone();
-    let worktree = workers::folder(MachinePath::new(&folder));
+    let Chosen { folder, from, branch, is_trusted, .. } = chosen.clone();
+    let worktree = workers::folder(&folder);
     let add = |folder| AddGitWorktree { folder, worktree, from, branch, is_trusted, shares_branch };
     let added = workers::change(&root, add, &progress, cx);
     cx.spawn(async move |cx| {
@@ -142,7 +143,7 @@ fn create(root: MachinePathBuf, chosen: Chosen, shares_branch: bool, cx: &mut Ap
             match added {
                 AddedGitWorktree::Cancelled => {}
                 AddedGitWorktree::Made(made) => {
-                    let folder = crate::workers::path(&made);
+                    let folder = root.machine().path(&made);
                     trusted_projects::worktree_made(&folder, chosen.is_own, cx);
                     crate::open_or_activate(folder, cx);
                 }
@@ -169,7 +170,7 @@ pub(crate) fn conflict(branch: &str, folder: &MachinePath, buttons: &[&'static s
 
 /// `confirmCreateWorktreeIgnoringOtherWorktree`: another worktree has the branch, which git only gives to a second one when it is told.
 fn ask_to_share(root: MachinePathBuf, chosen: Chosen, GitBranchInUse { branch, folder, error }: GitBranchInUse, cx: &mut App) {
-    let options = conflict(&branch, &crate::workers::path(&folder), &["Create Anyway", "&Cancel"]);
+    let options = conflict(&branch, &root.machine().path(&folder), &["Create Anyway", "&Cancel"]);
     projects_window::with_window(cx, move |_, window, cx| {
         let answered = move |choice: Option<usize>, cx: &mut App| match choice {
             Some(0) => create(root, chosen, true, cx),

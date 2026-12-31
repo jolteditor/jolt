@@ -11,7 +11,7 @@ use jolt_ui::ActiveTheme as _;
 use jolt_ui::application_activation::ApplicationActivation;
 use jolt_ui::current_theme::window as window_theme;
 use jolt_ui::progress_bar::ProgressBar;
-use jolt_util::machine_path::{MachinePath, MachinePathBuf};
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 
 use super::{NoProject, PADDING};
 use crate::{OpenProjects, workers};
@@ -109,10 +109,11 @@ impl Usage {
     }
 }
 
-/// The folders of the projects that are loaded.
+/// The folders of the projects on this computer that are loaded.
 fn projects(cx: &App) -> Vec<MachinePathBuf> {
     let projects = cx.try_global::<OpenProjects>().map(|open| open.0.as_slice()).unwrap_or_default();
-    projects.iter().filter(|project| project.workbench.upgrade().is_some()).map(|project| project.root.clone()).collect()
+    let is_here = |project: &&crate::open_projects::OpenProject| project.root.as_local().is_some() && project.workbench.upgrade().is_some();
+    projects.iter().filter(is_here).map(|project| project.root.clone()).collect()
 }
 
 impl NoProject {
@@ -121,7 +122,7 @@ impl NoProject {
         self.usage.reading = Some(cx.spawn(async move |this, cx| {
             while let Ok(Some(projects)) = this.read_with(cx, |this, cx| this.shows_projects().then(|| projects(cx))) {
                 let request = ReadMachineUsage { projects: workers::folders(&projects) };
-                let usage = cx.update(|cx| workers::ask_local(request, cx));
+                let usage = cx.update(|cx| workers::ask_on(&Machine::Local, request, cx));
                 let own = cx.background_spawn(async { Processes::now().memory(std::process::id()) });
                 let (usage, own) = futures::join!(usage, own);
                 let shown = Shown::new(own, usage.unwrap_or_default(), projects);

@@ -275,7 +275,8 @@ impl ProjectView {
     fn read_sources(&mut self, cx: &mut Context<Self>) {
         let sources = crate::workers::ask(&self.root, |project| ReadSourceFolders { project }, cx);
         crate::workers::detach(crate::workers::then(sources, self, cx, |this, sources, cx| {
-            let sources = sources.unwrap_or_default().into_iter().map(|source| (crate::workers::path(&source.folder), source.is_test));
+            let machine = this.root.machine();
+            let sources = sources.unwrap_or_default().into_iter().map(|source| (machine.path(&source.folder), source.is_test));
             let sources = sources.collect();
             if this.model.sources != sources {
                 this.model.sources = sources;

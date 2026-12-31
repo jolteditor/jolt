@@ -252,7 +252,8 @@ macro_rules! requests {
                 }
             }
 
-            /// Whether what is asked for later has to wait for it: it is to find the files as they are saved.
+            /// Whether what is asked for later has to wait for it: it is to find the files as they are saved, and to know
+            /// which are trusted.
             pub(crate) fn goes_first(&self) -> bool {
                 matches!(
                     self,
@@ -262,6 +263,7 @@ macro_rules! requests {
                         | Self::RepeatFileCommand(_)
                         | Self::SaveGitStagedFile(_)
                         | Self::OverwriteFile(_)
+                        | Self::TrustFolders(_)
                 )
             }
 
@@ -391,6 +393,7 @@ requests! {
     }
     Machine = (MachineRequest in machine_request, MachineResponse in machine_response) {
         ReadMachineUsage = "read_machine_usage" -> MachineUsage;
+        TrustFolders = "trust_folders" -> ();
     }
     Git = (GitRequest in git_request, GitResponse in git_response) {
         ReadGitCheckedOut = "read_git_checked_out" -> Option<CheckedOut>;

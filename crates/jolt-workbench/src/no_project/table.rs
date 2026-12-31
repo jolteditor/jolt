@@ -14,6 +14,7 @@ use jolt_protocol::{FindGitRepositories, GitRepositoryAtHome};
 use jolt_ui::icons::general;
 use jolt_ui::press::Releases;
 use jolt_ui::{ActiveTheme as _, icon};
+use jolt_util::machine_path::Machine;
 
 use super::rows::{self, CHANGES_WIDTH, COLUMN_GAP, ROW_HEIGHT, RowLook, USED_WIDTH, text};
 use super::{Content, NoProject, PADDING, PAGE_BOTTOM, changes};
@@ -79,7 +80,7 @@ impl NoProject {
         } else if self.table.repositories.is_none() {
             let search = cx.spawn(async move |this, cx| {
                 ended.await;
-                let found = cx.update(|cx| workers::ask_local(FindGitRepositories {}, cx)).await.unwrap_or_default();
+                let found = cx.update(|cx| workers::ask_on(&Machine::Local, FindGitRepositories {}, cx)).await.unwrap_or_default();
                 this.update(cx, |this, cx| {
                     if let Some(repositories) = &mut this.table.repositories {
                         repositories.found = Some(found);
@@ -99,7 +100,7 @@ impl NoProject {
         if let Some(repositories) = &self.table.repositories {
             let line = |found: &GitRepositoryAtHome| {
                 let used = found.last_used.and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map_or(0, |time| time.as_secs() as i64);
-                Some(TableLine::repository(crate::workers::path(&found.folder), found.branch.clone().map(Into::into), used))
+                Some(TableLine::repository(Machine::Local.path(&found.folder), found.branch.clone().map(Into::into), used))
             };
             return repositories.found.iter().flatten().filter_map(line).collect();
         }

@@ -2299,6 +2299,7 @@ mod tests {
     /// A further tab has filters of its own, which come back, and shows what was read only once it is in front.
     #[gpui::test]
     fn a_further_tab_waits_until_it_is_in_front(cx: &mut TestAppContext) {
+        crate::test_support::connect(cx);
         let (_folder, repository) = crate::test_support::repository(&[("a.txt", "a\n")]);
         let root = repository.root().to_owned();
         jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(&root));
@@ -2397,6 +2398,7 @@ mod tests {
 
     #[gpui::test]
     fn a_merge_shows_its_own_changes_and_those_to_its_parents(cx: &mut TestAppContext) {
+        crate::test_support::connect(cx);
         let dir = std::env::temp_dir().join(format!("jolt-log-merge-{}", std::process::id()));
         let (repository, hash, _) = log_changes::tests::merge(MachinePath::new(&dir));
         let root = repository.root().to_path_buf();
@@ -2450,6 +2452,7 @@ mod tests {
 
     #[gpui::test]
     fn the_preview_follows_the_selected_changes(cx: &mut TestAppContext) {
+        crate::test_support::connect(cx);
         let dir = tempfile::tempdir().unwrap();
         let (repository, hash, _) = log_changes::tests::merge(MachinePath::new(dir.path()));
         let root = repository.root().to_path_buf();

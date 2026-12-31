@@ -908,6 +908,7 @@ mod tests {
 
     #[gpui::test]
     async fn says_what_keeps_commits_from_being_changed(cx: &mut TestAppContext) {
+        crate::test_support::connect(cx);
         cx.update(|cx| {
             jolt_ui::init("Islands Dark", cx).expect("the theme");
             load_texts(cx);

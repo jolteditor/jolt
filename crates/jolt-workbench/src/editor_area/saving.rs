@@ -37,6 +37,7 @@ impl Saved {
 
 /// A text on its way to where it is stored.
 struct Sent {
+    number: u64,
     stored: Stored,
     text: Arc<Document>,
     format: FileFormat,
@@ -202,8 +203,10 @@ impl EditorArea {
         }
         state.format = state.format.for_writing(&text);
         let content = state.bytes_for(&text);
-        let (detected, hash) = (detected(&content), ContentHash::of(&content));
-        Some((Sent { stored, text, format: state.format, detected, hash, editor, is_active }, content))
+        let (detected, hash, format) = (detected(&content), ContentHash::of(&content), state.format);
+        self.saves += 1;
+        let number = self.saves;
+        Some((Sent { number, stored, text, format, detected, hash, editor, is_active }, content))
     }
 
     /// Takes in what the worker says about the texts that were sent.
@@ -212,6 +215,10 @@ impl EditorArea {
             // It may have been closed.
             let Some(state) = self.state_of(&sent.stored) else { continue };
             state.sent = state.sent.filter(|sent_last| *sent_last != sent.hash);
+            if sent.number < state.answered {
+                continue;
+            }
+            state.answered = sent.number;
             let known = state.known();
             let path = sent.stored.path().to_owned();
             match answer {
@@ -262,7 +269,7 @@ impl EditorArea {
 
     /// A text is stored. The document has that text, unless it was changed again since.
     fn written(&mut self, sent: Sent, cx: &mut Context<Self>) {
-        let Sent { stored, text, format, detected, hash, editor, is_active } = sent;
+        let Sent { stored, text, format, detected, hash, editor, is_active, .. } = sent;
         let now = self.editor_of(&stored).map(|editor| editor.read(cx).document().clone());
         let is_same = now.as_ref().is_some_and(|now| now.same_text(&text));
         let Some(state) = self.state_of(&stored) else { return };
@@ -386,6 +393,9 @@ impl EditorArea {
 mod tests {
     use super::*;
 
+    /// Takes longer than what is drawn next waits for.
+    const SLOW: u64 = 2_000;
+
     struct Project {
         folder: tempfile::TempDir,
         area: gpui::WindowHandle<EditorArea>,
@@ -393,9 +403,9 @@ mod tests {
     }
 
     impl Project {
-        /// A project with a file. Its worker always takes longer than what is drawn next waits for if it `is_slow`.
-        fn new(is_slow: bool, cx: &mut gpui::TestAppContext) -> Self {
-            workers::delay_in_test(if is_slow { 2_000 } else { 0 });
+        /// A project with a file, whose worker takes `delay` turns for a message.
+        fn new(delay: u64, cx: &mut gpui::TestAppContext) -> Self {
+            workers::delay_in_test(delay);
             let folder = tempfile::tempdir().unwrap();
             let root = dunce::canonicalize(folder.path()).unwrap();
             jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(&root));
@@ -457,7 +467,7 @@ mod tests {
 
     #[gpui::test]
     fn a_file_that_takes_a_while_to_come(cx: &mut gpui::TestAppContext) {
-        let project = Project::new(true, cx);
+        let project = Project::new(SLOW, cx);
         let missing = project.file.with_file_name("missing.txt");
         project.update(cx, |area, window, cx| {
             area.navigate_to(project.file.clone(), 5, true, window, cx);
@@ -484,8 +494,9 @@ mod tests {
 
     #[gpui::test]
     fn typing_while_a_text_is_on_its_way(cx: &mut gpui::TestAppContext) {
-        for is_slow in [false, true] {
-            let project = Project::new(is_slow, cx);
+        // With some, an answer comes in time while an earlier one still waits for its turn.
+        for delay in [0, 150, 200, 240, 300, SLOW] {
+            let project = Project::new(delay, cx);
             project.open(cx);
             project.type_text("a", cx);
             project.save(cx);
@@ -505,7 +516,7 @@ mod tests {
 
     #[gpui::test]
     fn a_closed_file_has_all_that_was_typed(cx: &mut gpui::TestAppContext) {
-        let project = Project::new(true, cx);
+        let project = Project::new(SLOW, cx);
         project.open(cx);
         project.type_text("a", cx);
         project.update(cx, |area, window, cx| area.close_tab(0, window, cx));
@@ -517,8 +528,8 @@ mod tests {
 
     #[gpui::test]
     fn a_change_by_others_stays(cx: &mut gpui::TestAppContext) {
-        for is_slow in [false, true] {
-            let project = Project::new(is_slow, cx);
+        for delay in [0, SLOW] {
+            let project = Project::new(delay, cx);
             project.open(cx);
             project.type_text("a", cx);
             std::fs::write(&project.file.as_local().unwrap(), "theirs\n").unwrap();
@@ -530,7 +541,7 @@ mod tests {
     #[gpui::test]
     fn a_staged_text(cx: &mut gpui::TestAppContext) {
         use crate::test_support::{git, on_worker, repository, wait};
-        let project = Project::new(false, cx);
+        let project = Project::new(0, cx);
         let (folder, repository) = repository(&[("a", "one\n")]);
         let (path, repository) = (repository.root().join("a"), on_worker(&repository, cx));
         let staged = wait(super::staged_documents::Staged::read_now(&repository, MachinePath::new(&path)), cx).unwrap().unwrap();

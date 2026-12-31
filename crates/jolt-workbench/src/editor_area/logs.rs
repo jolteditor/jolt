@@ -247,6 +247,7 @@ mod tests {
     /// A comparison whose revisions can't be read says so in its tab, which is no file's, until another shows there.
     #[gpui::test]
     fn a_comparison_that_cannot_be_loaded(cx: &mut TestAppContext) {
+        crate::test_support::connect(cx);
         let (_folder, repository) = crate::test_support::repository(&[("a.txt", "a\n")]);
         let root = repository.root().to_owned();
         jolt_settings::ProjectProperties::keep_in_memory(MachinePath::new(&root));

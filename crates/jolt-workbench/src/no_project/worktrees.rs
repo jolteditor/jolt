@@ -30,7 +30,7 @@ use jolt_ui::speed_search::{Comparator, SpeedSearch, SpeedSearchHost, SpeedSearc
 use jolt_ui::text_field::TextField;
 use jolt_ui::uniform_list::{ScrollStrategy, UniformListScrollHandle, uniform_list};
 use jolt_ui::{ActionButton, ActiveTheme as _, icon};
-use jolt_util::machine_path::{MachinePath, MachinePathBuf};
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 
 use super::rows::{self, CHANGES_WIDTH, COLUMN_GAP, ROW_HEIGHT, RowLook, USED_WIDTH};
 use super::table::used_text;
@@ -137,9 +137,9 @@ struct Read {
 
 impl Read {
     /// The worktrees beside the repository's own folder.
-    fn of(repository: jolt_protocol::GitRepository) -> Option<Self> {
+    fn of(machine: &Machine, repository: jolt_protocol::GitRepository) -> Option<Self> {
         let row = |worktree: jolt_protocol::GitWorktree| {
-            let root = crate::workers::path(&worktree.folder);
+            let root = machine.path(&worktree.folder);
             Some(Row {
                 message: worktree.message.map_or_else(|| name_of(&root), Into::into),
                 head: worktree.branch.or(worktree.detached_hash).unwrap_or_default().into(),
@@ -150,7 +150,7 @@ impl Read {
             })
         };
         let rows = repository.worktrees.into_iter().filter(|worktree| !worktree.is_main && worktree.is_there).filter_map(row).collect();
-        Some(Self { rows, main: repository.main_branch, shared: crate::workers::path(&repository.shared) })
+        Some(Self { rows, main: repository.main_branch, shared: machine.path(&repository.shared) })
     }
 }
 
@@ -240,8 +240,9 @@ impl WorktreesPage {
 
     fn read_again(&mut self, cx: &mut Context<Self>) {
         let read = workers::repository(&self.root, true, cx);
+        let machine = self.root.machine();
         self.reading = cx.spawn(async move |this, cx| {
-            let Some(read) = read.await.and_then(Read::of) else { return };
+            let Some(read) = read.await.and_then(|read| Read::of(&machine, read)) else { return };
             this.update(cx, |this, cx| {
                 let place = this.selected_at();
                 this.shared = read.shared.clone();

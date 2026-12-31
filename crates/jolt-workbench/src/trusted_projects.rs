@@ -111,8 +111,9 @@ impl Others {
     fn new(root: &MachinePath, worktree_of: Option<&GitWorktreeOf>) -> Option<Self> {
         match worktree_of {
             Some(GitWorktreeOf { shared, main }) => {
-                let folder = main.as_ref().map(crate::workers::path);
-                let shared = crate::workers::path(shared.as_ref()?);
+                let machine = root.machine();
+                let folder = main.as_ref().map(|main| machine.path(main));
+                let shared = machine.path(shared.as_ref()?);
                 // Those of a bare repository are often in the same folder as a hidden one with it.
                 let is_hidden = shared.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.'));
                 let bare = if is_hidden { shared.parent().unwrap_or(&shared) } else { &shared };

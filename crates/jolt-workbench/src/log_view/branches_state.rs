@@ -89,6 +89,7 @@ mod tests {
 
     #[gpui::test]
     fn another_log_has_the_branches_as_they_were_left(cx: &mut TestAppContext) {
+        crate::test_support::connect(cx);
         let (_folder, repository) = crate::test_support::repository(&[("a.txt", "a\n")]);
         let root = repository.root().to_owned();
         ProjectProperties::keep_in_memory(MachinePath::new(&root));

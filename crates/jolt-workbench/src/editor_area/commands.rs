@@ -919,10 +919,11 @@ impl EditorArea {
             this.go_on(check, window, cx, move |this, on_files, window, cx| {
                 match on_files.flatten() {
                     Some(FileObstacles { changed, not_undoable }) => {
-                        let changed = changed.iter().map(|path| Stored::Disk(workers::path(path)));
+                        let machine = this.root.machine();
+                        let changed = changed.iter().map(|path| Stored::Disk(machine.path(path)));
                         found.changed.extend(changed);
                         found.changed.dedup();
-                        found.not_undoable = not_undoable.iter().map(workers::path).collect();
+                        found.not_undoable = not_undoable.iter().map(|path| machine.path(path)).collect();
                     }
                     // The worker has nothing any more to undo it with.
                     None => found.not_undoable.push(this.root.clone()),

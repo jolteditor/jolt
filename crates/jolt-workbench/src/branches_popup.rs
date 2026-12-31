@@ -44,7 +44,7 @@ use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::tree::{CellState, Tree, TreeEvent, TreeLayout, TreeNode, TreeRow};
 use jolt_ui::window_mouse::{WindowMouse, resize_zones};
 use jolt_ui::{ActionButton, ActiveTheme, FontMetrics, icon};
-use jolt_util::machine_path::MachinePathBuf;
+use jolt_util::machine_path::{Machine, MachinePathBuf};
 
 use crate::branch_actions::{self, BranchAction};
 use crate::compared_changes::{Compared, Comparison};
@@ -179,7 +179,8 @@ pub(crate) struct RefsState {
 }
 
 impl RefsState {
-    pub fn of(refs: GitRefs) -> Self {
+    /// Those of the repository that `machine` has.
+    pub fn of(machine: &Machine, refs: GitRefs) -> Self {
         let mut state = Self {
             current: refs.current,
             // `DvcsUtil.getShortHash`.
@@ -197,7 +198,7 @@ impl RefsState {
             if branch.incoming + branch.outgoing > 0 {
                 state.in_out.insert(name.clone(), (branch.incoming, branch.outgoing));
             }
-            state.elsewhere.extend(branch.worktree.and_then(|folder| Some((name.clone(), crate::workers::path(&folder)))));
+            state.elsewhere.extend(branch.worktree.and_then(|folder| Some((name.clone(), machine.path(&folder)))));
             state.locals.push(name);
         }
         state
@@ -736,10 +737,11 @@ impl BranchesPopup {
         let read = FileInfo::read(&root, None, cx);
         let refs = workers::ask(repository.root(), |folder| ReadGitRefs { folder }, cx);
         let known = workers::repository(repository.root(), false, cx);
+        let machine = root.machine();
         cx.spawn(async move |cx| {
             let context = FileContext::new(&root, read.await, false);
-            let refs = RefsState::of(refs.await.flatten().unwrap_or_default());
-            let folders = known.await.map(worktrees::folders).unwrap_or_default();
+            let refs = RefsState::of(&machine, refs.await.flatten().unwrap_or_default());
+            let folders = known.await.map(|known| worktrees::folders(&machine, known)).unwrap_or_default();
             cx.update(|cx| {
                 cx.update_window(owner, |_, window, cx| Self::open(repository, refs, folders, &context, workbench, position, window, cx))
                     .ok();
@@ -1432,9 +1434,11 @@ impl BranchesPopup {
     fn reload(&mut self, cx: &mut Context<Self>) {
         let refs = workers::ask(self.repository.root(), |folder| ReadGitRefs { folder }, cx);
         let known = workers::repository(self.repository.root(), false, cx);
+        let machine = self.repository.root().machine();
         cx.spawn(async move |this, cx| {
             let Some(Some(refs)) = refs.await else { return };
-            let (refs, folders) = (RefsState::of(refs), known.await.map(worktrees::folders).unwrap_or_default());
+            let folders = known.await.map(|known| worktrees::folders(&machine, known)).unwrap_or_default();
+            let refs = RefsState::of(&machine, refs);
             this.update(cx, |this, cx| {
                 let folders = open_first(folders, cx);
                 {

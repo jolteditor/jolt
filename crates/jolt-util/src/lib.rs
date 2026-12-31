@@ -6,3 +6,4 @@ pub mod name_and_line;
 pub mod name_matcher;
 pub mod path_lookup;
 pub mod strings;
+pub mod trusted_folders;

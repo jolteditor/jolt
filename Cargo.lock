@@ -3819,6 +3819,7 @@ dependencies = [
  "jolt-icons",
  "jolt-lsp",
  "jolt-protocol",
+ "jolt-remote",
  "jolt-settings",
  "jolt-syntax",
  "jolt-text",

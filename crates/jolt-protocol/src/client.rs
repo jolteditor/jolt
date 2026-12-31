@@ -1,6 +1,6 @@
 //! Jolt's side of a connection.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::marker::PhantomData;
 use std::pin::Pin;
@@ -70,6 +70,8 @@ struct Waiting {
 
 struct Connection {
     outgoing: Sender<Message>,
+    /// What a worker is told before all else, by the requests' names.
+    told_first: BTreeMap<&'static str, wire::request::Kind>,
     /// Is called once the worker has forgotten all that it was asked for before.
     on_new_session: Option<Box<dyn Fn() + Send>>,
     last_number: u64,
@@ -106,10 +108,19 @@ impl Connection {
         drop(self.outgoing.try_send(wire::encoded(kind)));
     }
 
+    /// Sends a request whose answer nobody waits for.
+    fn tell(&mut self, kind: wire::request::Kind) {
+        self.last_number += 1;
+        self.send(wire::envelope::Kind::Request(wire::Request { number: self.last_number, kind: Some(kind) }));
+    }
+
     /// Goes on with another session, whose worker knows nothing of this one. Gives those who won't get an answer.
     fn begin_anew(&mut self, outgoing: Sender<Message>) -> Vec<Waiting> {
         (self.outgoing, self.worker) = (outgoing, None);
         self.send(wire::envelope::Kind::Greeting(Greeting::of_client().into_wire()));
+        for kind in self.told_first.clone().into_values() {
+            self.tell(kind);
+        }
         let mut waiting: Vec<_> = std::mem::take(&mut self.waiting).into_iter().collect();
         waiting.sort_by_key(|(number, _)| *number);
         let mut lost = Vec::new();
@@ -162,7 +173,15 @@ impl Client {
     /// also the task that reads the answers, which has to run for as long as there is a client.
     pub fn new(pipe: Pipe, later: Receiver<Pipe>) -> (Self, impl Future<Output = ()> + Send + 'static) {
         let Pipe { outgoing, mut incoming } = pipe;
-        let connection = Connection { outgoing, on_new_session: None, last_number: 0, waiting: HashMap::new(), worker: None, end: None };
+        let connection = Connection {
+            outgoing,
+            told_first: BTreeMap::new(),
+            on_new_session: None,
+            last_number: 0,
+            waiting: HashMap::new(),
+            worker: None,
+            end: None,
+        };
         connection.send(wire::envelope::Kind::Greeting(Greeting::of_client().into_wire()));
         let client = Self { connection: Arc::new(Mutex::new(connection)) };
         // The task doesn't keep the connection.
@@ -200,6 +219,15 @@ impl Client {
     /// has ended then, and what a request was to change may have changed. Requests that only read are asked again.
     pub fn on_new_session(&self, tell: impl Fn() + Send + 'static) {
         lock(&self.connection).on_new_session = Some(Box::new(tell));
+    }
+
+    /// Tells the worker what it has to know for later requests, now and again if it has forgotten the session. It takes the place of what
+    /// it was told with a request of the same type.
+    pub fn tell_first<R: Ask<Answer = ()>>(&self, request: R) {
+        let kind = request.into().encoded();
+        let mut connection = lock(&self.connection);
+        connection.told_first.insert(R::NAME, kind.clone());
+        connection.tell(kind);
     }
 
     /// Whether the worker knows a request. Until it has said what it knows, it is assumed to.

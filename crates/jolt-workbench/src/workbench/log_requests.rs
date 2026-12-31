@@ -79,7 +79,11 @@ impl Workbench {
         let refs = workers::ask(&self.root, |folder| ReadGitRefs { folder }, cx);
         cx.spawn(async move |this, cx| {
             let Some(Some(refs)) = refs.await else { return };
-            this.update(cx, |this, cx| then(this, RefsState::of(refs), cx)).ok();
+            this.update(cx, |this, cx| {
+                let refs = RefsState::of(&this.root.machine(), refs);
+                then(this, refs, cx)
+            })
+            .ok();
         })
         .detach();
     }

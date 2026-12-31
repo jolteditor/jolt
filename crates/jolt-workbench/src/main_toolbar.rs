@@ -415,7 +415,8 @@ pub fn stored_color_index(root: &jolt_util::machine_path::MachinePath) -> Option
     };
     let path = crate::workers::folder(&root.join(".idea/workspace.xml"));
     colors().insert(root.to_owned(), None);
-    if !crate::workers::ask_from_anywhere(ReadFile { path, most: jolt_editor::document::CONTENT_LOAD_LIMIT }, answered) {
+    let request = ReadFile { path, most: jolt_editor::document::CONTENT_LOAD_LIMIT };
+    if !crate::workers::ask_from_anywhere(&root.machine(), request, answered) {
         colors().remove(root);
     }
     colors().get(root).copied().flatten()

@@ -53,7 +53,7 @@ impl std::fmt::Debug for Repository {
 
 /// Whether git may run in `path`, whose configuration can name programs.
 pub(crate) fn is_trusted(path: &MachinePath) -> bool {
-    path.as_local().map_or_else(|| jolt_settings::trusted_projects::is_trusted(path), jolt_git::is_trusted)
+    jolt_settings::trusted_projects::is_trusted(path) && !crate::scratches::is_scratch(path)
 }
 
 /// The own folder of the repository that the project in `folder` is another worktree of. It is looked for on this computer only.
@@ -86,7 +86,7 @@ impl Repository {
         let root = known(path, cx).or_else(|| {
             let asked = workers::ask(path, |path| FindGitRoots { paths: vec![path] }, cx);
             let found = workers::in_time(asked, cx).ok()?;
-            Some(found?.pop()?.as_ref().map(workers::path))
+            Some(found?.pop()?.map(|root| path.machine().path(&root)))
         });
         let root = root.or_else(|| path.ancestors().skip(1).find_map(|folder| known(folder, cx)))??;
         Some(Self { worker: workers::of_project(&root, cx), root })
@@ -129,7 +129,7 @@ impl Repository {
     /// The path of a folder without links, if it is there.
     pub(crate) async fn real_path(&self, folder: &MachinePath) -> Option<MachinePathBuf> {
         let folders = self.worker.ask(InspectFolders { folders: vec![workers::folder(folder)] }).await?;
-        folders.first()?.real_path.as_ref().map(workers::path)
+        folders.first()?.real_path.as_ref().map(|real| folder.machine().path(real))
     }
 
     /// A path in full for the worker. It may be given from the repository's root.

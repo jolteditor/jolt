@@ -6,19 +6,20 @@ use futures::future::{BoxFuture, FutureExt as _};
 use gpui::{App, Context};
 use jolt_editor::{PathStart, References};
 use jolt_protocol::{
-    Client, FileOnDisk, FindReferencedFiles, InspectFolders, InspectedFolder, ListedFolder, LookAroundPath, MeasurePictures, PathKind,
+    Ask, FileOnDisk, FindReferencedFiles, InspectFolders, InspectedFolder, ListedFolder, LookAroundPath, MeasurePictures, PathKind,
     PathType, ReadFile, ReadPathKinds, ReferenceStart,
 };
 use jolt_text::references::ReferencedFile;
 use jolt_ui::files::{Child, FileKind, Files, Surroundings};
-use jolt_util::machine_path::{MachinePath, MachinePathBuf};
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 
 use crate::project_files::ProjectFiles;
 use crate::workers::{self, ProjectWorker};
 
 /// What there is now, if the worker tells in time.
 fn kind(path: &MachinePath, cx: &App) -> Option<PathKind> {
-    let kind = workers::now(ReadPathKinds { paths: vec![workers::folder(path)] }, cx).and_then(|mut kinds| kinds.pop());
+    let request = ReadPathKinds { paths: vec![workers::folder(path)] };
+    let kind = workers::now(&path.machine(), request, cx).and_then(|mut kinds| kinds.pop());
     if kind.is_none() {
         let path = path.to_owned();
         // It is known the next time.
@@ -63,17 +64,16 @@ pub(crate) fn exists(path: &MachinePath, cx: &App) -> bool {
     known(path, cx) != Some(FileKind::Missing)
 }
 
-/// Those of the paths that [`exists`] is true of. The worker is asked once for all.
+/// Those of the paths that [`exists`] is true of. Each worker is asked once for all.
 pub(crate) fn existing(paths: Vec<MachinePathBuf>, cx: &App) -> Vec<MachinePathBuf> {
-    let known = |path: &MachinePathBuf| ProjectFiles::find(cx, |folders| folders.exists(path));
-    let mut there: Vec<_> = paths.iter().map(known).collect();
-    let unknown: Vec<_> = there.iter().zip(&paths).filter(|(there, _)| there.is_none()).map(|(_, path)| path.clone()).collect();
-    if !unknown.is_empty() {
-        let kinds = workers::now(ReadPathKinds { paths: workers::folders(&unknown) }, cx).unwrap_or_default();
-        let unknown = there.iter_mut().filter(|there| there.is_none());
-        unknown.zip(kinds).for_each(|(there, kind)| *there = Some(kind.r#type != PathType::Missing));
+    let is_known = |path: &MachinePathBuf| ProjectFiles::find(cx, |folders| folders.exists(path));
+    let mut there: HashMap<_, _> = paths.iter().map(|path| (path.clone(), is_known(path))).collect();
+    let unknown = there.iter().filter(|(_, there)| there.is_none()).map(|(path, _)| path.clone());
+    for (machine, unknown) in workers::by_machine(unknown) {
+        let kinds = workers::now(&machine, ReadPathKinds { paths: workers::folders(&unknown) }, cx).unwrap_or_default();
+        there.extend(unknown.into_iter().zip(kinds.into_iter().map(|kind| Some(kind.r#type != PathType::Missing))));
     }
-    paths.into_iter().zip(there).filter(|(_, there)| *there != Some(false)).map(|(path, _)| path).collect()
+    paths.into_iter().filter(|path| there[path] != Some(false)).collect()
 }
 
 /// Whether a file can't be written.
@@ -86,37 +86,47 @@ pub(crate) fn folder_of(path: &MachinePath, cx: &App) -> Option<MachinePathBuf> 
     if is_folder(path, cx) { Some(path.to_owned()) } else { path.parent().map(MachinePath::to_owned) }
 }
 
-/// What the worker of this computer's projects tells fields and settings pages.
-pub(crate) struct OfWorker(pub Client);
+/// What the workers tell fields and settings pages.
+pub(crate) struct OfWorkers;
 
-impl Files for OfWorker {
+impl OfWorkers {
+    /// Asks the worker of the computer that has `path`. There is no answer without a connection to it.
+    fn ask<R: Ask>(path: &MachinePath, request: R) -> impl Future<Output = Option<R::Answer>> + Send + use<R> {
+        let answer = workers::from_anywhere(&path.machine()).map(|worker| worker.ask(request));
+        async move { answer?.await.ok() }
+    }
+}
+
+impl Files for OfWorkers {
     fn kinds(&self, paths: Vec<MachinePathBuf>) -> BoxFuture<'static, Vec<FileKind>> {
-        let kinds = self.0.ask(ReadPathKinds { paths: workers::folders(&paths) });
-        async move { kinds.await.map_or_else(|_| Vec::new(), |kinds| kinds.into_iter().map(file_kind).collect()) }.boxed()
+        let Some(first) = paths.first() else { return std::future::ready(Vec::new()).boxed() };
+        let kinds = Self::ask(first, ReadPathKinds { paths: workers::folders(&paths) });
+        async move { kinds.await.into_iter().flatten().map(file_kind).collect() }.boxed()
     }
 
     fn around(&self, path: MachinePathBuf) -> BoxFuture<'static, Surroundings> {
-        let around = self.0.ask(LookAroundPath { path: workers::folder(&path) });
-        let folder = |listed: ListedFolder| {
+        let around = Self::ask(&path, LookAroundPath { path: workers::folder(&path) });
+        let machine = path.machine();
+        let folder = |machine: &Machine, listed: ListedFolder| {
             let children = listed.children.into_iter();
             let child = |child: jolt_protocol::FolderChild| Child {
                 name: child.name.into(),
                 is_folder: child.is_folder,
                 is_hidden: child.is_hidden,
             };
-            jolt_ui::files::ListedFolder { folder: workers::path(&listed.folder), children: children.map(child).collect() }
+            jolt_ui::files::ListedFolder { folder: machine.path(&listed.folder), children: children.map(child).collect() }
         };
         async move {
-            let Ok(around) = around.await else { return Surroundings::default() };
-            let folders = around.folders.into_iter().map(folder).collect();
-            Surroundings { closest: workers::path(&around.closest), is_folder: around.is_folder, folders }
+            let Some(around) = around.await else { return Surroundings::default() };
+            let folders = around.folders.into_iter().map(|listed| folder(&machine, listed)).collect();
+            Surroundings { closest: machine.path(&around.closest), is_folder: around.is_folder, folders }
         }
         .boxed()
     }
 
     fn read(&self, path: MachinePathBuf) -> BoxFuture<'static, Option<Vec<u8>>> {
-        let file = self.0.ask(ReadFile { path: workers::folder(&path), most: jolt_editor::document::CONTENT_LOAD_LIMIT });
-        async move { file.await.ok().and_then(content) }.boxed()
+        let file = Self::ask(&path, ReadFile { path: workers::folder(&path), most: jolt_editor::document::CONTENT_LOAD_LIMIT });
+        async move { file.await.and_then(content) }.boxed()
     }
 }
 
@@ -133,10 +143,11 @@ impl Inspected {
         self.folders.get(folder)
     }
 
-    /// Has folders looked at in the place of those before.
+    /// Has folders of one computer looked at in the place of those before.
     pub fn ask<T: 'static>(this: &mut T, folders: Vec<MachinePathBuf>, inspected: fn(&mut T) -> &mut Self, cx: &mut Context<T>) {
         let number = inspected(this).order.next();
-        let answer = workers::ask_local(InspectFolders { folders: workers::folders(&folders) }, cx);
+        let machine = folders.first().map(|folder| folder.machine()).unwrap_or_default();
+        let answer = workers::ask_on(&machine, InspectFolders { folders: workers::folders(&folders) }, cx);
         workers::detach(workers::then(answer, this, cx, move |this, answer, cx| {
             let inspected = inspected(this);
             if let Some(answer) = answer.filter(|_| inspected.order.is_current(number)) {
@@ -156,8 +167,9 @@ pub(crate) fn referenced(worker: &ProjectWorker, asked: References) -> BoxFuture
     };
     let starts = asked.starts.into_iter().map(start).collect();
     let request = FindReferencedFiles { starts, path: asked.path, with_pictures: asked.with_pictures };
-    let file = |file: jolt_protocol::ReferencedFile| ReferencedFile {
-        path: workers::path(&file.path),
+    let machine = worker.machine().clone();
+    let file = move |file: jolt_protocol::ReferencedFile| ReferencedFile {
+        path: machine.path(&file.path),
         is_folder: file.is_folder,
         picture: file.picture.map(|size| (size.width, size.height)),
     };

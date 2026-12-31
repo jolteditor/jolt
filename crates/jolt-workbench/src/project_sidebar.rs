@@ -25,7 +25,7 @@ use jolt_ui::splitter::{DividerDrag, DividerMove, DividerZone, MOUSE_ZONE};
 use jolt_ui::text_field::TextField;
 use jolt_ui::tree::{Tree, TreeDrop, TreeEvent, TreeNode};
 use jolt_ui::{ActionButton, ActiveTheme, Theme};
-use jolt_util::machine_path::{MachinePath, MachinePathBuf};
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 
 use crate::cloning::{CloneState, Cloning};
 use crate::groups::{GroupId, Groups};
@@ -346,7 +346,7 @@ pub struct ProjectSidebar {
     shows_all: bool,
     /// The repositories of the projects in the list, by the projects' folders, once they are read.
     repositories: HashMap<MachinePathBuf, worktrees::Repository>,
-    reading: Task<()>,
+    reading: HashMap<Machine, Task<()>>,
     /// The repository's own folder for each project that is another worktree of it, and none for the others.
     mains: HashMap<MachinePathBuf, Option<MachinePathBuf>>,
     /// The projects whose worktrees show.
@@ -437,7 +437,7 @@ impl ProjectSidebar {
             used: HashMap::new(),
             shows_all: false,
             repositories: HashMap::new(),
-            reading: Task::ready(()),
+            reading: HashMap::new(),
             mains: HashMap::new(),
             expanded,
             colors: RefCell::default(),

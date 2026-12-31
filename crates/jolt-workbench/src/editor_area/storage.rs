@@ -46,6 +46,8 @@ pub(super) struct FileState {
     pub kept_over: Option<Option<ContentHash>>,
     /// The content saved last, while the worker hasn't said how that went.
     pub sent: Option<ContentHash>,
+    /// The number of the last save whose answer is taken in. That of an earlier one can come later.
+    pub answered: u64,
     /// The hash of the text that was read or last saved, once it was asked for.
     hash: OnceCell<ContentHash>,
     /// Whether the last save could not write it.
@@ -69,6 +71,7 @@ impl FileState {
             recovery: Arc::default(),
             kept_over: None,
             sent: None,
+            answered: 0,
             hash: OnceCell::new(),
             failed: false,
         }

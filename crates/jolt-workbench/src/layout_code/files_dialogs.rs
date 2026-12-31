@@ -229,7 +229,8 @@ impl Render for FilesDialog {
 fn changed_files(project: &MachinePath, folder: &MachinePath, cx: &mut App) -> impl Future<Output = Vec<MachinePathBuf>> + use<> {
     let request = ListSearchedFiles { scope: scope_of(folder, project, SearchedFiles::Changed) };
     let files = workers::ask(project, |_| request, cx);
-    async move { files.await.into_iter().flatten().map(|path| workers::path(&path)).collect() }
+    let machine = project.machine();
+    async move { files.await.into_iter().flatten().map(|path| machine.path(&path)).collect() }
 }
 
 fn ask_about_files(files: Vec<MachinePathBuf>, window: &mut Window, cx: &mut Context<Workbench>) {

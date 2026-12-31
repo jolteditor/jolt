@@ -46,6 +46,7 @@ mod storage;
 pub mod system_shortcuts;
 mod text;
 pub use text::file_manager_name;
+pub mod servers;
 mod text_diff;
 mod theme_sync;
 pub mod trusted_projects;

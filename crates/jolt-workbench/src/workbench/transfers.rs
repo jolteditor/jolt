@@ -338,7 +338,7 @@ impl Workbench {
             };
             let mut overwritten = Vec::new();
             if !existing.is_empty() {
-                let existing = existing.iter().map(workers::path).collect();
+                let existing = existing.iter().map(|path| target.machine().path(path)).collect();
                 let (answer, answered) = futures::channel::oneshot::channel();
                 if cx.update(|window, cx| ExistingFiles::ask(COPY, existing, answer, window, cx)).is_err() {
                     return;
@@ -359,7 +359,7 @@ impl Workbench {
             let copied = copied.await.unwrap_or_else(|error| FilesCopied { error: Some(error.0), ..Default::default() });
             this.update_in(cx, |this, window, cx| {
                 let FilesCopied { command, steps, error } = copied;
-                let steps = FileStep::all_of(steps);
+                let steps = FileStep::all_of(&this.root.machine(), steps);
                 let copy = |step: &FileStep| if let FileStep::Copy(path, _) = step { Some(path.clone()) } else { None };
                 let first = steps.iter().find_map(copy).filter(|_| open && !is_cancelled);
                 this.editors.update(cx, |editors, cx| editors.add_copies(COPY, Done { command, steps }, window, cx));

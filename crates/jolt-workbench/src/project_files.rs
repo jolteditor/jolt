@@ -60,7 +60,7 @@ impl Listing {
             version: listing.version,
             is_there: listing.is_there,
             is_excluded: listing.is_excluded,
-            repository: listing.repository.as_ref().map(workers::path),
+            repository: listing.repository.as_ref().map(|root| folder.machine().path(root)),
             entries,
             names,
         }
@@ -175,7 +175,12 @@ impl ProjectFiles {
             this.set_options(options, cx);
         })
         .detach();
-        cx.observe_global::<workers::NewSession>(|this, cx| this.ask_again(cx)).detach();
+        cx.observe_global::<workers::NewSession>(|this, cx| {
+            if workers::NewSession::concerns(&this.root, cx) {
+                this.ask_again(cx);
+            }
+        })
+        .detach();
         Self {
             root: root.to_owned(),
             options: FolderOptions { default_exclusions: default_lines(), with_details: false },
@@ -289,8 +294,9 @@ impl ProjectFiles {
 
     fn take(&mut self, listings: Vec<FolderListing>, cx: &mut Context<Self>) {
         let mut has_changed = false;
+        let machine = self.root.machine();
         for listing in listings {
-            let folder = workers::path(&listing.folder);
+            let folder = machine.path(&listing.folder);
             if self.folders.get(&folder).is_none_or(|known| known.version < listing.version) {
                 has_changed = true;
                 let listing = Arc::new(Listing::of(&folder, listing));
@@ -414,7 +420,7 @@ pub(crate) async fn read_with(
     let folders = folders.iter().map(|folder| KnownFolder { folder: workers::folder(folder), version: 0 }).collect();
     let listings = worker.ask(RefreshFolders { project: worker.folder(), folders, options }).await;
     let listing = |listing: FolderListing| {
-        let folder = workers::path(&listing.folder);
+        let folder = worker.machine().path(&listing.folder);
         let entries = Listing::of(&folder, listing).entries;
         (folder, entries)
     };

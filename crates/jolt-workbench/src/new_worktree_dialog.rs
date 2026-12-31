@@ -13,7 +13,7 @@ use gpui::{
     Styled as _, Window, div, px, size,
 };
 use jolt_editor::{EditorTextField, Outline as EditorOutline};
-use jolt_git::{NewWorktree, RefKind, ref_name};
+use jolt_git::{RefKind, ref_name};
 use jolt_protocol::FolderState;
 use jolt_protocol::{GitRefs, GitRepository, GitWorktree};
 use jolt_settings::trusted_projects;
@@ -26,14 +26,13 @@ use jolt_ui::form_layout::{COMPONENT_GAP, Cell, MEDIUM_ROW_GAP, Padding, Row, la
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::validation_popup::ValidationTooltip;
-use jolt_util::machine_path::{MachinePath, MachinePathBuf};
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 
 use crate::branches_popup::{RefsState, ref_icon};
 use crate::files::Inspected;
 use crate::new_branch_dialog::same_branch;
 use crate::project_widget::path_to_display;
 use crate::transfer_dialogs::is_strictly_valid_file_name;
-use crate::workers;
 
 const FROM_LABEL: &str = "From branch:";
 const NEW_BRANCH: &str = "New branch:";
@@ -78,7 +77,11 @@ const FIELDS: [Field; 4] = [Field::From, Field::Branch, Field::Name, Field::Loca
 /// What the dialog asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Chosen {
-    pub worktree: NewWorktree,
+    pub folder: MachinePathBuf,
+    /// The commit, branch or tag that it starts from, as git is told.
+    pub from: String,
+    pub branch: Option<String>,
+    pub is_trusted: bool,
     /// Whether the worktree is trusted for what it starts from.
     pub is_own: bool,
     /// The folder that it is put into, as it was typed.
@@ -86,6 +89,8 @@ pub(crate) struct Chosen {
 }
 
 pub(crate) struct NewWorktreeDialog {
+    /// The one that has the repository.
+    machine: Machine,
     /// The folder that all worktrees share.
     shared: MachinePathBuf,
     /// What the worktree's name starts with.
@@ -148,6 +153,7 @@ fn name_at_remote(name: &str) -> &str {
 impl NewWorktreeDialog {
     /// For a worktree of `repository` that starts from `from`, or else from the current branch, in a folder in `location`.
     pub fn new(
+        machine: Machine,
         repository: &GitRepository,
         refs: GitRefs,
         from: Option<&(RefKind, String)>,
@@ -156,7 +162,7 @@ impl NewWorktreeDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let default = refs.default_branch.clone();
-        let state = RefsState::of(refs);
+        let state = RefsState::of(&machine, refs);
         let starts = starts(repository, &state, default);
         let is_wanted = |start: &Start| from.is_some_and(|(kind, name)| start.kind == *kind && start.name == *name);
         let is_current = |start: &Start| state.is_current(start.kind, &start.name);
@@ -183,7 +189,8 @@ impl NewWorktreeDialog {
         place.update(cx, |field, cx| field.set_text(location, cx));
         cx.on_release(|this, cx| this.tooltips.iter().for_each(|tooltip| tooltip.close(cx))).detach();
         let mut this = Self {
-            shared: workers::path(&repository.shared),
+            shared: machine.path(&repository.shared),
+            machine,
             base: repository.name.clone(),
             starts,
             from: box_,
@@ -270,12 +277,12 @@ impl NewWorktreeDialog {
         if location.as_os_str().is_empty() || name.is_empty() {
             return None;
         }
-        let real = self.inspected.get(&location).and_then(|folder| Some(workers::path(folder.real_path.as_ref()?)));
+        let real = self.inspected.get(&location).and_then(|folder| Some(self.machine.path(folder.real_path.as_ref()?)));
         Some(real.unwrap_or(location).join(name))
     }
 
     fn location_path(&self, cx: &App) -> MachinePathBuf {
-        MachinePathBuf::from(browse_field::path(&self.location, cx).trim())
+        self.shared.on_same_machine(browse_field::path(&self.location, cx).trim())
     }
 
     /// Whether what the worktree has is the user's own, for what it starts from. A branch that is there already can be anyone's.
@@ -305,9 +312,9 @@ impl NewWorktreeDialog {
             RefKind::RemoteBranch => (Some(name_at_remote(&start.name).to_owned()), whole("remotes")),
             RefKind::Tag => (None, whole("tags")),
         };
-        let worktree = NewWorktree { folder: crate::git::plain(&self.folder(cx)?), from, branch, is_trusted: self.will_be_trusted(cx) };
         let location = self.location_path(cx).display().to_string();
-        Some(Chosen { worktree, is_own: self.is_own(cx), location })
+        let (folder, is_trusted, is_own) = (self.folder(cx)?, self.will_be_trusted(cx), self.is_own(cx));
+        Some(Chosen { folder, from, branch, is_trusted, is_own, location })
     }
 
     /// What is wrong in a field. Until OK is pressed, only what is typed is checked, and the folder isn't looked at.
@@ -564,6 +571,7 @@ mod tests {
     use jolt_protocol::ReadGitRefs;
 
     use super::{Field, NewWorktreeDialog};
+
     use crate::workers;
 
     fn git(folder: &MachinePath, args: &[&str]) {
@@ -593,17 +601,18 @@ mod tests {
             });
             let (repository, refs) = cx.foreground_executor().block_on(read);
             let (repository, refs) = (repository.expect("a repository"), refs.flatten().expect("its branches"));
-            let (dialog, mut cx) =
-                cx.add_window_view(move |window, cx| NewWorktreeDialog::new(&repository, refs, Some(&from), &location, window, cx));
+            let (dialog, mut cx) = cx.add_window_view(move |window, cx| {
+                NewWorktreeDialog::new(Default::default(), &repository, refs, Some(&from), &location, window, cx)
+            });
             cx.run_until_parked_with_frame();
             (dialog, cx.update(|window, _| window.window_handle()))
         };
         // The folder, the branch that is made, what it starts from, and whether that is the user's own.
         type Chosen = (String, Option<String>, String, bool);
         let chosen = |dialog: &Entity<NewWorktreeDialog>, cx: &mut TestAppContext| -> Chosen {
-            let super::Chosen { worktree: new, is_own, .. } = cx.read(|cx| dialog.read(cx).chosen(cx)).expect("it is whole");
+            let new = cx.read(|cx| dialog.read(cx).chosen(cx)).expect("it is whole");
             let name = new.folder.strip_prefix(&place).expect("it is there").display().to_string();
-            (name, new.branch, new.from, is_own)
+            (name, new.branch, new.from, new.is_own)
         };
         let expected = |name: &str, branch: Option<&str>, from: &str, is_own: bool| {
             (name.to_owned(), branch.map(str::to_owned), from.to_owned(), is_own)

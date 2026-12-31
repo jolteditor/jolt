@@ -98,10 +98,10 @@ impl Run {
 
     /// The project's files to look at (`collectFiles`).
     async fn files(self, worker: ProjectWorker) -> Vec<MachinePathBuf> {
-        let project = workers::path(&worker.folder());
+        let project = worker.machine().path(&worker.folder());
         let list = async |scope: SearchScope| {
             let files = worker.ask(ListSearchedFiles { scope }).await.unwrap_or_default();
-            files.iter().map(workers::path).collect::<Vec<_>>()
+            files.iter().map(|path| worker.machine().path(path)).collect::<Vec<_>>()
         };
         let (mut files, folder) = match self.target {
             Target::Files(files) => (files, None),

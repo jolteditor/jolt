@@ -3,9 +3,7 @@
 use std::ops::Range;
 
 use jolt_protocol::FoundFile;
-use jolt_util::machine_path::MachinePathBuf;
-
-use crate::workers;
+use jolt_util::machine_path::{Machine, MachinePathBuf};
 
 /// How many are asked for at a time.
 pub(super) const PAGE: usize = 1000;
@@ -21,8 +19,8 @@ pub(crate) struct FileItem {
     pub fragments: Vec<Range<usize>>,
 }
 
-impl From<FoundFile> for FileItem {
-    fn from(file: FoundFile) -> Self {
-        Self { path: workers::path(&file.path), name: file.name, folder: file.is_folder, weight: file.weight, fragments: file.matches }
+impl FileItem {
+    pub fn of(machine: &Machine, file: FoundFile) -> Self {
+        Self { path: machine.path(&file.path), name: file.name, folder: file.is_folder, weight: file.weight, fragments: file.matches }
     }
 }

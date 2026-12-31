@@ -48,7 +48,7 @@ use jolt_protocol::{FileExclusion, FindExclusion, FindGitRoots, GitFileState, Gi
 use jolt_ui::files::FileKind;
 use jolt_ui::input_popup::InputMessage;
 use jolt_ui::popup_menu::{ActionGroups, ActionShortcuts, ActionTexts, MenuEntry, MenuIcon, MenuItem, present};
-use jolt_util::machine_path::{MachinePath, MachinePathBuf};
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 use jolt_util::strings::system_independent;
 
 /// The selection a popup menu acts on (`CommonDataKeys.VIRTUAL_FILE`) and what the IDE knows about
@@ -143,7 +143,8 @@ impl FileInfo {
         let staging = crate::VcsSettings::get(cx).staging_area;
         let root = known.as_ref().map(|known| workers::folder(&known.root));
         let answer = workers::ask(path, |path| ReadGitFileState { path, known: root }, cx);
-        Box::pin(async move { Self::of(answer.await.unwrap_or_default(), known, staging) })
+        let machine = path.machine();
+        Box::pin(async move { Self::of(&machine, answer.await.unwrap_or_default(), known, staging) })
     }
 
     /// Also with what excludes it in the project at `root`.
@@ -155,9 +156,9 @@ impl FileInfo {
         Box::pin(async move { Self { exclusion: exclusion.await.flatten(), ..info.await } })
     }
 
-    fn of(state: GitFileState, known: Option<KnownRepository>, staging: bool) -> Self {
+    fn of(machine: &Machine, state: GitFileState, known: Option<KnownRepository>, staging: bool) -> Self {
         let vcs = state.in_repository.and_then(|file| {
-            let root = workers::path(&file.root);
+            let root = machine.path(&file.root);
             let (has_log, known) = known.map_or((true, None), |known| (known.root == root, Some(known.status)));
             Some(VcsContext {
                 has_log,
@@ -1662,7 +1663,8 @@ pub(crate) fn show_copy_reference<V: 'static>(
     let roots = workers::ask(&root, |_| FindGitRoots { paths: workers::folders(&files) }, cx);
     let show = move |view: &mut V, roots: Option<Vec<Option<WorkerPath>>>, window: &mut Window, cx: &mut Context<V>| {
         let mut roots = roots.unwrap_or_default().into_iter();
-        let in_repository = |path| (path, roots.next().flatten().map(|root| workers::path(&root)));
+        let machine = root.machine();
+        let in_repository = |path| (path, roots.next().flatten().map(|root| machine.path(&root)));
         let files = files.into_iter().map(in_repository).collect();
         show_references(view, menu, files, &root, line, position, window, cx);
     };

@@ -184,7 +184,7 @@ mod worktree_operations;
 
 use anyhow::Context as _;
 use gpui::{App, AppContext as _, Bounds, Task, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size};
-use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
+use jolt_util::machine_path::{Machine, MachinePathBuf};
 
 pub use app_update::AppUpdate;
 pub use bookmarks::BookmarkType;
@@ -235,6 +235,8 @@ pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
 
 /// Registers key bindings. Call once at startup.
 pub fn init(cx: &mut App) {
+    // The worker is told what is trusted when it starts.
+    jolt_settings::trusted_projects::init(cx);
     workers::start(cx);
     cx.set_global(jolt_ui::path_completion::FileTypes { icon: file_type::file_icon_for, is_ignored: jolt_worker::is_ignored });
     annotate::follow_log_options(cx);
@@ -278,12 +280,7 @@ pub fn init(cx: &mut App) {
     jolt_ui::text_field::bind_keys(cx);
     find_files::load_settings(cx);
     autosave::init(cx);
-    jolt_settings::trusted_projects::init(cx);
     cx.set_global(jolt_settings::ProjectFrame(open_projects::project_frame));
-    // Scratch files are in no repository, even if the user keeps the settings in one.
-    jolt_git::set_trust_check(|path| {
-        jolt_settings::trusted_projects::is_trusted(MachinePath::new(path)) && !scratches::is_scratch(MachinePath::new(path))
-    });
 }
 
 /// `OpenFileAction` on macOS: the native chooser of a folder, whose project then opens (or

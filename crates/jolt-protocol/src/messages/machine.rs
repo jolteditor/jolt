@@ -17,6 +17,19 @@ pub struct MachineUsage {
     pub projects: Vec<u64>,
 }
 
+/// Which folders the user trusts, in place of what was said before. Programs that a project's files name only run in those.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrustFolders {
+    pub everything: bool,
+    /// What the user said about folders. The closest one counts for what is in them.
+    pub trusted: Vec<WorkerPath>,
+    pub not_trusted: Vec<WorkerPath>,
+    /// Projects in these are trusted if nothing was said about them, also worktrees.
+    pub locations: Vec<WorkerPath>,
+    /// The folders that the worktrees of a repository share. Those are all trusted.
+    pub with_worktrees: Vec<WorkerPath>,
+}
+
 /// In bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MachineSpace {

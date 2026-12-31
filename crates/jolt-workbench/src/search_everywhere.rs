@@ -555,14 +555,14 @@ impl SearchEverywhere {
         let hidden = self.hidden.file_types.iter().cloned().collect();
         let file_search = find_files.then(|| self.source.file_search(query.clone(), hidden, scope, found_files::PAGE));
         let found = file_search.clone().map(|request| workers::ask(self.source.root(), |_| request, cx));
-        let buffers = self.source.buffers();
+        let (buffers, machine) = (self.source.buffers(), self.source.root().machine());
         self.search = Some(cx.spawn(async move |this, cx| {
             let found = match found {
                 Some(found) => found.await.unwrap_or_default(),
                 None => Default::default(),
             };
             let more_files = file_search.filter(|_| found.has_more);
-            let files = found.files.into_iter().map(FileItem::from);
+            let files = found.files.into_iter().map(|file| FileItem::of(&machine, file));
             let mut rows: Vec<Row> = files.map(Row::File).collect();
             rows.extend(found_actions.into_iter().map(Row::Action));
             if let Some(symbols) = symbols {
@@ -773,9 +773,10 @@ impl SearchEverywhere {
             let shown = search.limit;
             search.limit += found_files::PAGE;
             let found = workers::ask(self.source.root(), |_| search.clone(), cx);
+            let machine = self.source.root().machine();
             self.search = Some(cx.spawn(async move |this, cx| {
                 let found = found.await.unwrap_or_default();
-                let more = found.files.into_iter().skip(shown).map(|file| Row::File(file.into()));
+                let more = found.files.into_iter().skip(shown).map(|file| Row::File(FileItem::of(&machine, file)));
                 this.update(cx, |this, cx| {
                     this.more_files = found.has_more.then_some(search);
                     this.merge_rows(more, cx);

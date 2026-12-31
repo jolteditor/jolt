@@ -3038,7 +3038,7 @@ impl Workbench {
     }
 
     fn add_exclusions(&mut self, planned: PlannedExclusions, window: &mut Window, cx: &mut Context<Self>) {
-        let file = crate::workers::path(&planned.file);
+        let file = self.root.machine().path(&planned.file);
         let append = move |text: Option<&str>| {
             let (mut text, mut has_defaults) = (text.map(str::to_owned), false);
             for line in planned.lines {
@@ -3080,7 +3080,7 @@ impl Workbench {
                 }));
             }
             Some(FileExclusion::Line { file, line }) => {
-                let file = crate::workers::path(file);
+                let file = self.root.machine().path(file);
                 self.editors.update(cx, |editors, cx| editors.show_exclusion(&file, line, window, cx));
             }
             Some(FileExclusion::Default(line)) => {

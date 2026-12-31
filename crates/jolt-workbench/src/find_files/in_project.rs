@@ -12,11 +12,11 @@ use std::sync::Arc;
 use gpui::{App, AsyncApp};
 use jolt_editor::search::{Search, SearchOptions};
 use jolt_editor::{Document, DocumentChange};
-use jolt_protocol::{ConfigurationFiles, FindUsagesAt, MatchRows, SearchPattern, SearchedFiles, Watching};
+use jolt_protocol::{ConfigurationFiles, FindUsagesAt, MatchRows, SearchPattern, SearchedFiles};
 use jolt_ui::popup_menu::ActionTexts;
 use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
-use super::searching::ask_usages_at;
+use super::searching::{Finding, ask_usages_at};
 use super::{Buffers, FindModel, TextSearch, scope_of, these};
 use crate::usage_view::model::Usage;
 use crate::usage_view::snippet;
@@ -217,7 +217,7 @@ impl UsageScope {
         project: &MachinePath,
         buffers: &Buffers,
         cx: &mut App,
-    ) -> Watching<FindUsagesAt> {
+    ) -> Finding<FindUsagesAt> {
         ask_usages_at(places, project, self.files.clone(), buffers, cx)
     }
 }

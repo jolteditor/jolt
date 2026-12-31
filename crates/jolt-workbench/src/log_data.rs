@@ -43,6 +43,9 @@ impl gpui::EventEmitter<LogDataEvent> for LogData {}
 impl LogData {
     pub(crate) fn new(project_root: MachinePathBuf, cx: &mut Context<Self>) -> Self {
         cx.observe_global::<workers::NewSession>(|this, cx| {
+            if !workers::NewSession::concerns(&this.project_root, cx) {
+                return;
+            }
             let was_read = this.watching.is_some() || this.reading() > 0;
             // The next worker counts its states anew.
             (this.watching, this.awaited_state, this.state.number) = (None, 0, 0);

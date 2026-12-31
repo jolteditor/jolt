@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use futures::FutureExt as _;
 use futures::executor::block_on;
-use jolt_protocol::{Client, MachinePath, ReadPathKinds, Timers, WatchGitLog};
+use jolt_protocol::{Client, MachinePath, ReadGitPending, ReadPathKinds, Timers, TrustFolders, WatchGitLog};
 use jolt_remote::{Connector, Failure, Server, Step, Stop, WorkerFile};
 
 struct TestServer {
@@ -176,6 +176,28 @@ fn a_session_goes_on_after_its_connection_was_killed() {
     assert!(Command::new("kill").args(["-9", &process]).status().unwrap().success());
     assert_eq!(kinds_of(&client, &file), Some(1));
     assert_eq!(is_new.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn it_trusts_what_it_was_told() {
+    let test = TestServer::new("");
+    let folder = fs::canonicalize(test.folder.path()).unwrap().join("project");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("file"), "text").unwrap();
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(&folder).status().unwrap().success());
+    let folder = MachinePath::new(&folder).on_machine();
+    let (client, _) = client(&test);
+    let changes = || block_on(client.ask(ReadGitPending { folder: folder.clone() })).unwrap().is_some();
+    assert!(!changes());
+    client.tell_first(TrustFolders { trusted: vec![folder.clone()], ..Default::default() });
+    assert!(changes());
+    // The next worker is told again.
+    let log = fs::read_to_string(test.installed().join("log")).unwrap();
+    let process = log.lines().find_map(|line| line.split("serves as process ").nth(1)).unwrap().to_owned();
+    assert!(Command::new("kill").args(["-9", &process]).status().unwrap().success());
+    assert!(changes());
+    client.tell_first(TrustFolders { not_trusted: vec![folder.clone()], ..Default::default() });
+    assert!(!changes());
 }
 
 #[test]
