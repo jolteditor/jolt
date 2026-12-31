@@ -2,13 +2,20 @@
 
 use std::collections::BTreeMap;
 
-use jolt_terminal::Shown;
+use jolt_terminal::{Position, Shown};
 
 /// A row: the number of its line, and which of the line's rows it is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Place {
     pub line: u64,
     pub row: usize,
+}
+
+impl Place {
+    /// The position of a column of the row.
+    pub fn cell(self, column: usize, columns: usize) -> Option<Position> {
+        Some(Position { line: self.line, cell: u32::try_from(self.row * columns + column).ok()? })
+    }
 }
 
 /// Rows are counted from the oldest line of the scrollback. Lines that aren't loaded count as one row.
@@ -75,6 +82,19 @@ impl Rows {
         (place.line - self.first) as usize + self.sum - after + place.row.min(self.rows_of(place.line) - 1)
     }
 
+    /// The first rows of lines, which are in ascending order.
+    pub fn indexes(&self, lines: impl IntoIterator<Item = u64>) -> Vec<usize> {
+        let (mut additional, mut before) = (self.additional.iter().peekable(), 0);
+        let lines = lines.into_iter().filter(|line| (self.first..self.end).contains(line));
+        let index = |line: u64| {
+            while let Some((_, rows)) = additional.next_if(|(number, _)| **number < line) {
+                before += rows;
+            }
+            (line - self.first) as usize + before
+        };
+        lines.map(index).collect()
+    }
+
     /// The row with an index. Past the end, it is the last one.
     pub fn at(&self, index: usize) -> Place {
         let last = Place { line: self.end.saturating_sub(1).max(self.first), row: usize::MAX };
@@ -131,6 +151,8 @@ mod tests {
                 assert_eq!((rows.at(index), rows.index(*place)), (*place, index));
             }
             assert_eq!(Some(&rows.at(all.len())), all.last());
+            let starts: Vec<_> = (first..end).map(|line| rows.index(Place { line, row: 0 })).collect();
+            assert_eq!(rows.indexes(0..end + 5), starts);
         };
         take(&mut rows, 10, 0, 1, vec![line(0, 0)]);
         take(&mut rows, 10, 0, 6, vec![line(1, 25), line(2, 10), line(4, 11), line(5, 31)]);

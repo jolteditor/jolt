@@ -4,6 +4,7 @@
 mod bindings;
 mod contents;
 mod emulator;
+mod marks;
 
 pub use contents::Contents;
 pub use emulator::{Clipboard, Emulator, Error, Event, Modes, Options, Place, Row, ScreenChange};

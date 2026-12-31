@@ -683,14 +683,18 @@ Afterwards: macOS as a server, language servers that outlive Jolt and are shared
 
 | Question | Proposed |
 |---|---|
-| What goes on after Jolt quits? | Terminals and runs, until they are closed. Later also language servers, for 30 minutes |
-| What if a remote project with a running terminal is closed? | Jolt asks whether to keep it running or stop it |
+| What happens to terminals on this computer when Jolt quits or a project is closed? | They end. Jolt asks first if a program is running. They keep running over an update or a restart, for at most 5 minutes without Jolt |
+| How long do language servers on a server run without a client? | 30 minutes |
 
 Decided on 31 December 2026, as values to start with:
 
 - Files can be edited for 30 seconds after a connection dropped, then they are read-only.
 - Servers with Linux on x64 and arm64 come first.
 - The SSH agent isn't passed on, unless the user turns that on for a server.
+- On a server, the worker, terminals and runs have no time limit. They keep running when Jolt quits or disconnects, until the user stops
+  them. The menu of a server gets an action that stops the worker and its terminals. After an update of Jolt, the old worker ends once it
+  has no clients.
+- Closing a project on a server asks whether to keep or end its terminals if a program is running in one.
 
 | Worker for Linux | x64 | arm64 |
 |---|---|---|

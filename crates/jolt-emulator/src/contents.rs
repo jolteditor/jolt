@@ -6,8 +6,9 @@ use std::collections::VecDeque;
 use std::ops::{Deref, DerefMut, Range};
 use std::sync::Arc;
 
-use jolt_terminal::{CellSize, CellStyle, Extent, Line, Screen, Size, State};
+use jolt_terminal::{Blocks, CellSize, CellStyle, Extent, Line, Position, Screen, Size, State};
 
+use crate::marks::{Mark, Marks};
 use crate::{Emulator, Error, Place, Row, ScreenChange};
 
 /// Lines with more rows than this in the scrollback are split. Otherwise each update would read the whole line again, which is slow for
@@ -27,6 +28,10 @@ pub struct Contents {
     was_alternate: bool,
     /// The part of the top line that is above the screen, as last read.
     above: Above,
+    marks: Marks,
+    /// The commands of the shell. Without the shell integration, this stays a single block.
+    blocks: Arc<Blocks>,
+    folder: Option<String>,
 }
 
 #[derive(Default)]
@@ -102,7 +107,73 @@ impl Contents {
     pub fn new(mut emulator: Emulator) -> Self {
         emulator.mark_history();
         let history = History { columns: emulator.size().columns, ..History::default() };
-        Self { emulator, history, rows: Vec::new(), has_moved: false, was_alternate: false, above: Above::default() }
+        Self {
+            emulator,
+            history,
+            rows: Vec::new(),
+            has_moved: false,
+            was_alternate: false,
+            above: Above::default(),
+            marks: Marks::default(),
+            blocks: Arc::default(),
+            folder: None,
+        }
+    }
+
+    /// The working directory of the shell after its last command.
+    pub fn folder(&self) -> Option<&str> {
+        self.folder.as_deref()
+    }
+
+    /// Processes program output and the marks of the shell in it.
+    pub fn write(&mut self, mut output: &[u8]) {
+        // The cursor is where the mark is if the output is split there.
+        while let Some((end, mark)) = self.marks.next(output) {
+            self.emulator.write(&output[..end]);
+            output = &output[end..];
+            if let Some(mark) = mark {
+                self.follow_shell(mark);
+            }
+        }
+        self.emulator.write(output);
+    }
+
+    /// Ported from `TerminalShellIntegrationImpl`.
+    fn follow_shell(&mut self, mark: Mark) {
+        match mark {
+            Mark::Initialized { folder } => self.folder = folder.or(self.folder.take()),
+            Mark::CommandStarted => Arc::make_mut(&mut self.blocks).active_mut().is_started = true,
+            Mark::CommandFinished { exit_code, folder } => {
+                self.folder = folder.or(self.folder.take());
+                if self.blocks.active().is_started {
+                    Arc::make_mut(&mut self.blocks).active_mut().exit_code = Some(exit_code);
+                }
+            }
+            Mark::PromptStarted | Mark::PromptFinished if self.emulator.is_alternate() => {}
+            Mark::PromptStarted => {
+                let line = self.position().line;
+                Arc::make_mut(&mut self.blocks).start(line);
+            }
+            Mark::PromptFinished => {
+                let position = self.position();
+                Arc::make_mut(&mut self.blocks).active_mut().command = Some(position);
+            }
+        }
+    }
+
+    /// The position of the cursor on the main screen.
+    fn position(&mut self) -> Position {
+        self.has_moved |= self.history.follow(&mut self.emulator);
+        let cursor = self.emulator.cursor();
+        let (mut line, mut rows) = (self.history.top(), self.history.rows_above());
+        for row in 0..cursor.row {
+            if self.emulator.is_wrapped(Place::Screen(row.into())) {
+                rows += 1;
+            } else {
+                (line, rows) = (line + 1, 0);
+            }
+        }
+        Position { line, cell: rows * u32::from(self.emulator.size().columns) + u32::from(cursor.column) }
     }
 
     /// See `Emulator::resize`.
@@ -158,6 +229,9 @@ impl Contents {
         extent.end = extent.top + lines.len() as u64;
         if !is_alternate {
             self.history.unused = self.history.unused.max(extent.end + 1);
+            if self.blocks.needs_trim(extent.first, extent.end) {
+                Arc::make_mut(&mut self.blocks).trim(extent.first, extent.end);
+            }
         }
 
         let (size, modes) = (self.emulator.size(), self.emulator.modes());
@@ -173,7 +247,7 @@ impl Contents {
             hides_typing: false,
             runs_program: false,
         };
-        Screen { state, extent, changed_from, cursor, lines }
+        Screen { state, extent, changed_from, cursor, lines, blocks: self.blocks.clone() }
     }
 
     fn read_screen(&mut self, is_same: bool) {

@@ -23,6 +23,31 @@ message TerminalUpdate {
   repeated TerminalLinesMoved moved = 5;
   repeated TerminalLineChange changes = 6;
   TerminalFound found = 7;
+  // Applied after blocks were removed together with their lines.
+  TerminalNewBlocks blocks = 8;
+}
+
+// Replaces the command blocks from a line on.
+message TerminalNewBlocks {
+  uint64 from = 1;
+  repeated TerminalBlock blocks = 2;
+}
+
+// A prompt, the command and its output, as reported by the shell integration. Ends where the next block starts.
+message TerminalBlock {
+  // The first line of the prompt.
+  uint64 line = 1;
+  // The end of the prompt.
+  TerminalPosition command = 2;
+  bool is_started = 3;
+  // Set when the command has finished.
+  optional sint32 exit_code = 4;
+}
+
+message TerminalPosition {
+  uint64 line = 1;
+  // Counted from the start of the line.
+  uint32 cell = 2;
 }
 
 // Matches found since the previous update.

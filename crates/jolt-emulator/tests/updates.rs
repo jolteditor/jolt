@@ -29,6 +29,10 @@ fn check(contents: &Contents, screen: &Screen, shown: &Shown) {
     }
     assert!(shown.line(end).is_none());
     if !screen.state.is_alternate {
+        assert_eq!(shown.blocks, *screen.blocks);
+        let blocks = shown.blocks.all();
+        assert!(blocks.is_sorted_by(|one, next| one.line < next.line && first < next.line), "{blocks:?} in {:?}", screen.extent);
+        assert!(blocks[blocks.len() - 1].line < end, "{blocks:?} in {:?}", screen.extent);
         for (number, line) in (first..top).zip(contents.read(first..top)) {
             let shown = shown.line(number).unwrap_or(&line);
             assert_eq!(without_spaces(shown), without_spaces(&line), "line {number} of {:?}", screen.extent);
@@ -112,6 +116,38 @@ fn resizing_keeps_the_numbers() {
 }
 
 #[test]
+fn the_shell_marks_its_commands() {
+    let (mut contents, mut viewer, mut shown) = (contents(10, 5), Viewer::default(), Shown::default());
+    let mut write = |output: &str| {
+        let marked = output.replace('<', "\x1b]1341;prompt_started\x07").replace('>', "\x1b]1341;prompt_finished\x07");
+        contents.write(marked.replace('!', "\x1b]1341;command_started\x07").as_bytes());
+        let update = send(&mut contents, &mut viewer, &mut shown);
+        (shown.blocks.all().to_vec(), update.blocks)
+    };
+    let block = |line: u64, command: (u64, u32), exit_code: Option<i32>| {
+        let (line_of_command, cell) = command;
+        Block { line, command: Some(Position { line: line_of_command, cell }), is_started: exit_code.is_some(), exit_code }
+    };
+    assert_eq!(write("hello\r\n<~/a folder\r\n$ >").0, [Block::default(), block(1, (2, 2), None)]);
+    // The command and its output wrap.
+    let end = |code: i32| format!("\x1b]1341;command_finished;exit_code={code};current_directory=2f746d70\x07");
+    let (blocks, _) = write(&format!("{}\r\n!{}\r\n{}<$ >", "c".repeat(15), "o".repeat(25), end(3)));
+    let first = [Block::default(), block(1, (2, 2), Some(3)), block(4, (4, 2), None)];
+    assert_eq!(blocks, first);
+    // Only the new blocks are sent.
+    assert_eq!(write("a").1, None);
+    assert_eq!(write("\r\n<$ >").1, Some(NewBlocks { from: 5, blocks: vec![block(5, (5, 2), None)] }));
+    // `clear` in a new block, which erases its own command.
+    let (blocks, _) = write("clear\r\n!\x1b[H\x1b[2J\x1b[3J");
+    assert_eq!(blocks.len(), 1);
+    assert!(blocks[0].is_started);
+    let (blocks, _) = write(&(end(0) + "<$ >"));
+    let line = blocks[0].line;
+    assert_eq!(blocks, [block(line, (line, 2), None)]);
+    assert_eq!(contents.folder(), Some("/tmp"));
+}
+
+#[test]
 fn the_alternate_screen_has_other_lines() {
     let (mut contents, mut viewer, mut shown) = (contents(10, 3), Viewer::default(), Shown::default());
     contents.write(b"1\r\n2\r\n3\r\n4");
@@ -187,7 +223,8 @@ impl Random {
     fn output(&mut self, columns: u16, rows: u16) -> Vec<u8> {
         let (row, column) = (self.below(rows.into()) + 1, self.below(columns.into()) + 1);
         let words = ["a", "hello ", "你好", "e\u{301}", "👩‍👩‍👧", "  ", "0123456789", "日本語 text ", "ß"];
-        match self.below(24) {
+        let mark = |mark: &str| format!("\x1b]1341;{mark}\x07");
+        match self.below(27) {
             0..6 => words[self.below(words.len() as u64) as usize].repeat(self.below(4) as usize + 1),
             6..11 => "\r\n".repeat(self.below(4) as usize + 1),
             11 => format!("\x1b[{row};{column}H"),
@@ -202,6 +239,9 @@ impl Random {
             20 => format!("\x1b]8;;https://example.com/{}\x1b\\link\x1b]8;;\x1b\\", self.below(3)),
             21 => "x".repeat(self.below(300) as usize),
             22 => "\r".into(),
+            23 => mark("prompt_started") + "$ " + &mark("prompt_finished"),
+            24 => mark("command_started"),
+            25 => mark(["command_finished;exit_code=0", "command_finished;exit_code=1"][self.below(2) as usize]),
             _ => "\x1bM".into(),
         }
         .into_bytes()

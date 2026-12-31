@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,8 +27,8 @@ use jolt_editor::selection_outline::{self, Row, Segment};
 use jolt_editor::settings::EditorSettings;
 use jolt_protocol::{ShowTerminal, Speaker, StartTerminal, TerminalInput, TerminalLook, TerminalOutput, TerminalSize, TerminalStarted};
 use jolt_terminal::{
-    CellSize, CellStyle, CursorLook, CursorShape, KeyAction, Line, Modifiers, MouseAction, MouseButton, MouseEvent, MouseTracking, Rgb,
-    Shown, Size, State, Underline, Update,
+    CellSize, CellStyle, CursorLook, CursorShape, Key, KeyAction, KeyEvent, Line, Modifiers, MouseAction, MouseButton, MouseEvent,
+    MouseTracking, Rgb, Shown, Size, State, Underline, Update,
 };
 use jolt_theme::EditorColorsScheme;
 use jolt_ui::scrollbar::{self, Axis, ScrollRange, Scrollbar};
@@ -35,6 +36,7 @@ use jolt_ui::text_effect::{self, Effect};
 use jolt_ui::wheel::Wheel;
 use jolt_ui::{ActiveTheme as _, PerformAction, clipboard};
 use jolt_util::machine_path::{MachinePath, MachinePathBuf};
+use jolt_util::strings::shorten_text_with_ellipsis;
 
 use super::keys;
 use super::palette::{self, Palette};
@@ -84,6 +86,12 @@ pub(crate) struct TerminalView {
     error: Option<SharedString>,
     pub(super) shown: Shown,
     pub(super) rows: Rows,
+    /// Of the tab.
+    title: SharedString,
+    default_name: SharedString,
+    title_timer: Option<Task<()>>,
+    /// See `Content::block_rows`.
+    block_rows: Rc<[usize]>,
     pub(super) scrolling: Scrolling,
     connection: Connection,
     scheme: Option<Arc<EditorColorsScheme>>,
@@ -142,16 +150,34 @@ enum Drag {
     /// The last position, and the timer that scrolls while it is outside.
     Selecting {
         at: gpui::Point<Pixels>,
+        /// Without a selection at the end, it moves the cursor of the shell.
+        is_click: bool,
         _scroll: Option<Task<()>>,
     },
     Reported(MouseButton),
 }
 
 /// What is painted.
+/// `TerminalTitleUtils.TITLE_UPDATE_DELAY`
+const TITLE_UPDATE_DELAY: Duration = Duration::from_millis(300);
+const LONGEST_TITLE: usize = 30;
+
+/// `TerminalUi.blockSeparatorRightOffset`, and those of the mark of a failed command.
+const BLOCK_SEPARATOR_RIGHT_OFFSET: f32 = 19.;
+const ERROR_LINE_Y_OFFSET: f32 = 2.;
+const ERROR_LINE_RIGHT_OFFSET: f32 = 9.;
+const ERROR_LINE_WIDTH: f32 = 3.;
+const ERROR_LINE_ARC: f32 = 4.;
+
 struct Picture {
     background: Hsla,
     /// The rows of each color.
     backgrounds: Vec<(Hsla, Vec<Row>)>,
+    separators: Vec<Bounds<Pixels>>,
+    /// The marks of failed commands.
+    errors: Vec<Bounds<Pixels>>,
+    /// Of the separators and the marks.
+    block_colors: [Hsla; 2],
     selection: Vec<Row>,
     /// Those of the search, and the current one.
     matches: [Vec<Row>; 2],
@@ -184,7 +210,7 @@ struct CursorPicture {
 impl EventEmitter<TerminalEvent> for TerminalView {}
 
 impl TerminalView {
-    pub fn new(root: &MachinePath, source: Source, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(root: &MachinePath, source: Source, default_name: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         let this = cx.weak_entity();
         let scrollbar = cx.new(|_| {
@@ -216,6 +242,7 @@ impl TerminalView {
             error: None,
             shown: Shown::default(),
             rows: Rows::default(),
+            block_rows: Rc::default(),
             scrolling: Scrolling::default(),
             connection: Connection::Waiting(Vec::new()),
             scheme: Some(scheme),
@@ -238,6 +265,9 @@ impl TerminalView {
             scrollbar,
             has_focus: false,
             rings: false,
+            title: default_name.clone(),
+            default_name,
+            title_timer: None,
             _subscriptions: subscriptions,
         };
         if this.id.is_some() {
@@ -256,7 +286,46 @@ impl TerminalView {
     }
 
     pub fn rename(&mut self, name: String) {
+        self.title = SharedString::from(&name);
+        self.shown.state.name.clone_from(&name);
         self.say(TerminalInput::Rename(name));
+    }
+
+    /// The text of the tab.
+    pub fn title(&self) -> &SharedString {
+        &self.title
+    }
+
+    /// `TerminalTitle.buildTitle`: the user's name, or the title set by a program while it runs. Without the shell integration, a command
+    /// of the shell itself doesn't count.
+    fn current_title(&self) -> SharedString {
+        let (state, block) = (&self.shown.state, self.shown.blocks.active());
+        let runs = state.runs_program || block.is_started && block.exit_code.is_none();
+        if let Some(name) = self.name() {
+            SharedString::new(name)
+        } else if runs && !state.title.trim().is_empty() {
+            // `shortenApplicationTitle`
+            shorten_text_with_ellipsis(&state.title, LONGEST_TITLE, LONGEST_TITLE / 2).into()
+        } else {
+            self.default_name.clone()
+        }
+    }
+
+    /// Not more often than `TITLE_UPDATE_DELAY`.
+    fn update_title(&mut self, cx: &mut Context<Self>) {
+        if self.title_timer.is_some() || self.current_title() == self.title {
+            return;
+        }
+        self.title = self.current_title();
+        cx.emit(TerminalEvent::Renamed);
+        self.title_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TITLE_UPDATE_DELAY).await;
+            this.update(cx, |this, cx| {
+                this.title_timer = None;
+                this.update_title(cx);
+            })
+            .ok();
+        }));
     }
 
     pub fn runs_program(&self) -> bool {
@@ -369,7 +438,6 @@ impl TerminalView {
         let (top, offset) = (self.rows.at(first), self.scrolling.y - before.y(first));
 
         let found = update.found.take();
-        let name = self.shown.state.name.clone();
         let was_alternate = self.shown.state.is_alternate;
         let mut changed: Vec<u64> = update.changes.iter().map(|change| change.number).collect();
         changed.extend(update.moved.iter().flat_map(|moved| moved.to..moved.to.saturating_add(moved.count)));
@@ -380,6 +448,7 @@ impl TerminalView {
         }
         self.say(TerminalInput::Updated);
         self.rows.update(&self.shown, changed);
+        self.block_rows = self.rows.indexes(self.shown.blocks.all().iter().skip(1).map(|block| block.line)).into();
         if was_alternate != self.shown.state.is_alternate {
             self.selection = None;
             self.scrolling = Scrolling::default();
@@ -401,9 +470,7 @@ impl TerminalView {
             let y = content.y(self.rows.index(top)) + offset;
             self.scrolling.scroll_to(y, &content);
         }
-        if self.shown.state.name != name {
-            cx.emit(TerminalEvent::Renamed);
-        }
+        self.update_title(cx);
         if let Some(found) = found {
             self.take_found(found, cx);
         }
@@ -435,6 +502,8 @@ impl TerminalView {
             last_text: self.rows.index(Place { line: last, row: usize::MAX }).max(screen_top),
             cursor: cursor.is_visible.then_some(cursor_row),
             is_alternate: state.is_alternate,
+            block_rows: if state.is_alternate { Rc::default() } else { self.block_rows.clone() },
+            has_blocks: self.shown.blocks.active().command.is_some() || !self.block_rows.is_empty(),
         }
     }
 
@@ -605,6 +674,8 @@ impl TerminalView {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // `isFocusedOnPress`
+        let is_click = self.has_focus && !event.modifiers.modified();
         self.focus_handle.focus(window, cx);
         cx.stop_propagation();
         let button = match event.button {
@@ -625,7 +696,7 @@ impl TerminalView {
                     Some(selection) if event.modifiers.shift && event.click_count == 1 => selection.extend_to(at, &self.shown),
                     _ => self.selection = Some(Selection::new(at, unit, &self.shown)),
                 }
-                self.drag = Some(Drag::Selecting { at: event.position, _scroll: None });
+                self.drag = Some(Drag::Selecting { at: event.position, is_click, _scroll: None });
             }
             // `pasteOnMiddleMouseClick`.
             Button::Middle => {
@@ -654,6 +725,7 @@ impl TerminalView {
     }
 
     fn drag_to(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let is_click = matches!(self.drag, Some(Drag::Selecting { is_click: true, at: start, .. }) if start == at);
         let head = self.point_at(at);
         if let Some(selection) = &mut self.selection {
             selection.extend_to(head, &self.shown);
@@ -672,7 +744,7 @@ impl TerminalView {
                 .ok();
             })
         });
-        self.drag = Some(Drag::Selecting { at, _scroll: scroll });
+        self.drag = Some(Drag::Selecting { at, is_click, _scroll: scroll });
         cx.notify();
     }
 
@@ -682,8 +754,11 @@ impl TerminalView {
                 self.reported_cell = None;
                 self.report(MouseAction::Release, Some(button), event.position, event.modifiers);
             }
-            Some(Drag::Selecting { .. }) => {
+            Some(Drag::Selecting { is_click, .. }) => {
                 self.selection.take_if(|selection| selection.is_empty());
+                if is_click && self.selection.is_none() {
+                    self.move_cursor_to(event.position);
+                }
                 if let Some(selection) = &self.selection
                     && clipboard::system_selection::EXISTS
                 {
@@ -692,6 +767,37 @@ impl TerminalView {
                 cx.notify();
             }
             None => {}
+        }
+    }
+
+    /// Ported from `installPromptClickHandling`: sends arrow keys that move the cursor to the clicked character of the typed command.
+    fn move_cursor_to(&mut self, at: gpui::Point<Pixels>) {
+        let (content, extent) = (self.content(), self.shown.extent());
+        let relative = at - self.grid.bounds.origin;
+        let (y, block) = (f32::from(relative.y) + self.scrolling.y, *self.shown.blocks.active());
+        let index = content.row_at(y);
+        let (row_top, place, columns) = (content.y(index), self.rows.at(index), usize::from(self.shown.state.size.columns));
+        let Some(command) = block.command.filter(|command| block.is_typing() && !content.is_alternate && command.line == place.line) else {
+            return;
+        };
+        // Not in a gap or below the text.
+        if !(row_top..row_top + content.row_height).contains(&y) || index >= self.rows.count() {
+            return;
+        }
+        let Some(cursor) =
+            self.rows.at(content.screen_top + usize::from(self.shown.cursor.row)).cell(self.shown.cursor.column.into(), columns)
+        else {
+            return;
+        };
+        let Some(line) = self.shown.line(place.line).filter(|_| cursor.line == place.line && place.line < extent.end) else { return };
+        let clicked = place.row * columns + (f32::from(relative.x) / self.grid.cell_width).max(0.) as usize;
+        if clicked < command.cell as usize || cursor.cell < command.cell {
+            return;
+        }
+        let keys = keys_between(line, cursor.cell as usize, clicked);
+        let key = if keys < 0 { Key::ArrowLeft } else { Key::ArrowRight };
+        for _ in 0..keys.unsigned_abs() {
+            self.say(TerminalInput::Key(KeyEvent::typed(key, "")));
         }
     }
 
@@ -788,7 +894,9 @@ impl TerminalView {
         let scale = window.scale_factor();
         let snap = |at: f32| (at * scale).round() / scale;
         let x = |column: usize| snap(f32::from(bounds.left()) + column as f32 * grid.cell_width);
-        let top = |row: usize| snap(f32::from(bounds.top()) + content.y(row) - self.scrolling.y);
+        let y = |y: f32| snap(f32::from(bounds.top()) + y - self.scrolling.y);
+        let top = |row: usize| y(content.y(row));
+        let bottom = |row: usize| y(content.y(row) + content.row_height);
 
         // Letters stay in their cells.
         font.features = gpui::FontFeatures::disable_ligatures();
@@ -804,6 +912,10 @@ impl TerminalView {
         let mut picture = Picture {
             background: palette::hsla(self.palette.background),
             backgrounds: Vec::new(),
+            separators: Vec::new(),
+            errors: Vec::new(),
+            block_colors: ["BLOCK_TERMINAL_PROMPT_SEPARATOR_COLOR", "BLOCK_TERMINAL_ERROR_BLOCK_STROKE_COLOR"]
+                .map(|key| scheme_color(key).unwrap_or(gpui::transparent_black())),
             selection: Vec::new(),
             matches: [Vec::new(), Vec::new()],
             match_colors: match_colors.map(|(background, _)| background),
@@ -842,7 +954,12 @@ impl TerminalView {
                 {
                     let after = if *has_break { metrics.stub_width } else { 0. };
                     let (left, right) = (x(column_of(part.start)), x(column_of(part.end)) + after);
-                    picture.selection.push(Row { top: row_top, bottom: top(index + 1), left, right });
+                    picture.selection.push(Row { top: row_top, bottom: bottom(index), left, right });
+                    // The gap between two blocks is selected like an empty line.
+                    if *has_break && bottom(index) < top(index + 1) && index + 1 < self.rows.count() {
+                        let (top, bottom, left) = (bottom(index), top(index + 1), x(0));
+                        picture.selection.push(Row { top, bottom, left, right: left + metrics.stub_width });
+                    }
                 }
                 for cell in &cells {
                     let background = self.palette.of(&cell.style, false).background;
@@ -856,7 +973,7 @@ impl TerminalView {
                         let rows = &mut picture.backgrounds[known].1;
                         match rows.last_mut() {
                             Some(last) if last.top == row_top && last.right == left => last.right = right,
-                            _ => rows.push(Row { top: row_top, bottom: top(index + 1), left, right }),
+                            _ => rows.push(Row { top: row_top, bottom: bottom(index), left, right }),
                         }
                     }
                     if cursor_row == Some(index) && cell.holds(cursor.column.into()) {
@@ -869,7 +986,7 @@ impl TerminalView {
                     if part.start < part.end {
                         let is_current = self.search.as_ref().is_some_and(|search| search.current == Some(*found));
                         let (left, right) = (x(column_of(part.start)), x(column_of(part.end)));
-                        picture.matches[usize::from(is_current)].push(Row { top: row_top, bottom: top(index + 1), left, right });
+                        picture.matches[usize::from(is_current)].push(Row { top: row_top, bottom: bottom(index), left, right });
                         colored.push((part, match_colors[usize::from(is_current)].1));
                     }
                 }
@@ -890,6 +1007,29 @@ impl TerminalView {
             }
             if cursor_row == Some(index) {
                 picture.cursor = self.draw_cursor(cursor_cell.as_ref(), row_top, &x, &painter, window, cx);
+            }
+        }
+        // `BlockSeparatorRenderer`, `TerminalPromptSeparatorRenderer` with `TerminalPromptLeftAreaRenderer`, and
+        // `TerminalBlockLeftErrorRenderer`.
+        let blocks = if content.is_alternate { &[] } else { self.shown.blocks.all() };
+        let before = content.block_rows.partition_point(|start| *start <= first);
+        for (index, block) in blocks.iter().enumerate().skip(before) {
+            let start = if index == 0 { 0 } else { content.block_rows.get(index - 1).copied().unwrap_or(usize::MAX) };
+            if start > last + 1 {
+                break;
+            }
+            let next = content.block_rows.get(index);
+            if index > 0 {
+                let (left, width) = match next {
+                    Some(_) => (bounds.left(), bounds.size.width - px(BLOCK_SEPARATOR_RIGHT_OFFSET)),
+                    None => (bounds.left() - gutter, gutter + bounds.size.width),
+                };
+                picture.separators.push(Bounds::new(point(left, px(y(content.separator(start)))), size(width, px(1.))));
+            }
+            if let Some(next) = next.filter(|_| block.has_failed()) {
+                let (top, bottom) = (top(start) + ERROR_LINE_Y_OFFSET, bottom(next - 1) - ERROR_LINE_Y_OFFSET);
+                let left = bounds.left() - px(ERROR_LINE_RIGHT_OFFSET);
+                picture.errors.push(Bounds::new(point(left, px(top)), size(px(ERROR_LINE_WIDTH), px(bottom - top))));
             }
         }
         if let Some(missing) = missing {
@@ -961,6 +1101,9 @@ impl TerminalView {
         let entity = cx.entity();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             window.paint_quad(fill(bounds, picture.background));
+            let [separator, error] = picture.block_colors;
+            picture.separators.iter().for_each(|line| window.paint_quad(fill(*line, separator)));
+            picture.errors.iter().for_each(|line| window.paint_quad(fill(*line, error).corner_radii(px(ERROR_LINE_ARC / 2.))));
             let is_picture = picture.backgrounds.iter().map(|(_, rows)| rows.len()).sum::<usize>() > MOST_ROUNDED;
             for (color, rows) in &picture.backgrounds {
                 paint_rows(rows, *color, self.grid.line_height, !is_picture, window);
@@ -1076,6 +1219,21 @@ fn effects_of(style: &CellStyle) -> impl Iterator<Item = Effect> + use<> {
         Underline::Dotted | Underline::Dashed => Some(Effect::BoldDottedUnderscore),
     };
     underline.into_iter().chain(style.strikethrough.then_some(Effect::StrikeThrough))
+}
+
+/// How many characters the cursor passes on the way to the one in the cell `clicked`, negative to the left.
+fn keys_between(line: &Line, cursor: usize, clicked: usize) -> isize {
+    let (mut end, mut keys) = (0, 0);
+    for (_, columns) in line.cells() {
+        let start = end;
+        end += usize::from(columns);
+        if start >= cursor && end <= clicked {
+            keys += 1;
+        } else if start < cursor && end > clicked {
+            keys -= 1;
+        }
+    }
+    keys
 }
 
 /// The place between two characters of a row that is nearest to a column.
@@ -1315,5 +1473,20 @@ impl EntityInputHandler for TerminalView {
 
     fn character_index_for_point(&mut self, _: gpui::Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jolt_terminal::CellRun;
+
+    use super::*;
+
+    #[test]
+    fn a_click_passes_characters() {
+        let line = Line { text: "$ a你b".into(), cells: vec![(3..6, CellRun::Wide)], ..Line::default() };
+        // The cursor is at the end, in cell 6.
+        assert_eq!([2, 3, 4, 5, 6, 9].map(|clicked| keys_between(&line, 6, clicked)), [-3, -2, -2, -1, 0, 0]);
+        assert_eq!([2, 3, 4, 5, 6, 9].map(|clicked| keys_between(&line, 2, clicked)), [0, 1, 1, 2, 3, 3]);
     }
 }

@@ -6,12 +6,18 @@
 
 //! The scroll position of a terminal. It follows the cursor until the user scrolls up.
 
+use std::rc::Rc;
+
 /// `TerminalUi.blockTopInset` and `blockBottomInset`.
 const TOP_INSET: f32 = 6.;
 const BOTTOM_INSET: f32 = 6.;
 
+/// The space between two command blocks, with the separator (`createTopInlay` and `createBottomInlay` of `TerminalBlocksDecorator`).
+const GAP: f32 = BOTTOM_INSET + SEPARATOR + TOP_INSET;
+const SEPARATOR: f32 = 1.;
+
 /// What the position depends on. Rows are indexes from the start of the scrollback.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Content {
     pub rows: usize,
     pub row_height: f32,
@@ -26,6 +32,10 @@ pub(super) struct Content {
     pub cursor: Option<usize>,
     /// The alternate screen has no insets and doesn't scroll.
     pub is_alternate: bool,
+    /// The first rows of all command blocks except for the first one, which have a gap above.
+    pub block_rows: Rc<[usize]>,
+    /// The shell reports its commands.
+    pub has_blocks: bool,
 }
 
 impl Content {
@@ -35,12 +45,28 @@ impl Content {
 
     /// The top of a row.
     pub fn y(&self, row: usize) -> f32 {
-        self.top_inset() + row as f32 * self.row_height
+        self.y_after(self.block_rows.partition_point(|start| *start <= row), row)
+    }
+
+    fn y_after(&self, gaps: usize, row: usize) -> f32 {
+        self.top_inset() + row as f32 * self.row_height + gaps as f32 * GAP
+    }
+
+    /// The top of the separator above a block.
+    pub fn separator(&self, first_row: usize) -> f32 {
+        self.y(first_row) - TOP_INSET - SEPARATOR
     }
 
     /// The row at `y`, limited to those that exist.
     pub fn row_at(&self, y: f32) -> usize {
-        (((y - self.top_inset()) / self.row_height).max(0.) as usize).min(self.rows.saturating_sub(1))
+        // A gap belongs to the row above.
+        let (mut gaps, mut after) = (0, self.block_rows.len());
+        while gaps < after {
+            let middle = (gaps + after) / 2;
+            if self.y_after(middle + 1, self.block_rows[middle]) <= y { gaps = middle + 1 } else { after = middle }
+        }
+        let row = ((y - self.y_after(gaps, 0)) / self.row_height).max(0.) as usize;
+        row.min(self.block_rows.get(gaps).copied().unwrap_or(self.rows).saturating_sub(1))
     }
 }
 
@@ -76,8 +102,9 @@ impl Scrolling {
             self.y = 0.;
             return;
         }
-        // Lines above the screen would show if it started higher, except for the first line.
-        let inset = if content.screen_top == 0 { TOP_INSET } else { 0. };
+        // `getTopInset`: lines above the screen would show if it started higher, except for the first line. With blocks, there is a gap
+        // above the prompt after Ctrl+L.
+        let inset = if content.screen_top == 0 || content.has_blocks { TOP_INSET } else { 0. };
         let screen_top = content.y(content.screen_top) - inset;
         let last_row = content.last_text.max(content.cursor.unwrap_or(0));
         let screen_bottom = content.y(last_row + 1) + BOTTOM_INSET;
@@ -138,7 +165,7 @@ mod tests {
     fn content(rows: usize, screen_top: usize, cursor: usize) -> Content {
         let (last_text, cursor) = (rows - 1, Some(cursor));
         let (row_height, height, top_line) = (20., 205., screen_top as u64);
-        Content { rows, row_height, height, screen_top, top_line, last_text, cursor, is_alternate: false }
+        Content { rows, row_height, height, screen_top, top_line, last_text, cursor, ..Content::default() }
     }
 
     fn follow(scrolling: &mut Scrolling, content: &Content) -> f32 {
@@ -162,6 +189,20 @@ mod tests {
         scrolling.forget_last();
         let higher = Content { height: 405., screen_top: 6, ..content(26, 25, 25) };
         assert_eq!(follow(&mut scrolling, &higher), 127.);
+    }
+
+    #[test]
+    fn blocks_have_gaps() {
+        let block_rows: Rc<[usize]> = [2, 3, 7].into();
+        let content = Content { block_rows, has_blocks: true, ..content(30, 20, 29) };
+        assert_eq!([0, 1, 2, 3, 7].map(|row| content.y(row)), [6., 26., 59., 92., 185.]);
+        assert_eq!(content.separator(2), 52.);
+        for row in 0..30 {
+            let y = content.y(row);
+            assert_eq!((content.row_at(y), content.row_at(y + 19.)), (row, row));
+        }
+        assert_eq!([0., 50., 58., 85., 900.].map(|y| content.row_at(y)), [0, 1, 1, 2, 29]);
+        assert_eq!(follow(&mut Scrolling::default(), &content), 446.);
     }
 
     #[test]

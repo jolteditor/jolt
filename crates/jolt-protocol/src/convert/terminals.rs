@@ -3,9 +3,9 @@
 use std::ops::Range;
 
 use jolt_terminal::{
-    CellRun, CellSize, CellStyle, Change, Color, Colors, Cursor, CursorLook, CursorShape, Extent, Found, FoundPart, Key, KeyAction,
-    KeyEvent, Line, Match, Modifiers, MouseAction, MouseButton, MouseEvent, MouseTracking, Moved, Progress, Query, Rgb, Size, State,
-    Underline, Update,
+    Block, CellRun, CellSize, CellStyle, Change, Color, Colors, Cursor, CursorLook, CursorShape, Extent, Found, FoundPart, Key, KeyAction,
+    KeyEvent, Line, Match, Modifiers, MouseAction, MouseButton, MouseEvent, MouseTracking, Moved, NewBlocks, Position, Progress, Query,
+    Rgb, Size, State, Underline, Update,
 };
 
 use super::{Field, NOT_KNOWN, Unknown, read};
@@ -24,7 +24,10 @@ messages! {
     Extent = TerminalExtent { first, top, rows_above, end }
     Cursor = TerminalCursor { column, row, is_visible }
     Moved = TerminalLinesMoved { from, to, count }
-    Update = TerminalUpdate { state, extent, cursor, skipped, moved, changes, found }
+    Update = TerminalUpdate { state, extent, cursor, skipped, moved, changes, found, blocks }
+    NewBlocks = TerminalNewBlocks { from, blocks }
+    Block = TerminalBlock { line, command, is_started, exit_code }
+    Position = TerminalPosition { line, cell }
     Found = TerminalFound { query, is_invalid, parts, is_complete }
     FoundPart = TerminalFoundPart { lines, matches }
     Match = TerminalMatch { line, start, end }
@@ -469,6 +472,13 @@ mod tests {
                 Change { number: 0, start: 1, end: 2, middle: line },
                 Change { number: 8, start: 0, end: 0, middle: Line::default() },
             ],
+            blocks: Some(NewBlocks {
+                from: 7,
+                blocks: vec![
+                    Block { line: 7, command: Some(Position { line: 8, cell: 20 }), is_started: true, exit_code: Some(-1) },
+                    Block { line: 12, ..Block::default() },
+                ],
+            }),
             found: Some(Found {
                 query: 3,
                 is_invalid: true,

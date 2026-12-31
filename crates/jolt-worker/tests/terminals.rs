@@ -70,7 +70,8 @@ impl Terminal {
     }
 
     fn enter(&self, line: &str) {
-        self.speaker.say(TerminalInput::Paste(format!("{line}\n")));
+        self.speaker.say(TerminalInput::Paste(line.into()));
+        self.speaker.say(TerminalInput::Key(KeyEvent::typed(Key::Enter, "")));
     }
 
     /// Whether a command has written this. Its first line can be after the prompt.
@@ -166,6 +167,8 @@ fn a_shell_runs_and_exits() {
     terminal.enter("sh -c 'sleep 0.3; stty -echo; exec cat'");
     terminal.wait_until(|terminal| terminal.shown.state.hides_typing && terminal.shown.state.runs_program);
     terminal.press_ctrl_c();
+    // Otherwise `cat` can read the next line before it ends.
+    terminal.wait_until(|terminal| !terminal.shown.state.runs_program);
     terminal.enter("stty echo");
     terminal.wait_until(|terminal| !terminal.shown.state.hides_typing && !terminal.shown.state.runs_program);
 
@@ -176,6 +179,54 @@ fn a_shell_runs_and_exits() {
     terminal.wait_until(|terminal| terminal.is_missing);
     let mut terminal = Terminal::show(&client, "../workers");
     terminal.wait_until(|terminal| terminal.is_missing);
+}
+
+/// With the shell integration, also for a user with an own prompt and hooks.
+#[test]
+fn the_shell_reports_its_commands() {
+    for (shell, file, prompt) in
+        [("bash", ".bashrc", r"PS1='two\nlines> '; PROMPT_COMMAND='true'"), ("zsh", ".zshrc", "PS1=$'two\nlines> '")]
+    {
+        let shell = std::path::Path::new("/bin").join(shell);
+        if !shell.exists() {
+            continue;
+        }
+        // Login shells of bash, as on macOS, only read the profile.
+        let profile = "echo '. ~/.bashrc' > \"$HOME/.bash_profile\"";
+        let before = format!("echo \"{}\" > \"$HOME/{file}\"; {profile}; export SHELL={}", prompt.replace('$', "\\$"), shell.display());
+        let test = TestServer::new(&before);
+        let (client, _) = client(&test);
+        let id = start(&test, &client);
+        let mut terminal = Terminal::show(&client, &id.0);
+        let is_ready = |terminal: &Terminal| terminal.shown.blocks.active().is_typing();
+        terminal.wait_until(is_ready);
+        let first = terminal.shown.blocks.active().line;
+        let run = |terminal: &mut Terminal, line: &str| {
+            let before = terminal.shown.blocks.active().line;
+            terminal.enter(line);
+            terminal.wait_until(|terminal| terminal.shown.blocks.active().line > before && is_ready(terminal));
+        };
+        run(&mut terminal, "false");
+        run(&mut terminal, "echo one; echo two");
+        run(&mut terminal, "sh -c 'exit 7'");
+        run(&mut terminal, "");
+        let blocks: Vec<_> = terminal.shown.blocks.all().iter().filter(|block| block.line >= first).collect();
+        let codes: Vec<_> = blocks.iter().map(|block| (block.is_started, block.exit_code)).collect();
+        assert_eq!(codes, [(true, Some(1)), (true, Some(0)), (true, Some(7)), (false, None), (false, None)], "{shell:?}");
+        for block in blocks {
+            let command = block.command.unwrap();
+            assert_eq!((command.line, command.cell), (block.line + 1, 7), "{shell:?}");
+            assert_eq!(terminal.shown.line(block.line).unwrap().text.trim_end(), "two");
+        }
+        // The shell writes the prompt again.
+        terminal.speaker.say(TerminalInput::Resize(size(50, 24)));
+        terminal.enter("sleep 100");
+        terminal.wait_until(|terminal| terminal.shown.blocks.active().is_started && terminal.shown.state.runs_program);
+        terminal.press_ctrl_c();
+        terminal.wait_until(is_ready);
+        let blocks = terminal.shown.blocks.all();
+        assert_eq!(blocks[blocks.len() - 2].exit_code, Some(130), "{shell:?}");
+    }
 }
 
 #[test]

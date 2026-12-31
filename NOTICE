@@ -18,6 +18,8 @@ written out, and what Jolt has no support for is left out.
 The descriptions and examples of postfix templates in Java.xml and Python.xml in crates/jolt-editor/postfix-templates come from
 intellij-community too, collected by scripts/postfix-templates.py.
 
+The scripts in crates/jolt-worker/shell are modified from plugins/terminal/resources/shell-integrations in intellij-community.
+
 JetBrains Mono, in crates/jolt-ui/fonts/jetbrains-mono, is bundled unmodified.
 Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
 It is licensed under the SIL Open Font License, Version 1.1 (see OFL.txt in that folder), not

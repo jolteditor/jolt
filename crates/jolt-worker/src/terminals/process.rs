@@ -102,7 +102,7 @@ fn start(folder: &Path, id: &str) -> io::Result<(Terminal, Receiver<Event>)> {
     set_look(&mut contents, &look);
 
     let listener = unix::with_socket(folder, id, |path| UnixListener::bind(path))?;
-    let command = shell::command(&working_directory.to_path_buf().unwrap_or_default(), id);
+    let command = shell::command(&working_directory.to_path_buf().unwrap_or_default(), id, &folder.with_file_name("shell"));
     let name = command.get_program().to_owned();
     let (pty, mut child) = Pty::start(command, size).map_err(|error| {
         drop(fs::remove_file(folder.join(id)));

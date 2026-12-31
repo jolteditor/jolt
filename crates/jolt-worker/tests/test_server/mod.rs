@@ -29,7 +29,7 @@ impl TestServer {
         let ssh = folder.path().join("ssh");
         let script = format!(
             "#!/bin/sh\necho $$ >> \"{0}/started\"\nwhile test \"$1\" != --; do shift; done\nshift 2\n\
-             export HOME=\"{0}/a home folder\" SHELL=/bin/sh JOLT_WORKER_WAITS=0.5\n{before}\nexec sh -c \"$1\"\n",
+             export HOME=\"{0}/a home folder\" SHELL=${{JOLT_TEST_SHELL:-/bin/sh}} JOLT_WORKER_WAITS=0.5\n{before}\nexec sh -c \"$1\"\n",
             folder.path().display()
         );
         fs::write(&ssh, script).unwrap();

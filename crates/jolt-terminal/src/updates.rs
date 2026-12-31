@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::{Cursor, CursorLook, Found, Line, MouseTracking, Progress, Size};
+use crate::{Blocks, Cursor, CursorLook, Found, Line, MouseTracking, NewBlocks, Progress, Size};
 
 /// The number of scrollback lines sent without a request.
 const LINES_ABOVE: u64 = 1000;
@@ -60,6 +60,8 @@ pub struct Screen {
     pub cursor: Cursor,
     /// The lines from `extent.top` to `extent.end`.
     pub lines: Vec<Arc<Line>>,
+    /// Of the main screen.
+    pub blocks: Arc<Blocks>,
 }
 
 /// The changes since the previous update. Fields that are `None` are unchanged.
@@ -73,6 +75,8 @@ pub struct Update {
     /// Applied before `changes`, all at once.
     pub moved: Vec<Moved>,
     pub changes: Vec<Change>,
+    /// Applied after blocks were removed with their lines, see `Blocks::trim`.
+    pub blocks: Option<NewBlocks>,
     /// Results of the client's search. `Shown` doesn't have them.
     pub found: Option<Found>,
 }
@@ -109,6 +113,7 @@ pub struct Viewer {
     alternate: Sent,
     state: Option<State>,
     cursor: Option<Cursor>,
+    blocks: Arc<Blocks>,
     /// The lowest `Screen::changed_from` since the last update.
     changed_from: Option<u64>,
     /// Requested scrollback lines.
@@ -173,6 +178,13 @@ impl Viewer {
         sent.from = if update.skipped.is_some() { top } else { sent.from.max(first).min(top) };
 
         if !is_alternate {
+            if !Arc::ptr_eq(&self.blocks, &now.blocks) {
+                // As on the client.
+                let mut before = (*self.blocks).clone();
+                before.trim(first, u64::MAX);
+                update.blocks = now.blocks.changes_since(&before);
+                self.blocks = now.blocks.clone();
+            }
             let mut left = LINES_AT_ONCE.saturating_sub(passed);
             let mut add = |range: Range<u64>| {
                 let whole = |(number, line): (u64, Arc<Line>)| Change { number, start: 0, end: 0, middle: (*line).clone() };
@@ -248,6 +260,8 @@ impl Sent {
 pub struct Shown {
     pub state: State,
     pub cursor: Cursor,
+    /// Of the main screen.
+    pub blocks: Blocks,
     main: Lines,
     alternate: Lines,
 }
@@ -328,6 +342,12 @@ impl Shown {
             *extent = now;
             lines.split_off(&now.end);
             *lines = lines.split_off(&now.first);
+            if !self.state.is_alternate {
+                self.blocks.trim(now.first, u64::MAX);
+            }
+        }
+        if let Some(blocks) = update.blocks {
+            self.blocks = self.blocks.with(blocks).ok_or(Unfit)?;
         }
         Ok(())
     }

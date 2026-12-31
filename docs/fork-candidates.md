@@ -3995,3 +3995,9 @@ Where Jolt is meant to differ from IntelliJ today.
   shell gets every other key. What is on the list can't be seen or changed in the settings.
 - **Jolt:** the same (`ALLOWED` in `crates/jolt-workbench/src/terminal/keys.rs`).
 - **Fork:** a check box in the keymap for each action that works in terminals.
+
+### Exit codes of commands in bash
+
+- **IntelliJ** (`command-block-support-reworked.bash`): its function for the end of a command is added after the user's `PROMPT_COMMAND`, so
+  it reports the exit code of the last command in there. A failed command has no red mark then.
+- **Jolt:** fixed: `__jolt_save_exit_code` in `crates/jolt-worker/shell/bash/blocks.bash` runs first and stores the exit code.

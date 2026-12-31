@@ -107,9 +107,10 @@ impl TerminalViews {
 
     fn add(&mut self, source: Source, name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.root.clone();
-        let view = cx.new(|cx| TerminalView::new(&root, source, window, cx));
+        let default_name = self.unique_name(cx);
+        let view = cx.new(|cx| TerminalView::new(&root, source, default_name.clone(), window, cx));
         let events = cx.subscribe_in(&view, window, Self::view_event);
-        let title = name.map_or_else(|| self.unique_name(cx), SharedString::from);
+        let title = name.map_or(default_name, SharedString::from);
         self.contents.push(Content { view, title, pinned: false, _events: events });
         cx.notify();
     }
@@ -133,10 +134,8 @@ impl TerminalViews {
             TerminalEvent::Exited => self.close_now(index, cx),
             TerminalEvent::NewTab => self.new_tab(None, window, cx),
             TerminalEvent::Renamed => {
-                if let Some(name) = view.read(cx).name() {
-                    self.contents.tabs[index].title = name.to_owned().into();
-                    cx.notify();
-                }
+                self.contents.tabs[index].title = view.read(cx).title().clone();
+                cx.notify();
             }
             TerminalEvent::Perform("move-left") => self.move_tab(index, index.checked_sub(1), cx),
             TerminalEvent::Perform("move-right") => self.move_tab(index, Some(index + 1), cx),
