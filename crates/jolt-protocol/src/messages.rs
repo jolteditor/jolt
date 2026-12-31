@@ -16,6 +16,7 @@ use crate::convert::{Field, Unknown};
 use crate::server::{Answering, Heard, Updates};
 use crate::wire;
 
+mod file_browsing;
 mod file_commands;
 mod file_folders;
 mod file_info;
@@ -38,6 +39,7 @@ mod language_servers;
 mod machine;
 mod search;
 
+pub use file_browsing::*;
 pub use file_commands::*;
 pub use file_folders::*;
 pub use file_info::*;
@@ -376,6 +378,9 @@ requests! {
         LookAroundPath = "look_around_path" -> PathSurroundings;
         FindReferencedFiles = "find_referenced_files" -> Vec<ReferencedFile>;
         MeasurePictures = "measure_pictures" -> Vec<MeasuredPicture>;
+        BrowseFolders = "browse_folders" -> Vec<BrowsedFolder>;
+        FindRepositoryFolders = "find_repository_folders" -> Vec<WorkerPath>;
+        MakeFolder = "make_folder" -> Result<(), Error>, changes;
     }
     Search = (SearchRequest in search_request, SearchResponse in search_response) {
         FindText = "find_text" -> TextFound, watches;
@@ -394,6 +399,7 @@ requests! {
     Machine = (MachineRequest in machine_request, MachineResponse in machine_response) {
         ReadMachineUsage = "read_machine_usage" -> MachineUsage;
         TrustFolders = "trust_folders" -> ();
+        DescribeMachine = "describe_machine" -> MachineDescription;
     }
     Git = (GitRequest in git_request, GitResponse in git_response) {
         ReadGitCheckedOut = "read_git_checked_out" -> Option<CheckedOut>;

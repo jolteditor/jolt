@@ -16,21 +16,24 @@ use jolt_protocol::Pipe;
 
 mod link;
 mod questions;
+mod ssh_config;
 mod workers;
 
 pub use link::{Link, Listener, State};
 pub use questions::{Question, QuestionKind, answer_ssh};
+pub use ssh_config::{NamedHost, named_hosts};
 pub use workers::{WorkerFile, worker_for};
 
 /// Run by the login shell of the user on the server, which may be any. So it is one line, without single quotes, backslashes and
 /// exclamation marks. A startup file may print something before it.
 const SCRIPT: &str = concat!(
-    "umask 077; echo; echo \"jolt-system 1 $(uname -s) $(uname -m)\"; ",
+    "echo; echo \"jolt-system 1 $(uname -s) $(uname -m)\"; ",
     "read -r hash size || exit 1; folder=\"$HOME/.jolt/workers/$hash\"; ",
     "if test -x \"$folder/jolt-worker\"; then echo \"jolt-worker 1 there\"; else ",
-    "mkdir -p \"$folder\" && echo \"jolt-worker 1 missing\" && ",
+    // Only the worker's folder is private: the files that it makes for the user are like any of the user's.
+    "(umask 077; mkdir -p \"$folder\" && echo \"jolt-worker 1 missing\" && ",
     "head -c \"$size\" | gzip -dc > \"$folder/new.$$\" && chmod 700 \"$folder/new.$$\" && ",
-    "mv \"$folder/new.$$\" \"$folder/jolt-worker\" || { rm -f \"$folder/new.$$\"; exit 1; }; fi; ",
+    "mv \"$folder/new.$$\" \"$folder/jolt-worker\") || { rm -f \"$folder/new.$$\"; exit 1; }; fi; ",
     "exec \"$folder/jolt-worker\" connect",
 );
 
@@ -95,7 +98,7 @@ impl fmt::Display for Failure {
 
 impl std::error::Error for Failure {}
 
-/// Stops an attempt to connect.
+/// Stops an attempt to connect, or ends the connection that was made.
 #[derive(Clone, Default)]
 pub struct Stop(Arc<Mutex<Stopping>>);
 
@@ -197,7 +200,6 @@ impl Connector {
         }
         let mut output = BufReader::new(output);
         let connected = self.install(&mut output, &mut to_server, &tell);
-        lock(&stop.0).ssh = None;
         match connected {
             // What was read too much is the first of the messages.
             Ok(()) => {

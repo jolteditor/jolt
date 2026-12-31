@@ -259,6 +259,7 @@ macro_rules! choices {
     }};
 }
 
+mod file_browsing;
 mod file_commands;
 mod file_folders;
 mod file_info;

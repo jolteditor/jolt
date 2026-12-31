@@ -8,7 +8,7 @@ use jolt_ui::{ActiveTheme as _, icon};
 use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use super::listing::{CloneRow, Row};
-use super::{BRANCH, ProjectSidebar, this_computer};
+use super::{BRANCH, ProjectSidebar, machine_name};
 use crate::OpenProjects;
 use crate::cloning::CloneState;
 
@@ -84,6 +84,7 @@ fn card_with(name: SharedString, root: MachinePathBuf, last: impl Fn(&App) -> Op
     const GAP: f32 = 4.;
     let panel = move |_: &mut Window, cx: &mut App| {
         let last = last(cx)?;
+        let machine = machine_name(&root.machine());
         let (name, path) = (name.clone(), SharedString::from(crate::project_widget::path_to_display(&root)));
         let lines = if last.is_some() { 3. } else { 2. };
         let render = move |_: &mut Window, cx: &mut App| {
@@ -105,7 +106,7 @@ fn card_with(name: SharedString, root: MachinePathBuf, last: impl Fn(&App) -> Op
                 .child(
                     line()
                         .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(name.clone()))
-                        .child(div().flex_none().text_size(small).text_color(muted).child(this_computer())),
+                        .child(div().flex_none().text_size(small).text_color(muted).child(machine.clone())),
                 )
                 .child(line().child(div().min_w_0().truncate().text_color(muted).child(path.clone())))
                 .children(last.clone().map(|last| {

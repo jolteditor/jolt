@@ -16,7 +16,8 @@ use jolt_ui::{ActiveTheme as _, DropPlace, Theme, icon};
 use jolt_util::machine_path::MachinePathBuf;
 
 use super::listing::{Item, name_of};
-use super::{ADD_TEXT, BRANCH, KEY_CONTEXT, LAPTOP, ProjectSidebar, SEARCH_TEXT, SidebarFrame, bar_button, card, pointed_at, toggle_text};
+use super::servers::{machine_icon, trouble_dot};
+use super::{ADD_TEXT, BRANCH, KEY_CONTEXT, ProjectSidebar, SEARCH_TEXT, SidebarFrame, bar_button, card, pointed_at, toggle_text};
 use crate::groups::GroupId;
 use crate::main_toolbar::{ToolbarWidget, closed_avatar, project_avatar};
 use crate::scratches;
@@ -24,9 +25,6 @@ use crate::scratches;
 /// A project in the folded list.
 const CELL: (f32, f32) = (36., 34.);
 const CELL_ICON: i32 = 24;
-
-/// The cells before the projects': this computer's own and the scratch files'.
-pub(super) const PLACES: usize = 2;
 
 /// The line over what is in an open group, which has the arrow that collapses it.
 const HEAD: f32 = 18.;
@@ -136,21 +134,12 @@ impl ProjectSidebar {
     }
 
     /// What it shows: this computer's icon, that of the scratch files and those of the projects.
-    pub(super) fn cells(&self) -> Vec<Item> {
-        [Item::Place, Item::Scratch].into_iter().chain(self.icons()).collect()
-    }
-
     pub(super) fn render_rail(&mut self, frame: SidebarFrame, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let lead = self.focus.is_focused(window).then(|| self.lead(cx)).flatten().filter(|_| window.is_window_active());
-        let icons = self.icons();
-        let cells = icons.iter().enumerate().filter_map(|(at, item)| {
-            let frames = self.frames(item, icons.get(at + 1));
-            let cell = self.render_cell(at, item, frames.cell_width(), lead.as_ref() == Some(item), window, cx)?;
-            Some(frames.around(cell, cx.theme()))
-        });
-        let cells: Vec<_> = cells.collect();
+        let items = self.cells();
         let front = self.front_cell();
-        let mut place = |at: usize, item: Item, path: &'static str| {
+        let place = |at: usize, item: Item, path: &'static str, window: &mut Window, cx: &mut Context<Self>| {
+            let dot = if let Item::Place(machine) = &item { trouble_dot(machine, cx) } else { None };
             let (in_front, has_menu) = (front.as_ref() == Some(&item), self.menu_item.as_ref() == Some(&item));
             let (is_lead, name, shown) = (lead.as_ref() == Some(&item), self.name_of(&item), item.clone());
             let place = cell(("place", at), CELL, in_front, has_menu, cx.theme())
@@ -162,11 +151,22 @@ impl ProjectSidebar {
                         this.show_line_menu(&shown, event.position, window, cx);
                     }),
                 )
-                .child(icon(path).size(px(16.)))
+                .child(div().relative().child(icon(path).size(px(16.))).children(dot))
                 .children(is_lead.then(|| lead_ring(cx.theme())));
             HelpTooltip::new(name).location(Alignment::Right).install_on(place, ("place-help", at), window, cx)
         };
-        let places = [place(0, Item::Place, LAPTOP), place(1, Item::Scratch, scratches::PLACE_ICON)];
+        let mut cells = Vec::new();
+        for (at, item) in items.iter().enumerate() {
+            cells.extend(match item {
+                Item::Place(machine) => Some(place(at, item.clone(), machine_icon(machine), window, cx).into_any_element()),
+                Item::Scratch => Some(place(at, item.clone(), scratches::PLACE_ICON, window, cx).into_any_element()),
+                _ => {
+                    let frames = self.frames(item, items.get(at + 1));
+                    let cell = self.render_cell(at, item, frames.cell_width(), lead.as_ref() == Some(item), window, cx);
+                    cell.map(|cell| frames.around(cell, cx.theme()).into_any_element())
+                }
+            });
+        }
         let list = div()
             .id("projects")
             .size_full()
@@ -175,7 +175,6 @@ impl ProjectSidebar {
             .flex()
             .flex_col()
             .items_center()
-            .children(places)
             .children(cells)
             .key_context(KEY_CONTEXT);
         // A press in it leaves the focus where it is.
@@ -281,7 +280,7 @@ impl ProjectSidebar {
                 (avatar, card::worktree_card(self, root))
             }
             Item::Clone(id) => self.clone_row(*id).map(|row| (open(&row.name, row.color), card::clone_card(row)))?,
-            Item::Place | Item::Scratch | Item::More | Item::MoreWorktrees(_) => return None,
+            Item::Place(_) | Item::Trouble(_) | Item::Scratch | Item::More(_) | Item::MoreWorktrees(_) => return None,
         };
         let cell = cell(("project", at), (width, height), in_front, self.menu_item.as_ref() == Some(item), theme).child(content);
         let cell = cell.children(is_lead.then(|| lead_ring(theme)));
@@ -337,25 +336,27 @@ impl RowOwner for ProjectSidebar {
         (self.scroll.bounds(), self.scroll.clone())
     }
 
-    /// The nearest one, as in a `JList`.
+    /// The nearest one, as in a `JList`. What is dragged goes beside groups and projects only.
     fn row_under(&self, position: Point<Pixels>, cx: &App) -> Option<usize> {
         let y = f32::from(position.y - self.scroll.bounds().top());
-        let last = self.icons().len().checked_sub(1)?;
+        let cells = self.cells();
+        let takes = |&row: &usize| matches!(cells[row], Item::Group(_) | Item::Project(_) | Item::Worktree(_) | Item::Clone(_));
         let is_above_end = |&row: &usize| {
             let (top, height) = self.row_extent(row, cx);
             y < top + height
         };
-        Some((0..last).find(is_above_end).unwrap_or(last))
+        let mut rows = (0..cells.len()).filter(takes);
+        rows.clone().find(is_above_end).or_else(|| rows.next_back())
     }
 
     fn row_extent(&self, row: usize, _: &App) -> (f32, f32) {
-        let place = self.scroll.bounds_for_item(row + PLACES).unwrap_or_default();
+        let place = self.scroll.bounds_for_item(row).unwrap_or_default();
         ((place.top() + self.scroll.offset().y - self.scroll.bounds().top()).into(), place.size.height.into())
     }
 
     fn drop_row(&mut self, row: usize, other: usize, place: DropPlace, cx: &mut Context<Self>) {
-        let icons = self.icons();
-        if let (Some(moved), Some(other)) = (icons.get(row), icons.get(other)) {
+        let cells = self.cells();
+        if let (Some(moved), Some(other)) = (cells.get(row), cells.get(other)) {
             self.dropped(moved, other, place, cx);
         }
     }

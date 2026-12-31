@@ -5,9 +5,8 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, EntityId, Focusable as _, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString, Styled as _, StyledText, WeakEntity, Window, div,
-    px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, EntityId, Focusable as _, HighlightStyle, Hsla, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, SharedString, Styled as _, StyledText, WeakEntity, Window, div, px,
 };
 use jolt_ui::colored_text::{Fragment, IPAD_LEFT, fragments_width, search_match};
 use jolt_ui::current_theme::{islands, tool_window, window as window_theme};
@@ -19,19 +18,17 @@ use jolt_ui::search_field::{self, SearchFieldWithExtension};
 use jolt_ui::text_field::TextField;
 use jolt_ui::tree::{CellState, Dragging, HORIZONTAL_SELECTION_OFFSET, Tree, TreeLayout, paint_once};
 use jolt_ui::{ActionButton, ActiveTheme as _, icon};
-use jolt_util::machine_path::MachinePath;
+use jolt_util::machine_path::{Machine, MachinePath};
 
 use super::found::{Texts, folder};
 use super::listing::{Item, name_of};
 use super::places::Places;
-use super::{
-    ADD_TEXT, ALL_WORKTREES, BRANCH, EDGE, LAPTOP, NEW_WORKTREE_TEXT, ProjectSidebar, REMOVE_TEXT, SEARCH_TEXT, SidebarFrame, card,
-    render_header, this_computer,
-};
+use super::{ALL_WORKTREES, BRANCH, EDGE, NEW_WORKTREE_TEXT, ProjectSidebar, REMOVE_TEXT, SEARCH_TEXT, SidebarFrame, card, render_header};
 use crate::cloning::CloneState;
 use crate::island::island;
-use crate::main_toolbar::{ToolbarWidget, closed_avatar, project_avatar};
+use crate::main_toolbar::{closed_avatar, project_avatar};
 use crate::scratches;
+use crate::workers::servers::Standing;
 use crate::worktree_operations::new_worktree;
 
 /// A project's icon in its line, and the room of a smaller one there.
@@ -89,7 +86,7 @@ impl ProjectSidebar {
             tree.show_opened(None, cx);
             tree.led_from(keys);
             tree.set_double_click_toggles(|item| matches!(item, Item::Group(_)));
-            tree.expand_all_of([Item::Place], cx);
+            tree.expand_all_of([Item::Place(Machine::Local)], cx);
             tree.set_dragging(Dragging::rows(RowDrops::placed(move |moved, other, at, _| dragged.borrow().place(moved, other, at))));
             tree.set_editable(move |item, _| match item {
                 Item::Group(id) => named.borrow().groups.get(*id).map(|group| group.name.clone()),
@@ -157,17 +154,18 @@ impl ProjectSidebar {
     fn render_line(list: &WeakEntity<Self>, item: &Item, state: &CellState, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         let list = list.upgrade()?;
         match item {
-            Item::Place => Some(Self::render_place(&list, state, cx)),
+            Item::Place(machine) => Some(Self::render_place(&list, machine, state, window, cx)),
+            Item::Trouble(name) => Self::render_trouble(&list, &Machine::Server(name.clone()), state, cx),
             Item::Scratch => Some(Self::render_scratch(&list, state, window, cx)),
             Item::Group(id) => Self::render_group(&list, *id, state, cx),
             Item::Project(root) => Some(Self::render_project(&list, root, state, window, cx)),
             Item::Worktree(root) => Some(Self::render_worktree(&list, root, state, window, cx)),
             Item::Clone(id) => Self::render_clone(&list, *id, state, window, cx),
-            Item::More | Item::MoreWorktrees(_) => {
+            Item::More(_) | Item::MoreWorktrees(_) => {
                 let this = list.read(cx);
                 let arrow = line_icon(match item {
                     Item::MoreWorktrees(_) => ALL_WORKTREES,
-                    _ if this.shows_all => general::CHEVRON_UP,
+                    Item::More(machine) if this.shows_all.contains(machine) => general::CHEVRON_UP,
                     _ => general::CHEVRON_DOWN,
                 });
                 let is_front = this.front().as_ref() == Some(item);
@@ -176,18 +174,6 @@ impl ProjectSidebar {
                 Some(line(state, [arrow, text.into_any_element()]).into_any_element())
             }
         }
-    }
-
-    /// The line over the projects of this computer.
-    fn render_place(list: &Entity<Self>, state: &CellState, cx: &App) -> AnyElement {
-        let name = div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(this_computer());
-        let on_widget = list.read(cx).frame.as_ref().map(|frame| frame.on_widget.clone());
-        let add = on_widget.filter(|_| state.hovered).map(|click| {
-            let add = ActionButton::new("add-here", general::ADD).tooltip(ADD_TEXT);
-            buttons([add.on_click_bounds(move |bounds, window, cx| click(ToolbarWidget::AddProject, *bounds, window, cx))])
-        });
-        let laptop = div().flex_none().child(icon(LAPTOP).size(px(16.)));
-        line(state, [laptop.into_any_element(), name.into_any_element()].into_iter().chain(add)).into_any_element()
     }
 
     /// The line of the scratch files.
@@ -205,9 +191,10 @@ impl ProjectSidebar {
         let this = list.read(cx);
         let theme = cx.theme();
         let (name, open) = (name_of(root), this.row(root).cloned());
+        let is_muted = open.is_none() || Standing::of(&root.machine(), cx).is_trouble();
         let avatar = match &open {
-            Some(row) => project_avatar(&name, row.color, ICON, theme).into_any_element(),
-            None => closed_avatar(&name, this.color_of(root), ICON, theme).into_any_element(),
+            Some(row) if !is_muted => project_avatar(&name, row.color, ICON, theme).into_any_element(),
+            _ => closed_avatar(&name, this.color_of(root), ICON, theme).into_any_element(),
         };
         let branch = this.branch_of(root);
         let note = match &open {
@@ -216,7 +203,7 @@ impl ProjectSidebar {
             _ => this.note(&name, branch.as_deref(), root, branch.clone()),
         };
         let muted = window_theme::info_foreground(theme);
-        let text = this.name_text(&name, note, state.row_height, window, cx).when(open.is_none(), |text| text.text_color(muted));
+        let text = this.name_text(&name, note, state.row_height, window, cx).when(is_muted, |text| text.text_color(muted));
         let item = Item::Project(root.to_owned());
         let end = state.hovered.then(|| buttons(Self::line_buttons(list, &item, state.index, cx)));
         // How many lines it would have below it.

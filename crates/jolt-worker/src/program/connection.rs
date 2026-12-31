@@ -27,8 +27,21 @@ pub fn run(program: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// `io::copy` has Linux move the bytes (`splice`), which can hold them back until more come: an answer arrived seconds late.
 fn pass_on(mut from: impl Read, mut to: impl io::Write) {
-    drop(io::copy(&mut from, &mut to));
+    let mut buffer = vec![0; 64 << 10];
+    loop {
+        match from.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(length) => {
+                if to.write_all(&buffer[..length]).is_err() {
+                    break;
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
 }
 
 /// Not through the buffers of the standard streams.

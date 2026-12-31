@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use futures::channel::oneshot;
 use futures::future::{Either, select};
@@ -19,8 +20,8 @@ pub enum State {
         again: bool,
     },
     Connected,
-    /// It dropped, and couldn't be made again so far. The next attempt comes by itself, or with [`Link::connect_now`].
-    Waiting(Failure),
+    /// It dropped, and couldn't be made again so far. The next attempt comes by itself after a time, or with [`Link::connect_now`].
+    Waiting(Failure, Duration),
     /// There is none, and only [`Link::connect_now`] makes one.
     Failed(Failure),
 }
@@ -32,7 +33,7 @@ pub trait Listener: Send + Sync + 'static {
 }
 
 pub struct Link<C> {
-    server: Server,
+    server: Mutex<Server>,
     connector: Arc<Connector>,
     listener: Arc<dyn Listener>,
     clock: C,
@@ -42,7 +43,8 @@ pub struct Link<C> {
 #[derive(Default)]
 struct Now {
     was_connected: bool,
-    /// Stops the attempt that is made.
+    is_closed: bool,
+    /// Stops the attempt that is made, or ends the connection.
     stop: Option<Stop>,
     /// Ends the wait for the next one.
     wake: Option<oneshot::Sender<()>>,
@@ -52,14 +54,27 @@ struct Now {
 
 impl<C: Clock + Clone> Link<C> {
     pub fn new(server: Server, connector: Arc<Connector>, listener: Arc<dyn Listener>, clock: C) -> Arc<Self> {
-        Arc::new(Self { server, connector, listener, clock, now: Mutex::default() })
+        Arc::new(Self { server: Mutex::new(server), connector, listener, clock, now: Mutex::default() })
     }
 
-    /// For [`jolt_protocol::sessions`]: a connection, however long it takes until there is one.
+    /// Where the next attempt goes.
+    pub fn set_server(&self, server: Server) {
+        *lock(&self.server) = server;
+        // They may be of another one.
+        lock(&self.now).passwords.clear();
+    }
+
+    /// For [`jolt_protocol::sessions`]: a connection, however long it takes until there is one. `None` once it was closed.
     pub async fn connect(self: Arc<Self>) -> Option<Pipe> {
         let mut attempts = 0;
         loop {
-            let again = lock(&self.now).was_connected;
+            let again = {
+                let now = lock(&self.now);
+                if now.is_closed {
+                    return None;
+                }
+                now.was_connected
+            };
             let failure = match self.clone().attempt(again).await {
                 Ok(pipe) => {
                     lock(&self.now).was_connected = true;
@@ -69,12 +84,19 @@ impl<C: Clock + Clone> Link<C> {
                 Err(failure) => failure,
             };
             let (wake, woken) = oneshot::channel();
-            lock(&self.now).wake = Some(wake);
+            {
+                let mut now = lock(&self.now);
+                if now.is_closed {
+                    return None;
+                }
+                now.wake = Some(wake);
+            }
             // A name that is wrong stays wrong, and each attempt with a wrong password may be one too many.
             if again && !is_final(&failure) {
-                self.listener.changed(State::Waiting(failure));
                 attempts += 1;
-                let waiting = self.clock.wait(jolt_protocol::retry_after(attempts));
+                let after = jolt_protocol::retry_after(attempts);
+                self.listener.changed(State::Waiting(failure, after));
+                let waiting = self.clock.wait(after);
                 if let Either::Left(_) = select(woken, waiting).await {
                     attempts = 0;
                 }
@@ -94,9 +116,14 @@ impl<C: Clock + Clone> Link<C> {
         }
     }
 
-    /// Ends the attempt that is made. Another comes only with [`Self::connect_now`].
-    pub fn stop(&self) {
-        let stop = lock(&self.now).stop.take();
+    /// Ends the connection, or the attempt that is made, for good.
+    pub fn close(&self) {
+        let stop = {
+            let mut now = lock(&self.now);
+            now.is_closed = true;
+            now.wake = None;
+            now.stop.take()
+        };
         if let Some(stop) = stop {
             stop.stop();
         }
@@ -105,7 +132,14 @@ impl<C: Clock + Clone> Link<C> {
     async fn attempt(self: Arc<Self>, again: bool) -> Result<Pipe, Failure> {
         let (done, result) = oneshot::channel();
         let stop = Stop::default();
-        lock(&self.now).stop = Some(stop.clone());
+        {
+            let mut now = lock(&self.now);
+            if now.is_closed {
+                return Err(Failure::Stopped);
+            }
+            now.stop = Some(stop.clone());
+        }
+        let server = lock(&self.server).clone();
         thread::spawn(move || {
             let given = Arc::new(Mutex::new(HashMap::new()));
             let asked = {
@@ -113,13 +147,10 @@ impl<C: Clock + Clone> Link<C> {
                 move |question| link.asked(question, &stop, &given, &used)
             };
             let tell = |step| self.listener.changed(State::Connecting { step, again });
-            let connected = self.connector.connect(&self.server, tell, Arc::new(asked), &stop);
-            let mut now = lock(&self.now);
-            now.stop = None;
+            let connected = self.connector.connect(&server, tell, Arc::new(asked), &stop);
             if connected.is_ok() {
-                now.passwords.extend(lock(&given).drain());
+                lock(&self.now).passwords.extend(lock(&given).drain());
             }
-            drop(now);
             // Nobody waits for it once the server was removed.
             drop(done.send(connected));
         });

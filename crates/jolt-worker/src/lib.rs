@@ -1,6 +1,7 @@
 //! The side of Jolt that is where a project is: it has the project's files and runs its programs, and answers the requests of
 //! `jolt-protocol`. For a local project it runs in Jolt.
 
+mod browsing;
 mod disk_changes;
 mod disk_usage;
 mod exclusions;
@@ -44,36 +45,36 @@ use jolt_git::{
     Progress, Ref, RemoteTagDeletion, Rewritten, Signature, StagedFile, StashInfo, StashPopFailure, Status,
 };
 use jolt_protocol::{
-    AbortGitOperation, AddGitWorktree, AddToGit, AddedGitWorktree, AnnotateGitFile, Answers, BranchFromGitStash, ChangeFiles,
-    ChangeGitLogView, ChangedGitLogView, CheckFileCommand, CheckGitCommitsBeyond, CheckGitLinearHistory, CheckGitMergeConflicts,
-    CheckGitRemote, CheckGitTracked, CheckSearchScope, CheckTextFiles, CheckTrash, CherryPickGitCommits, ClearGitStashes, Clock,
-    CloneGitRepository, CommitGitMerge, CommitToGit, CompareFolders, CompareGitRevisions, CopyFiles, CountGitCommits, CountGitDivergence,
-    CreateGitBranch, CreateGitTag, DefineGitRemote, DeleteGitBranch, DeleteGitRemoteBranch, DeleteGitRemoteTag, DeleteGitTag,
-    DeleteGitWorktree, DeleteUnchangedGitWorktree, DescribeFile, DiskChanges, DropGitStash, FetchFromGit, FetchGitBranch, FileAbove,
-    FileChange, FileCommandRepeated, FileDescription, FileExclusion, FileObstacles, FileOnDisk, FileSaved, FileToggled, FilesChanged,
-    FilesCopied, FindExclusion, FindFiles, FindGitCommits, FindGitCommittedPath, FindGitExcludeFile, FindGitFileChanges,
-    FindGitLastRevision, FindGitLogCommit, FindGitLogFragment, FindGitRemoteBranches, FindGitRemoteCommit, FindGitRepositories,
-    FindGitRoots, FindReferencedFiles, FindSharedNames, FindText, FindUsagesAt, FolderDifference, FolderListing, FollowGitLogRows,
-    ForgetFileCommands, FoundFiles, GitAppliedCommits, GitBranchUpdate, GitChanges, GitCommitsToRebase, GitFileChanges, GitFileHistory,
-    GitFileState, GitHead, GitInfo, GitLogRows, GitLogState, GitLogView, GitMerge, GitOperationDone, GitOrigin, GitPushed, GitRebase,
-    GitReceivedCommits, GitRefs, GitRepository, GitRepositoryAtHome, GitSigning, GitStagedSaved, GitStashedChanges, GitUpdate,
-    GitWorktreeDeletion, GitWorktreeLoss, HashGitContent, Heard, IncludeModuleFolder, InspectFolders, InspectedFolder,
-    InstallLanguageServer, LanguageServer, LanguageServerInstallation, LanguageServerOutput, ListGitCommitsAfter, ListGitFolder,
-    ListGitIgnoredPaths, ListGitRefs, ListGitRemotes, ListGitStashes, ListGitTrackedFiles, ListGitUnmergedBranches, ListLanguageServers,
-    ListSearchedFiles, LookAroundPath, MachineUsage, MeasureGitWorktree, MeasurePictures, MeasuredPicture, MergeInGit, OverwriteFile,
-    PathKind, PathSurroundings, Pipe, PlanExclusions, PlanFileCopy, PlanReplacements, PlannedExclusions, PlannedReplacements, PushToGit,
-    ReadChangedFiles, ReadFile, ReadFilesAbove, ReadGitChanges, ReadGitChangesToParents, ReadGitCheckedOut, ReadGitCommit,
-    ReadGitCommitChanges, ReadGitCommitDetails, ReadGitCommitMessages, ReadGitCommitSubjects, ReadGitCommits, ReadGitCommitsBetween,
-    ReadGitCommitsToRebase, ReadGitContainingBranches, ReadGitCurrentBranches, ReadGitFileContent, ReadGitFileHistory, ReadGitFileModes,
-    ReadGitFileRevisions, ReadGitFileState, ReadGitHead, ReadGitInfo, ReadGitLastMessage, ReadGitLogHashes, ReadGitLogRows,
-    ReadGitLogUsers, ReadGitOrigin, ReadGitOutgoingCommits, ReadGitPending, ReadGitReceivedCommits, ReadGitRefs, ReadGitRepositories,
-    ReadGitSignatures, ReadGitSigning, ReadGitStagedFile, ReadGitStatus, ReadGitWorktreeLoss, ReadGitWorktreePending, ReadMachineUsage,
-    ReadPathKinds, ReadSourceFolders, RebaseGit, RebaseGitBranch, ReferencedFile, RefreshFolders, RefreshGitLog, RemoveFromGit,
-    RemoveGitRemote, RenameGitBranch, RepeatFileCommand, ResetGitPaths, ResolveGitRevision, RestoreGitPaths, RestoreGitTag,
-    RevertGitCommits, RewordGitCommit, RewriteGitCommits, RollBackGitChanges, RunGitOperation, RunLanguageServer, SaveFiles,
-    SaveGitStagedFile, Sessions, ShowGitLog, SourceFolder, StashGitChanges, TagGitCommit, TellGitOfFiles, TextFound, ToggleFilesReadOnly,
-    TrustFolders, UndoGitRewriting, UnstashGitChanges, UpdateFromGit, UpdateGitBranch, Updates, UsagesFound, WatchDiskChanges,
-    WatchFolders, WatchGitConsole, WatchGitLog, WorkerPath,
+    AbortGitOperation, AddGitWorktree, AddToGit, AddedGitWorktree, AnnotateGitFile, Answers, BranchFromGitStash, BrowseFolders,
+    BrowsedFolder, ChangeFiles, ChangeGitLogView, ChangedGitLogView, CheckFileCommand, CheckGitCommitsBeyond, CheckGitLinearHistory,
+    CheckGitMergeConflicts, CheckGitRemote, CheckGitTracked, CheckSearchScope, CheckTextFiles, CheckTrash, CherryPickGitCommits,
+    ClearGitStashes, Clock, CloneGitRepository, CommitGitMerge, CommitToGit, CompareFolders, CompareGitRevisions, CopyFiles,
+    CountGitCommits, CountGitDivergence, CreateGitBranch, CreateGitTag, DefineGitRemote, DeleteGitBranch, DeleteGitRemoteBranch,
+    DeleteGitRemoteTag, DeleteGitTag, DeleteGitWorktree, DeleteUnchangedGitWorktree, DescribeFile, DescribeMachine, DiskChanges,
+    DropGitStash, FetchFromGit, FetchGitBranch, FileAbove, FileChange, FileCommandRepeated, FileDescription, FileExclusion, FileObstacles,
+    FileOnDisk, FileSaved, FileToggled, FilesChanged, FilesCopied, FindExclusion, FindFiles, FindGitCommits, FindGitCommittedPath,
+    FindGitExcludeFile, FindGitFileChanges, FindGitLastRevision, FindGitLogCommit, FindGitLogFragment, FindGitRemoteBranches,
+    FindGitRemoteCommit, FindGitRepositories, FindGitRoots, FindReferencedFiles, FindRepositoryFolders, FindSharedNames, FindText,
+    FindUsagesAt, FolderDifference, FolderListing, FollowGitLogRows, ForgetFileCommands, FoundFiles, GitAppliedCommits, GitBranchUpdate,
+    GitChanges, GitCommitsToRebase, GitFileChanges, GitFileHistory, GitFileState, GitHead, GitInfo, GitLogRows, GitLogState, GitLogView,
+    GitMerge, GitOperationDone, GitOrigin, GitPushed, GitRebase, GitReceivedCommits, GitRefs, GitRepository, GitRepositoryAtHome,
+    GitSigning, GitStagedSaved, GitStashedChanges, GitUpdate, GitWorktreeDeletion, GitWorktreeLoss, HashGitContent, Heard,
+    IncludeModuleFolder, InspectFolders, InspectedFolder, InstallLanguageServer, LanguageServer, LanguageServerInstallation,
+    LanguageServerOutput, ListGitCommitsAfter, ListGitFolder, ListGitIgnoredPaths, ListGitRefs, ListGitRemotes, ListGitStashes,
+    ListGitTrackedFiles, ListGitUnmergedBranches, ListLanguageServers, ListSearchedFiles, LookAroundPath, MachineDescription, MachineUsage,
+    MakeFolder, MeasureGitWorktree, MeasurePictures, MeasuredPicture, MergeInGit, OverwriteFile, PathKind, PathSurroundings, Pipe,
+    PlanExclusions, PlanFileCopy, PlanReplacements, PlannedExclusions, PlannedReplacements, PushToGit, ReadChangedFiles, ReadFile,
+    ReadFilesAbove, ReadGitChanges, ReadGitChangesToParents, ReadGitCheckedOut, ReadGitCommit, ReadGitCommitChanges, ReadGitCommitDetails,
+    ReadGitCommitMessages, ReadGitCommitSubjects, ReadGitCommits, ReadGitCommitsBetween, ReadGitCommitsToRebase, ReadGitContainingBranches,
+    ReadGitCurrentBranches, ReadGitFileContent, ReadGitFileHistory, ReadGitFileModes, ReadGitFileRevisions, ReadGitFileState, ReadGitHead,
+    ReadGitInfo, ReadGitLastMessage, ReadGitLogHashes, ReadGitLogRows, ReadGitLogUsers, ReadGitOrigin, ReadGitOutgoingCommits,
+    ReadGitPending, ReadGitReceivedCommits, ReadGitRefs, ReadGitRepositories, ReadGitSignatures, ReadGitSigning, ReadGitStagedFile,
+    ReadGitStatus, ReadGitWorktreeLoss, ReadGitWorktreePending, ReadMachineUsage, ReadPathKinds, ReadSourceFolders, RebaseGit,
+    RebaseGitBranch, ReferencedFile, RefreshFolders, RefreshGitLog, RemoveFromGit, RemoveGitRemote, RenameGitBranch, RepeatFileCommand,
+    ResetGitPaths, ResolveGitRevision, RestoreGitPaths, RestoreGitTag, RevertGitCommits, RewordGitCommit, RewriteGitCommits,
+    RollBackGitChanges, RunGitOperation, RunLanguageServer, SaveFiles, SaveGitStagedFile, Sessions, ShowGitLog, SourceFolder,
+    StashGitChanges, TagGitCommit, TellGitOfFiles, TextFound, ToggleFilesReadOnly, TrustFolders, UndoGitRewriting, UnstashGitChanges,
+    UpdateFromGit, UpdateGitBranch, Updates, UsagesFound, WatchDiskChanges, WatchFolders, WatchGitConsole, WatchGitLog, WorkerPath,
 };
 use jolt_vcs_log::{CommitPlace, HistoryError, KeptRows, NotLinear};
 pub use trust::trust_nothing_untold;
@@ -140,6 +141,22 @@ impl Answers for Worker {
 
     fn TrustFolders(&self, told: TrustFolders, _: &Progress) {
         self.trust.set(told);
+    }
+
+    fn DescribeMachine(&self, _: DescribeMachine, _: &Progress) -> MachineDescription {
+        browsing::describe()
+    }
+
+    fn BrowseFolders(&self, request: BrowseFolders, _: &Progress) -> Vec<BrowsedFolder> {
+        request.folders.iter().map(browsing::list).collect()
+    }
+
+    fn FindRepositoryFolders(&self, _: FindRepositoryFolders, _: &Progress) -> Vec<WorkerPath> {
+        browsing::with_repositories()
+    }
+
+    fn MakeFolder(&self, request: MakeFolder, _: &Progress) -> Result<(), jolt_git::Error> {
+        browsing::make(&request.folder)
     }
 
     fn ReadMachineUsage(&self, request: ReadMachineUsage, _: &Progress) -> MachineUsage {

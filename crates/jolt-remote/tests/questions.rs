@@ -137,7 +137,7 @@ exec cat
             move || block_on(link.connect()).is_some()
         });
         let complaint = "ssh: connect to host example.test port 22: Network is unreachable";
-        let waiting = State::Waiting(Failure::Refused(complaint.into()));
+        let waiting = State::Waiting(Failure::Refused(complaint.into()), Duration::from_secs(5));
         while user.states.lock().unwrap().last() != Some(&waiting) {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -147,6 +147,8 @@ exec cat
         assert!(connected.join().unwrap());
         assert_eq!(user.take_states(), [State::Connected, waiting, State::Connected]);
         assert_eq!(user.take_asked().len(), 2);
+        link.close();
+        assert!(block_on(link.connect()).is_none());
     }
 }
 

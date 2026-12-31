@@ -3,7 +3,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{AnyElement, App, Entity, IntoElement as _, SharedString};
-use jolt_util::machine_path::{MachinePath, MachinePathBuf};
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 
 use super::listing::{Changed, Item, name_of};
 use super::{ALL_WORKTREES, BRANCH, ProjectSidebar};
@@ -53,11 +53,12 @@ impl TableLine {
 }
 
 impl ProjectSidebar {
-    /// The lines of the table with at most `closed` of the closed projects, and how many of those there are.
-    pub(crate) fn table(&self, closed: usize) -> (Vec<TableLine>, usize) {
-        let shown = self.closed.len().min(closed);
-        let closed = self.closed[..shown].iter().cloned().map(Item::Project);
-        (self.lines_with_worktrees(self.members().into_iter().chain(closed)), self.closed.len())
+    /// The lines of the table of a computer with at most `most` of the closed projects, and how many of those there are.
+    pub(crate) fn table(&self, machine: &Machine, most: usize) -> (Vec<TableLine>, usize) {
+        let closed = self.closed_on(machine);
+        let count = closed.len();
+        let members = self.members().into_iter().filter(|item| self.machine_of(item) == *machine);
+        (self.lines_with_worktrees(members.chain(closed.into_iter().take(most).map(Item::Project))), count)
     }
 
     /// The lines of the table on a group's page: the groups and projects in it.
@@ -140,7 +141,7 @@ impl ProjectSidebar {
     }
 
     /// Whether there is any in the list.
-    pub(crate) fn has_projects(&self) -> bool {
-        !self.pinned.is_empty() || !self.rows.is_empty() || !self.closed.is_empty() || !self.clones.is_empty()
+    pub(crate) fn has_projects(&self, machine: &Machine) -> bool {
+        self.members().iter().any(|item| self.machine_of(item) == *machine) || !self.closed_on(machine).is_empty()
     }
 }

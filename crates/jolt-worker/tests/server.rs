@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use futures::FutureExt as _;
 use futures::executor::block_on;
-use jolt_protocol::{Client, MachinePath, ReadGitPending, ReadPathKinds, Timers, TrustFolders, WatchGitLog};
+use jolt_protocol::{Client, DescribeMachine, MachinePath, MakeFolder, ReadGitPending, ReadPathKinds, Timers, TrustFolders, WatchGitLog};
 use jolt_remote::{Connector, Failure, Server, Step, Stop, WorkerFile};
 
 struct TestServer {
@@ -147,6 +147,26 @@ fn a_worker_is_installed_once_and_outlives_its_connections() {
     wait_until("the connections end", || {
         test.connections().iter().all(|process| !Command::new("kill").args(["-0", process]).output().unwrap().status.success())
     });
+}
+
+#[test]
+fn it_makes_folders_as_the_user_would_and_answers_at_once() {
+    let test = TestServer::new("");
+    let (client, _) = client(&test);
+    let folder = test.folder.path();
+    // The connection is there after the first answer.
+    block_on(client.ask(DescribeMachine {})).unwrap();
+    for name in ["one", "two", "three"] {
+        let made = folder.join(name);
+        // Less than until the next sign of life, which may take an answer along that is held back.
+        thread::sleep(Duration::from_millis(300));
+        let start = Instant::now();
+        block_on(client.ask(MakeFolder { folder: MachinePath::new(&made).on_machine() })).unwrap().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+        fs::create_dir(folder.join("mine")).ok();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode(&made), mode(&folder.join("mine")));
+    }
 }
 
 #[test]

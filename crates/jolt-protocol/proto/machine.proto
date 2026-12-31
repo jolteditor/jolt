@@ -10,6 +10,7 @@ message MachineRequest {
   oneof kind {
     ReadMachineUsage read_machine_usage = 1;
     TrustFolders trust_folders = 2;
+    DescribeMachine describe_machine = 3;
   }
 }
 
@@ -17,6 +18,7 @@ message MachineResponse {
   oneof kind {
     ReadMachineUsageAnswer read_machine_usage = 1;
     TrustFoldersAnswer trust_folders = 2;
+    MachineDescription describe_machine = 3;
   }
 }
 
@@ -52,3 +54,16 @@ message TrustFolders {
 }
 
 message TrustFoldersAnswer {}
+
+// Describes the computer, and the user whom the worker runs as.
+message DescribeMachine {}
+
+message MachineDescription {
+  string user = 1;
+  string host = 2;
+  // With its version, such as `Ubuntu 26.04`.
+  string system = 3;
+  Path home = 4;
+  // `/`, or the drives of Windows.
+  repeated Path roots = 5;
+}

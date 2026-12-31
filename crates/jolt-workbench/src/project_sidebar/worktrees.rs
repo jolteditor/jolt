@@ -253,7 +253,7 @@ impl ProjectSidebar {
     pub(super) fn expansion_changed(&mut self, item: &Item, cx: &mut Context<Self>) {
         let tree = self.tree.read(cx);
         // What is below a collapsed line collapses with it.
-        if self.is_shut(cx) || self.above(item).iter().any(|line| !tree.is_expanded(line)) {
+        if self.is_shut(&self.machine_of(item), cx) || self.above(item).iter().any(|line| !tree.is_expanded(line)) {
             return;
         }
         let is_expanded = tree.is_expanded(item);

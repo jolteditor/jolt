@@ -1,7 +1,9 @@
 //! The lines of the list of projects.
 
+use std::sync::Arc;
+
 use gpui::{App, Entity, EntityId, SharedString};
-use jolt_util::machine_path::{MachinePath, MachinePathBuf};
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 
 use super::found::Texts;
 use crate::OpenProject;
@@ -11,8 +13,10 @@ use crate::groups::GroupId;
 /// A line of the list.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Item {
-    /// This computer, which the others are in.
-    Place,
+    /// A computer, which the others are in.
+    Place(Machine),
+    /// What is wrong with the connection to a server, below that.
+    Trouble(Arc<str>),
     /// The scratch files, which are in no project.
     Scratch,
     /// A group of projects.
@@ -25,8 +29,8 @@ pub(crate) enum Item {
     MoreWorktrees(MachinePathBuf),
     /// One that is being cloned.
     Clone(EntityId),
-    /// Shows the other closed projects, or takes them back.
-    More,
+    /// Shows the other closed projects on a computer, or takes them back.
+    More(Machine),
 }
 
 /// What the window shows instead of a project.
@@ -34,8 +38,8 @@ pub(crate) enum Item {
 pub(crate) enum Shown {
     #[default]
     Project,
-    /// This computer's home.
-    Home,
+    /// A computer's home.
+    Home(Machine),
     /// The page with what is in a group.
     Group(GroupId),
     Clone(EntityId),

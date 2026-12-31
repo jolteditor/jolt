@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use jolt_settings::AppProperties;
-use jolt_util::machine_path::{MachinePath, MachinePathBuf};
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 use serde_json::{Value, json};
 
 const PROPERTY: &str = "projects.groups";
@@ -28,6 +28,8 @@ impl std::fmt::Display for GroupId {
 pub(crate) struct Group {
     pub id: GroupId,
     pub name: String,
+    /// Where its projects are.
+    pub machine: Machine,
     /// The one that it is in.
     pub into: Option<GroupId>,
     pub projects: Vec<MachinePathBuf>,
@@ -54,12 +56,14 @@ impl Groups {
         let mut known = HashSet::new();
         let mut read = |stored: &Value| {
             let projects = stored["projects"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let machine = stored["server"].as_str().map_or(Machine::Local, |server| Machine::Server(server.into()));
             let projects = projects.iter().filter_map(|root| Some(owner(MachinePathBuf::from(root.as_str()?))));
             Some(Group {
                 id: GroupId(stored["id"].as_u64()?),
                 name: stored["name"].as_str()?.to_owned(),
                 into: stored["into"].as_u64().map(GroupId),
-                projects: projects.filter(|root| known.insert(root.clone())).collect(),
+                projects: projects.filter(|root| root.machine() == machine && known.insert(root.clone())).collect(),
+                machine,
                 collapsed: stored["collapsed"].as_bool().unwrap_or_default(),
             })
         };
@@ -71,7 +75,7 @@ impl Groups {
         }
         for index in 0..groups.0.len() {
             let Group { id, into, .. } = groups.0[index];
-            if into.is_some_and(|into| groups.get(into).is_none() || groups.is_within(into, id)) {
+            if into.is_some_and(|into| !groups.can_move(id, Some(into))) {
                 groups.0[index].into = None;
             }
         }
@@ -82,7 +86,12 @@ impl Groups {
         let group = |group: &Group| {
             let projects: Vec<_> = group.projects.iter().map(|root| root.to_stored()).collect();
             let into = group.into.map(|into| into.0);
-            json!({ "id": group.id.0, "name": group.name, "into": into, "projects": projects, "collapsed": group.collapsed })
+            let mut stored =
+                json!({ "id": group.id.0, "name": group.name, "into": into, "projects": projects, "collapsed": group.collapsed });
+            if let Machine::Server(server) = &group.machine {
+                stored["server"] = server.as_ref().into();
+            }
+            stored
         };
         self.0.iter().map(group).collect()
     }
@@ -98,6 +107,11 @@ impl Groups {
     /// Those that are directly in another one, or in none.
     pub fn inside(&self, into: Option<GroupId>) -> impl Iterator<Item = &Group> {
         self.0.iter().filter(move |group| group.into == into)
+    }
+
+    /// Those of a computer that are in none.
+    pub fn on<'a>(&'a self, machine: &'a Machine) -> impl Iterator<Item = &'a Group> {
+        self.inside(None).filter(move |group| group.machine == *machine)
     }
 
     /// The one that a project is in.
@@ -149,20 +163,23 @@ impl Groups {
         projects
     }
 
-    /// Makes a group after those that are in `into`, with a name that none of them has.
-    pub fn add(&mut self, into: Option<GroupId>) -> GroupId {
+    /// Makes a group after those that are in `into`, or after the others on a computer, with a name that none of them has.
+    pub fn add(&mut self, into: Option<GroupId>, machine: &Machine) -> GroupId {
         const NAME: &str = "New Group";
         let id = GroupId(self.0.iter().map(|group| group.id.0 + 1).max().unwrap_or_default());
         let mut names = std::iter::once(NAME.to_owned()).chain((2..).map(|number| format!("{NAME} {number}")));
-        let has = |name: &String| self.inside(into).any(|group| group.name == *name);
+        let has = |name: &String| self.inside(into).any(|group| group.machine == *machine && group.name == *name);
         let name = names.find(|name| !has(name)).unwrap_or_default();
-        self.0.push(Group { id, name, into, projects: Vec::new(), collapsed: false });
+        self.0.push(Group { id, name, machine: machine.clone(), into, projects: Vec::new(), collapsed: false });
         id
     }
 
     /// Whether another group beside this one has the name.
     pub fn is_taken(&self, name: &str, id: GroupId) -> bool {
-        self.get(id).is_some_and(|group| self.inside(group.into).any(|other| other.id != id && other.name == name))
+        self.get(id).is_some_and(|group| {
+            let mut others = self.inside(group.into).filter(|other| other.id != id && other.machine == group.machine);
+            others.any(|other| other.name == name)
+        })
     }
 
     pub fn rename(&mut self, id: GroupId, name: &str) {
@@ -199,7 +216,7 @@ impl Groups {
     /// Puts a project into a group: above or below another one there, or after all of them.
     pub fn put(&mut self, root: &MachinePath, into: GroupId, beside: Option<(&MachinePath, bool)>) {
         self.take_out(root);
-        let Some(group) = self.get_mut(into) else { return };
+        let Some(group) = self.get_mut(into).filter(|group| group.machine == root.machine()) else { return };
         let place = beside.and_then(|(other, below)| Some(group.projects.iter().position(|root| root == other)? + usize::from(below)));
         group.projects.insert(place.unwrap_or(group.projects.len()), root.to_owned());
     }
@@ -212,9 +229,15 @@ impl Groups {
         count(self) != before
     }
 
-    /// Whether a group can go into another one, which it isn't in anywhere below itself.
+    /// Whether a group can go into another one, which has to be on the same computer, and not in it.
     pub fn can_move(&self, id: GroupId, into: Option<GroupId>) -> bool {
-        !into.is_some_and(|into| self.is_within(into, id))
+        let machine = |id| self.get(id).map(|group| &group.machine);
+        into.is_none_or(|into| machine(into).is_some() && machine(into) == machine(id) && !self.is_within(into, id))
+    }
+
+    /// Takes out what is on a computer.
+    pub fn remove_machine(&mut self, machine: &Machine) {
+        self.0.retain(|group| group.machine != *machine);
     }
 
     /// Puts a group into another one, or into none: above or below one there, or after all of them.
@@ -243,7 +266,7 @@ mod tests {
     fn some() -> (Groups, [GroupId; 4]) {
         let mut groups = Groups::default();
         let mut add = |name: &str, into| {
-            let id = groups.add(into);
+            let id = groups.add(into, &Machine::Local);
             groups.rename(id, name);
             id
         };
@@ -269,7 +292,7 @@ mod tests {
     fn new_ones_have_a_name_of_no_other_beside_them() {
         let (mut groups, [clients, ..]) = some();
         for (into, name) in [(None, "New Group"), (None, "New Group 2"), (Some(clients), "New Group"), (None, "New Group 3")] {
-            let id = groups.add(into);
+            let id = groups.add(into, &Machine::Local);
             assert_eq!(groups.get(id).unwrap().name, name);
         }
         assert!(groups.is_taken("Tools", clients) && !groups.is_taken("Clients", clients) && !groups.is_taken("Harbor", clients));

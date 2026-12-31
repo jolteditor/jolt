@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc;
@@ -14,17 +15,18 @@ use jolt_git::{Error, Progress};
 use jolt_protocol::{
     Ask, Client, Clock, GitRepository, Pipe, ReadGitRepositories, Sessions, Speaker, Talk, TrustFolders, Watch, Watching, WorkerPath, pipe,
 };
-use jolt_remote::{Link, State};
+use jolt_remote::Link;
 use jolt_settings::trusted_projects::{self, TrustChanged};
 pub(crate) use jolt_ui::answers::{detach, in_time, in_time_on, then, then_in};
 use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 use jolt_worker::ChangesOnDisk;
 
-mod servers;
+pub(crate) mod servers;
 #[cfg(test)]
 mod tests;
 mod trial;
 
+pub(crate) use servers::is_connected;
 #[cfg(test)]
 pub(crate) use trial::delay_in_test;
 #[cfg(test)]
@@ -36,6 +38,8 @@ struct Workers(HashMap<Machine, Worker>);
 impl Global for Workers {}
 
 struct Worker {
+    /// No other one has had it since Jolt started.
+    number: usize,
     client: Client,
     host: Host,
     trial: Arc<trial::Trial>,
@@ -182,7 +186,7 @@ fn client(machine: &Machine, cx: &mut App) -> Client {
     let (client, host) = match machine {
         Machine::Local => local(cx.background_executor(), clock, trial.clone()),
         Machine::Server(name) => {
-            let link = servers::link(name, events.clone(), clock.clone());
+            let link = servers::link(name, events.clone(), clock.clone(), cx);
             let (link_now, impair) = (link.clone(), trial.clone());
             let connect = move || {
                 let (link, trial) = (link_now.clone(), impair.clone());
@@ -194,14 +198,22 @@ fn client(machine: &Machine, cx: &mut App) -> Client {
     client.tell_first(trusted(machine));
     client.on_new_session(move || drop(events.unbounded_send(servers::Event::NewSession)));
     ANYWHERE.with_borrow_mut(|clients| clients.insert(machine.clone(), (client.clone(), cx.to_async())));
-    cx.global_mut::<Workers>().0.insert(machine.clone(), Worker { client: client.clone(), host, trial });
+    static NUMBER: AtomicUsize = AtomicUsize::new(0);
+    let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+    cx.global_mut::<Workers>().0.insert(machine.clone(), Worker { number, client: client.clone(), host, trial });
     let of = machine.clone();
     cx.spawn(async move |cx| {
         while let Some(event) = told.next().await {
-            cx.update(|cx| match (event, &of) {
-                (servers::Event::NewSession, _) => cx.set_global(NewSession(of.clone())),
-                (event, Machine::Server(name)) => servers::take(name, event, cx),
-                (_, Machine::Local) => {}
+            cx.update(|cx| {
+                // Another one may have taken its place.
+                if cx.global::<Workers>().0.get(&of).is_none_or(|worker| worker.number != number) {
+                    return;
+                }
+                match (event, &of) {
+                    (servers::Event::NewSession, _) => cx.set_global(NewSession(of.clone())),
+                    (event, Machine::Server(name)) => servers::take(name, event, cx),
+                    (_, Machine::Local) => {}
+                }
             });
         }
     })
@@ -219,12 +231,28 @@ pub(crate) fn is_used(machine: &Machine, cx: &App) -> bool {
     *machine == Machine::Local || cx.try_global::<Workers>().is_some_and(|workers| workers.0.contains_key(machine))
 }
 
-/// Whether the computer's worker can answer now.
-pub(crate) fn is_connected(machine: &Machine, cx: &App) -> bool {
-    match machine {
-        Machine::Local => true,
-        Machine::Server(name) => servers::Servers::state(name, cx) == Some(&State::Connected),
+/// Connects to a server, now if Jolt waits with the next attempt.
+pub(crate) fn connect(machine: &Machine, cx: &mut App) {
+    match link(machine, cx) {
+        Some(link) => link.connect_now(),
+        None => _ = client(machine, cx),
     }
+}
+
+fn link(machine: &Machine, cx: &App) -> Option<Arc<Link<WorkerClock>>> {
+    match &cx.try_global::<Workers>()?.0.get(machine)?.host {
+        Host::Server(link) => Some(link.clone()),
+        Host::Jolt(_) => None,
+    }
+}
+
+/// Ends the connection to a server, whose projects are closed. What runs there goes on.
+pub(crate) fn disconnect(machine: &Machine, cx: &mut App) {
+    let (Machine::Server(name), Some(link)) = (machine, link(machine, cx)) else { return };
+    link.close();
+    ANYWHERE.with_borrow_mut(|clients| clients.remove(machine));
+    cx.global_mut::<Workers>().0.remove(machine);
+    servers::forget(name, cx);
 }
 
 /// What the user has said about the folders of a computer.

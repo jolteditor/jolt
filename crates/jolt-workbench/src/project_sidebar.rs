@@ -4,8 +4,9 @@
 //! between them.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     App, AppContext as _, Bounds, Context, Div, Entity, EntityId, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement,
@@ -31,7 +32,8 @@ use crate::cloning::{CloneState, Cloning};
 use crate::groups::{GroupId, Groups};
 use crate::island::IslandCorners;
 use crate::main_toolbar::{ToolbarWidget, WidgetClick};
-use crate::{OpenProjects, WorktreesChanged, context_menus, projects_window, worktree_operations};
+use crate::workers::servers::{self as connections, Servers, Standing};
+use crate::{OpenProject, OpenProjects, WorktreesChanged, context_menus, projects_window, worktree_operations};
 
 mod card;
 mod found;
@@ -40,6 +42,7 @@ mod icons;
 mod lines;
 mod listing;
 mod places;
+mod servers;
 mod table;
 pub(crate) mod worktrees;
 
@@ -51,6 +54,7 @@ pub(crate) use lines::found_text;
 use listing::{CLOSED, CloneRow, Row};
 pub(crate) use listing::{Changed, Item, Shown, name_of};
 use places::Places;
+pub(crate) use servers::{SERVER, error_foreground, machine_icon, next_try};
 pub(crate) use table::TableLine;
 
 /// How the list shows.
@@ -278,12 +282,15 @@ pub(crate) fn state_chosen(id: &str, cx: &mut App) {
 /// The ways to get another project into the list.
 pub(crate) fn add_menu() -> Vec<MenuEntry> {
     let item = |id: &'static str, text: &'static str| MenuEntry::Item(MenuItem::new(id, text));
-    vec![
-        item("OpenFile", "Open Folder\u{2026}"),
+    let mut entries = vec![item("OpenFile", "Open Folder\u{2026}")];
+    entries.extend((!connections::machines().is_empty()).then(|| item("OpenThere", "Open Folder on a Machine\u{2026}")));
+    entries.extend([
         item("Clone", "Clone Repository\u{2026}"),
         MenuEntry::Separator,
         item("NewGroup", grouping::NEW_GROUP_TEXT),
-    ]
+        item("Connect", "Connect to a Machine\u{2026}"),
+    ]);
+    entries
 }
 
 pub(crate) fn add_chosen(id: &str, cx: &mut App) {
@@ -291,6 +298,8 @@ pub(crate) fn add_chosen(id: &str, cx: &mut App) {
         "OpenFile" => crate::open_project_with_chooser(cx),
         "Clone" => projects_window::clone_repository(cx),
         "NewGroup" => projects_window::new_group(cx),
+        "OpenThere" => projects_window::with_window(cx, |_, window, cx| crate::open_folder_dialog::show(None, window, cx)),
+        "Connect" => projects_window::with_window(cx, |_, window, cx| crate::connect_dialog::show(window, cx)),
         _ => {}
     }
 }
@@ -301,6 +310,14 @@ pub(crate) fn this_computer() -> &'static str {
         "macos" => "This Mac",
         "windows" => "This PC",
         _ => "This Computer",
+    }
+}
+
+/// How a computer is called in the list.
+pub(crate) fn machine_name(machine: &Machine) -> SharedString {
+    match machine {
+        Machine::Local => this_computer().into(),
+        Machine::Server(name) => name.to_string().into(),
     }
 }
 
@@ -342,8 +359,12 @@ pub struct ProjectSidebar {
     closed: Vec<MachinePathBuf>,
     /// When the projects and worktrees were used last, in milliseconds since the epoch.
     used: HashMap<MachinePathBuf, u64>,
-    /// Whether all of those show.
-    shows_all: bool,
+    /// The computers where all of those show.
+    shows_all: HashSet<Machine>,
+    /// This computer, the servers that the user has added, and others that projects are on.
+    machines: Vec<Machine>,
+    /// Counts the seconds until Jolt tries to connect again.
+    counting: Option<Task<()>>,
     /// The repositories of the projects in the list, by the projects' folders, once they are read.
     repositories: HashMap<MachinePathBuf, worktrees::Repository>,
     reading: HashMap<Machine, Task<()>>,
@@ -377,8 +398,8 @@ pub struct ProjectSidebar {
     /// The field over the open list, and what its text finds while it has one. Typing in the list goes there.
     field: Entity<TextField>,
     found: Option<Found>,
-    /// Whether the projects were collapsed when the search began.
-    was_shut: bool,
+    /// The computers whose projects were collapsed when the search began.
+    were_shut: Vec<Machine>,
     is_open: bool,
     /// Typing in the folded list goes to the project that has the text.
     search: SpeedSearch,
@@ -416,6 +437,7 @@ impl ProjectSidebar {
             cx.observe_in(&tree, window, Self::watch_naming),
             cx.observe_global::<OpenProjects>(Self::update),
             cx.observe_global::<WorktreesChanged>(Self::read_repositories),
+            cx.observe_global::<Servers>(Self::update_servers),
             // Others may have worked on them in the meantime.
             cx.observe_global::<ApplicationActivation>(|this, cx| {
                 if ApplicationActivation::is_active(cx) {
@@ -435,7 +457,9 @@ impl ProjectSidebar {
             pinned: Vec::new(),
             closed: Vec::new(),
             used: HashMap::new(),
-            shows_all: false,
+            shows_all: HashSet::new(),
+            machines: vec![Machine::Local],
+            counting: None,
             repositories: HashMap::new(),
             reading: HashMap::new(),
             mains: HashMap::new(),
@@ -455,7 +479,7 @@ impl ProjectSidebar {
             came_from: None,
             field,
             found: None,
-            was_shut: false,
+            were_shut: Vec::new(),
             is_open: false,
             search: SpeedSearch::new(Comparator::DEFAULT),
             menu: ContextMenu::default(),
@@ -482,7 +506,7 @@ impl ProjectSidebar {
         let is_other = self.shown != shown;
         self.shown = shown;
         self.relist(cx);
-        if is_other && matches!(self.shown, Shown::Home | Shown::Group(_) | Shown::Worktrees(_)) && self.found.is_none() {
+        if is_other && matches!(self.shown, Shown::Home(_) | Shown::Group(_) | Shown::Worktrees(_)) && self.found.is_none() {
             self.go_to_front(cx);
         }
     }
@@ -520,6 +544,13 @@ impl ProjectSidebar {
                 closed.push(root);
             }
         }
+        let machines = self.known_machines(&closed, &pinned, &groups, &projects);
+        if self.machines != machines {
+            let new = machines.iter().filter(|machine| !self.machines.contains(machine)).cloned().map(Item::Place).collect::<Vec<_>>();
+            self.machines = machines;
+            self.relist(cx);
+            self.tree.update(cx, |tree, cx| tree.expand_all_of(new, cx));
+        }
         if self.closed != closed || self.pinned != pinned || self.groups != groups {
             // While a project is open its color may change.
             self.colors.get_mut().retain(|root, _| !is_open(root));
@@ -534,6 +565,43 @@ impl ProjectSidebar {
         }
         self.update_rows(cx);
         self.read_repositories(cx);
+    }
+
+    fn known_machines(&self, closed: &[MachinePathBuf], pinned: &[MachinePathBuf], groups: &Groups, open: &[OpenProject]) -> Vec<Machine> {
+        let mut machines = vec![Machine::Local];
+        let projects = closed.iter().chain(pinned).chain(open.iter().map(|project| &project.root)).map(|root| root.machine());
+        for machine in
+            connections::machines().into_iter().chain(groups.in_order().iter().map(|group| group.machine.clone())).chain(projects)
+        {
+            if !machines.contains(&machine) {
+                machines.push(machine);
+            }
+        }
+        machines
+    }
+
+    /// The servers have changed, or how the connections to them stand.
+    fn update_servers(&mut self, cx: &mut Context<Self>) {
+        self.update(cx);
+        self.relist(cx);
+        let waits = |machine: &Machine, cx: &App| matches!(Standing::of(machine, cx), Standing::Lost { next: Some(_), .. });
+        let waits = move |this: &Self, cx: &App| this.machines.iter().any(|machine| waits(machine, cx));
+        if !waits(self, cx) {
+            self.counting = None;
+        } else if self.counting.is_none() {
+            self.counting = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let counts = this.update(cx, |this, cx| {
+                        this.tree.update(cx, |_, cx| cx.notify());
+                        waits(this, cx)
+                    });
+                    if !counts.unwrap_or_default() {
+                        break;
+                    }
+                }
+            }));
+        }
     }
 
     fn update_rows(&mut self, cx: &mut Context<Self>) {
@@ -572,11 +640,24 @@ impl ProjectSidebar {
             groups: self.groups.clone(),
             pinned: self.pinned.clone(),
             open: self.rows.iter().map(|row| row.owner().clone()).collect(),
-            cells: self.icons(),
+            cells: self.cells(),
             searches: self.found.is_some(),
         };
-        let nodes = self.items().into_iter().map(|item| self.node(item)).collect();
-        self.tree.update(cx, |tree, cx| tree.set_roots(vec![TreeNode::branch(Item::Place, nodes)], cx));
+        let mut places = Vec::new();
+        for machine in &self.machines {
+            let items = self.items(machine);
+            // While it searches, only computers with something that was found show.
+            if self.found.is_some() && items.is_empty() {
+                continue;
+            }
+            let trouble = self.trouble(machine, cx).into_iter().map(TreeNode::leaf);
+            let nodes = trouble.chain(items.into_iter().map(|item| self.node(item))).collect();
+            places.push(TreeNode::branch(Item::Place(machine.clone()), nodes));
+        }
+        if places.is_empty() {
+            places.push(TreeNode::branch(Item::Place(Machine::Local), Vec::new()));
+        }
+        self.tree.update(cx, |tree, cx| tree.set_roots(places, cx));
         self.mark_front(cx);
         if self.tree.read(cx).selected().is_none() {
             self.go_to_front(cx);
@@ -590,16 +671,43 @@ impl ProjectSidebar {
         self.tree.update(cx, |tree, cx| tree.show_opened(front, cx));
     }
 
-    /// The lines under this computer's own, without those that are in others.
-    fn items(&self) -> Vec<Item> {
-        if let Some(found) = &self.found {
-            return found.items.clone();
+    /// The line that says what is wrong with the connection to a server.
+    fn trouble(&self, machine: &Machine, cx: &App) -> Option<Item> {
+        let Machine::Server(name) = machine else { return None };
+        Standing::of(machine, cx).is_trouble().then(|| Item::Trouble(name.clone())).filter(|_| self.found.is_none())
+    }
+
+    /// Where a line is.
+    pub(crate) fn machine_of(&self, item: &Item) -> Machine {
+        match item {
+            Item::Place(machine) | Item::More(machine) => machine.clone(),
+            Item::Trouble(name) => Machine::Server(name.clone()),
+            Item::Scratch => Machine::Local,
+            Item::Group(id) => self.groups.get(*id).map(|group| group.machine.clone()).unwrap_or_default(),
+            Item::Project(root) | Item::Worktree(root) | Item::MoreWorktrees(root) => root.machine(),
+            Item::Clone(id) => self.clone_row(*id).map(|row| row.root.machine()).unwrap_or_default(),
         }
-        let closed = if self.shows_all { self.closed.len() } else { CLOSED.min(self.closed.len()) };
-        let more = (self.closed.len() > CLOSED).then_some(Item::More);
-        let groups = self.groups.inside(None).map(|group| Item::Group(group.id));
-        let closed = self.closed[..closed].iter().cloned().map(Item::Project);
-        std::iter::once(Item::Scratch).chain(groups).chain(self.ungrouped()).chain(closed).chain(more).collect()
+    }
+
+    /// The closed projects on a computer.
+    fn closed_on(&self, machine: &Machine) -> Vec<MachinePathBuf> {
+        self.closed.iter().filter(|root| root.machine() == *machine).cloned().collect()
+    }
+
+    /// The lines under a computer's own, without those that are in others.
+    fn items(&self, machine: &Machine) -> Vec<Item> {
+        let is_there = |item: &Item| self.machine_of(item) == *machine;
+        if let Some(found) = &self.found {
+            return found.items.iter().filter(|item| is_there(item)).cloned().collect();
+        }
+        let closed = self.closed_on(machine);
+        let more = (closed.len() > CLOSED).then(|| Item::More(machine.clone()));
+        let shown = if self.shows_all.contains(machine) { closed.len() } else { CLOSED };
+        let scratch = (*machine == Machine::Local).then_some(Item::Scratch);
+        let groups = self.groups.on(machine).map(|group| Item::Group(group.id));
+        let ungrouped = self.ungrouped().into_iter().filter(is_there);
+        let closed = closed.into_iter().take(shown).map(Item::Project);
+        scratch.into_iter().chain(groups).chain(ungrouped).chain(closed).chain(more).collect()
     }
 
     /// The projects that are there whatever was used last: those in groups and the others.
@@ -618,13 +726,18 @@ impl ProjectSidebar {
         projects.into_iter().map(Item::Project).chain(self.clones.iter().map(CloneRow::item)).collect()
     }
 
-    /// Those in the folded list: the groups with what is in them unless they are collapsed, and the others. Worktrees that are open are
-    /// beside their projects, and closed projects only show if they are pinned or in a group.
-    fn icons(&self) -> Vec<Item> {
-        let groups = self.groups.inside(None).map(|group| Item::Group(group.id));
-        let mut icons = Vec::new();
-        groups.chain(self.ungrouped()).for_each(|item| self.add_icons(item, &mut icons));
-        icons
+    /// What is in the folded list, by the computers: the groups with what is in them unless they are collapsed, and the others. Worktrees
+    /// that are open are beside their projects, and closed projects only show if they are pinned or in a group.
+    fn cells(&self) -> Vec<Item> {
+        let mut cells = Vec::new();
+        for machine in &self.machines {
+            cells.push(Item::Place(machine.clone()));
+            cells.extend((*machine == Machine::Local).then_some(Item::Scratch));
+            let groups = self.groups.on(machine).map(|group| Item::Group(group.id));
+            let ungrouped = self.ungrouped().into_iter().filter(|item| self.machine_of(item) == *machine);
+            groups.chain(ungrouped).for_each(|item| self.add_icons(item, &mut cells));
+        }
+        cells
     }
 
     fn add_icons(&self, item: Item, icons: &mut Vec<Item>) {
@@ -673,13 +786,13 @@ impl ProjectSidebar {
             return self.end_search(cx);
         }
         if self.found.is_none() {
-            self.was_shut = self.is_shut(cx);
+            self.were_shut = self.machines.iter().filter(|machine| self.is_shut(machine, cx)).cloned().collect();
         }
         self.found = Some(Found::new(&text));
         self.relist(cx);
         let best = self.found.as_ref().and_then(|found| found.best(|item| self.name_of(item).to_string()));
-        let best = best.cloned().unwrap_or(Item::Place);
-        self.tree.update(cx, |tree, cx| tree.set_expanded(Item::Place, true, cx));
+        let best = best.cloned().unwrap_or(Item::Place(Machine::Local));
+        self.set_shut(&self.machines.clone(), false, cx);
         self.go_to(best, cx);
     }
 
@@ -690,15 +803,21 @@ impl ProjectSidebar {
         }
         if self.found.take().is_some() {
             self.relist(cx);
-            let was_shut = self.was_shut;
-            self.tree.update(cx, |tree, cx| tree.set_expanded(Item::Place, !was_shut, cx));
+            let were_shut = std::mem::take(&mut self.were_shut);
+            self.set_shut(&were_shut, true, cx);
             self.go_to_front(cx);
         }
     }
 
-    /// Whether the projects are collapsed under this computer's name.
-    fn is_shut(&self, cx: &App) -> bool {
-        !self.tree.read(cx).is_expanded(&Item::Place)
+    /// Whether the projects are collapsed under the computer's name.
+    fn is_shut(&self, machine: &Machine, cx: &App) -> bool {
+        !self.tree.read(cx).is_expanded(&Item::Place(machine.clone()))
+    }
+
+    fn set_shut(&self, machines: &[Machine], shut: bool, cx: &mut App) {
+        self.tree.update(cx, |tree, cx| {
+            machines.iter().for_each(|machine| tree.set_expanded(Item::Place(machine.clone()), !shut, cx));
+        });
     }
 
     /// The lines that the keys go through.
@@ -719,8 +838,10 @@ impl ProjectSidebar {
     /// The line of what the window shows, which may be in a collapsed one.
     fn front_line(&self, cx: &App) -> Option<Item> {
         let front = self.front()?;
+        let place = Item::Place(self.machine_of(&front));
         let above = if self.found.is_some() { Vec::new() } else { self.above(&front) };
-        Some(above.into_iter().find(|line| !self.tree.read(cx).is_expanded(line)).unwrap_or(front))
+        let above = Some(place).filter(|place| *place != front).into_iter().chain(above);
+        Some(above.into_iter().find(|line| !self.tree.read(cx).is_expanded(line)).unwrap_or(front.clone()))
     }
 
     /// The same in the folded list, where only groups collapse.
@@ -733,7 +854,7 @@ impl ProjectSidebar {
     /// What the window shows.
     fn front(&self) -> Option<Item> {
         match &self.shown {
-            Shown::Home => return Some(Item::Place),
+            Shown::Home(machine) => return Some(Item::Place(machine.clone())),
             Shown::Group(id) => return Some(Item::Group(*id)),
             Shown::Worktrees(main) => return Some(self.line_of_worktrees(main)),
             Shown::Project if self.shows_scratch => return Some(Item::Scratch),
@@ -747,7 +868,7 @@ impl ProjectSidebar {
         if !self.is_open
             && let Some(cell) = self.cells().iter().position(|cell| *cell == item)
         {
-            self.lead_cell = cell.saturating_sub(icons::PLACES);
+            self.lead_cell = cell;
             self.scroll.scroll_to_item(cell);
         }
         self.tree.update(cx, |tree, cx| tree.select(Some(item), cx));
@@ -756,9 +877,10 @@ impl ProjectSidebar {
 
     fn go_to_front(&mut self, cx: &mut Context<Self>) {
         let front = if self.is_open { self.front_line(cx) } else { self.front_cell() };
-        let front =
-            front.or_else(|| self.items().into_iter().find(|item| *item != Item::Scratch)).filter(|_| !self.is_open || !self.is_shut(cx));
-        self.go_to(front.unwrap_or(Item::Place), cx);
+        let first = || self.machines.iter().flat_map(|machine| self.items(machine)).find(|item| *item != Item::Scratch);
+        let shows = |item: &Item| !self.is_open || !self.is_shut(&self.machine_of(item), cx);
+        let place = || Item::Place(Machine::Local);
+        self.go_to(front.or_else(|| first().filter(shows)).unwrap_or_else(place), cx);
     }
 
     fn is_pinned(&self, root: &MachinePath) -> bool {
@@ -779,15 +901,16 @@ impl ProjectSidebar {
 
     fn name_of(&self, item: &Item) -> SharedString {
         match item {
-            Item::Place => this_computer().into(),
+            Item::Place(machine) => machine_name(machine),
+            Item::Trouble(name) => name.to_string().into(),
             Item::Scratch => crate::scratches::PLACE.into(),
             Item::Group(id) => self.groups.get(*id).map(|group| group.name.clone()).unwrap_or_default().into(),
             Item::Project(root) => name_of(root),
             Item::Worktree(root) => self.name_of_worktree(root),
             Item::MoreWorktrees(main) => worktrees::all_text(self.all_worktrees(main).len()),
             Item::Clone(id) => self.clone_row(*id).map(|row| row.name.clone()).unwrap_or_default(),
-            Item::More if self.shows_all => FEWER_TEXT.into(),
-            Item::More => more_text(self.closed.len() - CLOSED),
+            Item::More(machine) if self.shows_all.contains(machine) => FEWER_TEXT.into(),
+            Item::More(machine) => more_text(self.closed_on(machine).len() - CLOSED),
         }
     }
 
@@ -821,21 +944,36 @@ impl ProjectSidebar {
                 }
                 Item::Worktree(root) => line += if self.row(root).is_none() { " (closed)" } else { "" },
                 Item::Clone(id) => line.extend(self.clone_row(*id).map(|row| format!("\t{}", row.status))),
-                Item::Place | Item::Scratch | Item::More | Item::MoreWorktrees(_) => {}
+                Item::Place(machine) => {
+                    line.extend(Standing::of(machine, cx).note().map(|note| format!("\t{note}")));
+                    line += if self.is_shut(machine, cx) { " (shut)" } else { "" };
+                }
+                Item::Trouble(name) => {
+                    let machine = Machine::Server(name.clone());
+                    line.extend(self.trouble_text(&machine, cx).map(|(text, link)| format!("\t{text}\t{link}")));
+                }
+                Item::Scratch | Item::More(_) | Item::MoreWorktrees(_) => {}
             }
             line += if self.menu.is_open() && self.menu_item.as_ref() == Some(&item) { " (menu)" } else { "" };
             line + if self.found.is_some() && lead == Some(&item) { " <" } else { "" }
         };
-        let head = match &self.found {
-            Some(found) => format!("{}, {} found", this_computer(), found.items.len()),
-            None => {
-                let mark = if self.shown == Shown::Home { "* " } else { "" };
-                format!("{mark}{}{}", this_computer(), if self.is_shut(cx) { " (shut)" } else { "" })
-            }
-        };
-        let mut items = Vec::new();
-        self.items().into_iter().for_each(|item| self.add_with_below(item, &mut items, cx));
-        std::iter::once(head).chain(items.into_iter().map(line)).collect()
+        let mut lines = Vec::new();
+        for machine in &self.machines {
+            let mut items = Vec::new();
+            items.extend(self.trouble(machine, cx));
+            self.items(machine).into_iter().for_each(|item| self.add_with_below(item, &mut items, cx));
+            let name = machine_name(machine);
+            let head = match &self.found {
+                Some(_) => format!("{name}, {} found", items.len()),
+                None => {
+                    let mark = if self.shown == Shown::Home(machine.clone()) { "* " } else { "" };
+                    format!("{mark}{}", line(Item::Place(machine.clone())).trim_start_matches(['*', ' ']))
+                }
+            };
+            lines.push(head);
+            lines.extend(items.into_iter().map(line));
+        }
+        lines
     }
 
     fn add_with_below(&self, item: Item, items: &mut Vec<Item>, cx: &App) {
@@ -859,7 +997,8 @@ impl ProjectSidebar {
             return;
         }
         self.end_search(cx);
-        self.tree.update(cx, |tree, cx| tree.set_expanded(Item::Place, true, cx));
+        let machine = self.front().map(|front| self.machine_of(&front)).unwrap_or_default();
+        self.set_shut(&[machine], false, cx);
         self.remember_focus(window, cx);
         window.focus(&self.focus, cx);
         self.go_to_front(cx);
@@ -904,9 +1043,14 @@ impl ProjectSidebar {
 
     /// Does what a click on a line does. All projects show again once one was opened.
     pub(crate) fn open_item(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
-        if *item == Item::More {
-            self.shows_all = !self.shows_all;
+        if let Item::More(machine) = item {
+            if !self.shows_all.remove(machine) {
+                self.shows_all.insert(machine.clone());
+            }
             return self.relist(cx);
+        }
+        if let Item::Trouble(name) = item {
+            return self.trouble_clicked(name.clone(), window, cx);
         }
         self.end_search(cx);
         if self.has_focus(window, cx) {
@@ -915,11 +1059,11 @@ impl ProjectSidebar {
         match item {
             Item::Project(root) | Item::Worktree(root) => show(root, cx),
             Item::Clone(id) => projects_window::show_clone(*id, cx),
-            Item::Place => projects_window::show_home(cx),
+            Item::Place(machine) => projects_window::show_home(machine.clone(), cx),
             Item::Scratch => projects_window::show_scratch(cx),
             Item::Group(id) => projects_window::show_group(*id, cx),
             Item::MoreWorktrees(main) => projects_window::show_worktrees(main.clone(), cx),
-            Item::More => {}
+            Item::More(_) | Item::Trouble(_) => {}
         }
     }
 
@@ -1025,7 +1169,7 @@ impl ProjectSidebar {
             Item::Worktree(_) => self.is_open,
             _ => false,
         };
-        let is_more = |item: &Item| matches!(item, Item::More | Item::MoreWorktrees(_));
+        let is_more = |item: &Item| matches!(item, Item::More(_) | Item::MoreWorktrees(_));
         if !stays
             && let Some(next) = stops.get(at + 1).filter(|next| !is_more(next)).or(at.checked_sub(1).and_then(|above| stops.get(above)))
         {
@@ -1059,7 +1203,13 @@ impl ProjectSidebar {
             }
             Item::Project(root) => self.forget(root, cx),
             Item::Clone(id) => projects_window::remove_clone(*id, cx),
-            Item::Worktree(_) | Item::Place | Item::Scratch | Item::Group(_) | Item::More | Item::MoreWorktrees(_) => {}
+            Item::Worktree(_)
+            | Item::Place(_)
+            | Item::Trouble(_)
+            | Item::Scratch
+            | Item::Group(_)
+            | Item::More(_)
+            | Item::MoreWorktrees(_) => {}
         }
         then(cx);
     }
@@ -1087,7 +1237,8 @@ impl ProjectSidebar {
             Item::Clone(id) => self.show_clone_menu(*id, position, window, cx),
             Item::Group(id) => self.show_group_menu(*id, position, window, cx),
             Item::Scratch => self.show_scratch_menu(position, window, cx),
-            Item::Place | Item::More | Item::MoreWorktrees(_) => self.show_state_menu(position, window, cx),
+            Item::Place(Machine::Server(name)) | Item::Trouble(name) => self.show_server_menu(name.clone(), position, window, cx),
+            Item::Place(Machine::Local) | Item::More(_) | Item::MoreWorktrees(_) => self.show_state_menu(position, window, cx),
         }
     }
 
@@ -1232,11 +1383,11 @@ impl SpeedSearchHost for ProjectSidebar {
     }
 
     fn element_count(&self) -> usize {
-        self.icons().len()
+        self.cells().len()
     }
 
     fn element_text(&self, index: usize, _: &App) -> Option<String> {
-        Some(self.name_of(self.icons().get(index)?).to_string())
+        Some(self.name_of(self.cells().get(index)?).to_string())
     }
 
     fn selected_element(&self) -> Option<usize> {
@@ -1244,7 +1395,7 @@ impl SpeedSearchHost for ProjectSidebar {
     }
 
     fn select_element(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(cell) = self.icons().into_iter().nth(index) {
+        if let Some(cell) = self.cells().into_iter().nth(index) {
             self.go_to(cell, cx);
         }
     }

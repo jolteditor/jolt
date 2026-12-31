@@ -1228,7 +1228,7 @@ mod tests {
         assert_eq!(vcs_configuration::recent_messages(MachinePath::new(&app)), ["Done"]);
 
         // Encodings are held for open projects, for each with its own files.
-        encodings::change(MachinePath::new(&app), |encodings| drop(encodings.files.insert(app.join("a.txt").into(), Charset::UTF_16LE)));
+        encodings::change(MachinePath::new(&app), |encodings| _ = encodings.files.insert(app.join("a.txt").into(), Charset::UTF_16LE));
         assert_eq!(encodings::of(MachinePath::new(&side.join("a.txt"))), Charset::UTF_16LE);
         assert_eq!(encodings::of(MachinePath::new(&other.join("a.txt"))), Charset::UTF_8);
     }

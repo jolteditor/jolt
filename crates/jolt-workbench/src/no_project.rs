@@ -6,6 +6,7 @@ mod changes;
 mod group;
 mod rows;
 mod scratch_files;
+mod server;
 mod table;
 mod usage;
 mod worktrees;
@@ -18,6 +19,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, img, px, size,
 };
+use jolt_protocol::MachineDescription;
 use jolt_ui::application_activation::ApplicationActivation;
 use jolt_ui::button::{self, Button};
 use jolt_ui::current_theme::{islands, window as window_theme};
@@ -28,7 +30,9 @@ use jolt_ui::menu_bar::MenuBar;
 use jolt_ui::popup_menu::ContextMenu;
 use jolt_ui::scrollbar::{self, Scrollbar};
 use jolt_ui::{ActiveTheme, icon};
-use jolt_util::machine_path::{MachinePath, MachinePathBuf};
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
+
+pub(crate) use server::{connection_text, time_of_day};
 
 use crate::bar_focus::{BarFocus, PassesTo};
 use crate::cloning::{CloneState, Cloning};
@@ -59,7 +63,8 @@ const LINE_GAP: f32 = 6.;
 
 /// What it is about.
 enum Content {
-    Home,
+    /// The home of a computer.
+    Home(Machine),
     Group(GroupId),
     /// A project on its way here.
     Clone {
@@ -82,6 +87,8 @@ pub(crate) struct NoProject {
     /// Where the window's buttons are for: they are placed again as the header's height changes.
     header_height: Pixels,
     content: Content,
+    /// What a server is, once it has said that.
+    description: Option<(Machine, MachineDescription)>,
     table: table::Table,
     changes: changes::Changes,
     usage: usage::Usage,
@@ -90,6 +97,36 @@ pub(crate) struct NoProject {
     full_screen: Option<bool>,
     scroll: ScrollHandle,
     scrollbar: Entity<Scrollbar>,
+}
+
+/// What something is doing, or why it has failed.
+fn render_state(title: String, has_failed: bool, text: &str, cx: &App) -> gpui::Div {
+    let muted = window_theme::info_foreground(cx.theme());
+    div()
+        .px(px(PADDING))
+        .flex()
+        .flex_col()
+        .gap(px(LINE_GAP))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(PADDING))
+                .children(has_failed.then(|| icon("expui/status/error.svg").size(px(16.))))
+                .child(div().min_w_0().truncate().font_weight(FontWeight::BOLD).child(title)),
+        )
+        // Git's reasons are lines.
+        .child(div().text_color(muted).children(text.lines().map(|line| div().child(line.to_owned()))))
+}
+
+/// The page with only that, and what can be done.
+pub(crate) fn state_page(title: String, has_failed: bool, text: &str, buttons: Vec<Button>, cx: &App) -> gpui::Div {
+    let buttons = (!buttons.is_empty()).then(|| {
+        let row = div().pt(px(PADDING - button::INSETS)).ml(px(-button::INSETS)).flex().flex_wrap();
+        row.gap(px(BUTTON_GAP - 2. * button::INSETS)).children(buttons)
+    });
+    let state = div().w_full().max_w(px(CLONE_WIDTH)).pt(px(CLONE_TOP)).child(render_state(title, has_failed, text, cx).children(buttons));
+    div().flex_1().min_w_0().h_full().px(px(PAGE_SIDE)).flex().flex_col().items_center().child(state)
 }
 
 impl NoProject {
@@ -120,7 +157,8 @@ impl NoProject {
             popup: None,
             popup_of: None,
             header_height: px(0.),
-            content: Content::Home,
+            content: Content::Home(Machine::Local),
+            description: None,
             table: table::Table::default(),
             changes: changes::Changes::default(),
             usage: usage::Usage::new(cx),
@@ -129,6 +167,11 @@ impl NoProject {
             scrollbar: scrollbar::for_handle(&scroll, cx),
             scroll,
         };
+        cx.observe_global::<crate::workers::servers::Servers>(|this, cx| {
+            this.describe_server(cx);
+            cx.notify();
+        })
+        .detach();
         // Others may have worked on the projects in the meantime.
         cx.observe_global::<ApplicationActivation>(|this, cx| {
             if ApplicationActivation::is_active(cx) {
@@ -150,19 +193,26 @@ impl NoProject {
         if let Content::Clone { cloning, .. } = &self.content { Some(cloning) } else { None }
     }
 
+    /// The computer whose home shows.
+    fn home(&self) -> Option<&Machine> {
+        if let Content::Home(machine) = &self.content { Some(machine) } else { None }
+    }
+
+    /// Whether this computer's home shows.
     fn shows_home(&self) -> bool {
-        matches!(self.content, Content::Home)
+        self.home() == Some(&Machine::Local)
     }
 
     /// Whether it has a table of projects.
     fn shows_projects(&self) -> bool {
-        matches!(self.content, Content::Home | Content::Group(_))
+        matches!(self.content, Content::Home(_) | Content::Group(_))
     }
 
     /// The name of what it shows, for the window's title.
     fn title(&self, cx: &App) -> SharedString {
         match &self.content {
-            Content::Home => jolt_settings::product_name().into(),
+            Content::Home(Machine::Local) => jolt_settings::product_name().into(),
+            Content::Home(machine) => project_sidebar::machine_name(machine),
             Content::Group(id) => self.sidebar.read(cx).group_names(*id).pop().unwrap_or_default(),
             Content::Clone { cloning, .. } => cloning.read(cx).name().clone(),
             Content::Worktrees(page) => project_sidebar::name_of(page.read(cx).root()),
@@ -172,7 +222,7 @@ impl NoProject {
     /// The same for the list of projects.
     pub fn shown(&self, cx: &App) -> Shown {
         match &self.content {
-            Content::Home => Shown::Home,
+            Content::Home(machine) => Shown::Home(machine.clone()),
             Content::Group(id) => Shown::Group(*id),
             Content::Clone { cloning, .. } => Shown::Clone(cloning.entity_id()),
             Content::Worktrees(page) => Shown::Worktrees(page.read(cx).root().to_owned()),
@@ -212,11 +262,21 @@ impl NoProject {
         cx.notify();
     }
 
-    /// Says how far `clone` is, or with none shows the home. Something else has to be `ended` before that looks for repositories.
-    pub fn set_clone(&mut self, clone: Option<Entity<Cloning>>, ended: Task<()>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Says how far `cloning` is.
+    pub fn show_clone(&mut self, cloning: Entity<Cloning>, window: &mut Window, cx: &mut Context<Self>) {
+        let changes = cx.observe(&cloning, |_, _, cx| cx.notify());
+        self.show(Content::Clone { cloning, _changes: changes }, Task::ready(()), window, cx);
+    }
+
+    /// Shows a computer's home. Something else has to be `ended` before that looks for repositories.
+    pub fn show_home(&mut self, machine: Machine, ended: Task<()>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(Content::Home(machine), ended, window, cx);
+        self.describe_server(cx);
+    }
+
+    fn show(&mut self, content: Content, ended: Task<()>, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        let content = clone.map(|cloning| Content::Clone { _changes: cx.observe(&cloning, |_, _, cx| cx.notify()), cloning });
-        self.set_content(content.unwrap_or(Content::Home), cx);
+        self.set_content(content, cx);
         window.set_window_title(&self.title(cx));
         self.scroll.set_offset(Default::default());
         self.update_table(ended, cx);
@@ -226,7 +286,7 @@ impl NoProject {
 
     /// The window shows a project from now on.
     pub fn left(&mut self, cx: &mut Context<Self>) {
-        self.set_content(Content::Home, cx);
+        self.set_content(Content::Home(Machine::Local), cx);
         self.context_menu.close(cx);
         if let Some(popup) = self.popup.take() {
             popup.close(cx);
@@ -306,7 +366,7 @@ impl NoProject {
             return;
         }
         let is_taken = match &self.content {
-            Content::Home | Content::Group(_) => self.table_key(key, window, cx),
+            Content::Home(_) | Content::Group(_) => self.table_key(key, window, cx),
             Content::Worktrees(_) => false,
             Content::Clone { cloning, .. } => {
                 let clone = cloning.clone();
@@ -325,7 +385,10 @@ impl NoProject {
     /// What it shows, for the debug port.
     pub fn describe(&self, cx: &App) -> Vec<String> {
         let clone = match &self.content {
-            Content::Home => return self.describe_table(cx).into_iter().chain(self.describe_scratches()).collect(),
+            Content::Home(machine @ Machine::Server(_)) => {
+                return self.describe_home(machine, cx).into_iter().chain(self.describe_table(cx)).collect();
+            }
+            Content::Home(_) => return self.describe_table(cx).into_iter().chain(self.describe_scratches()).collect(),
             Content::Group(_) => return self.describe_table(cx),
             Content::Worktrees(page) => return page.read(cx).describe(cx),
             Content::Clone { cloning, .. } => cloning.read(cx),
@@ -365,24 +428,7 @@ impl NoProject {
             }
             CloneState::Done => None,
         };
-        let muted = window_theme::info_foreground(cx.theme());
-        div()
-            .px(px(PADDING))
-            .flex()
-            .flex_col()
-            .gap(px(LINE_GAP))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(PADDING))
-                    .children(has_failed.then(|| icon("expui/status/error.svg").size(px(16.))))
-                    .child(div().min_w_0().truncate().font_weight(FontWeight::BOLD).child(title)),
-            )
-            // Git's reasons are lines.
-            .child(div().text_color(muted).children(text.lines().map(|line| div().child(line.to_owned()))))
-            .children(below)
-            .into_any_element()
+        render_state(title, has_failed, &text, cx).children(below).into_any_element()
     }
 
     /// The logo, and what opens projects.
@@ -424,7 +470,11 @@ impl NoProject {
                 content.max_w(px(CLONE_WIDTH)).pt(px(CLONE_TOP)).child(Self::render_clone(&cloning.clone(), cx))
             }
             Content::Group(id) => page(content).child(self.render_group_head(*id, cx)).child(self.render_group(room, window, cx)),
-            Content::Home | Content::Worktrees(_) => {
+            Content::Home(machine @ Machine::Server(_)) => {
+                let head = self.render_server_head(machine, cx);
+                page(content).child(head).child(self.render_server(machine, room, window, cx))
+            }
+            Content::Home(_) | Content::Worktrees(_) => {
                 let table = self.render_table(room, window, cx);
                 let scratches = self.render_scratches(room, cx);
                 page(content).child(Self::render_top(window, cx)).child(self.render_usage(cx)).children(table).children(scratches)
@@ -467,7 +517,8 @@ impl Render for NoProject {
         let title = self.title(cx);
         let color = |root: &MachinePath| (ToolbarSubject::Project, Some(project_widget::color_of(root) - 1));
         let project = match &self.content {
-            Content::Home => None,
+            Content::Home(Machine::Local) => None,
+            Content::Home(_) => Some((ToolbarSubject::Server, None)),
             Content::Group(_) => Some((ToolbarSubject::Group, None)),
             Content::Clone { cloning, .. } => Some(color(cloning.read(cx).folder())),
             Content::Worktrees(page) => Some(color(page.read(cx).root())),
@@ -475,6 +526,7 @@ impl Render for NoProject {
         let project = project.map(|(subject, stored_color)| MainToolbarModel {
             project_name: title.clone(),
             branch: None,
+            server: None,
             branch_place: Default::default(),
             stored_color,
             file: None,

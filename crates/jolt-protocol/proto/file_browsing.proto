@@ -1,0 +1,48 @@
+// Folders anywhere on the computer, for the user to choose one.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "shared.proto";
+
+// Lists the folders that are in others. The answers are in the order of the folders.
+message BrowseFolders {
+  repeated Path folders = 1;
+}
+
+message BrowseFoldersAnswer {
+  repeated BrowsedFolder folders = 1;
+}
+
+message BrowsedFolder {
+  // What the system says if it can't be read.
+  optional string error = 1;
+  // By name.
+  repeated FolderInside folders = 2;
+}
+
+message FolderInside {
+  Path path = 1;
+  bool is_repository = 2;
+  // Whether it has folders that show.
+  bool has_folders = 3;
+  // Hidden files don't show unless the user asks for one.
+  bool is_hidden = 4;
+}
+
+// Finds the folders in the user's home folder that have several repositories.
+message FindRepositoryFolders {}
+
+message FindRepositoryFoldersAnswer {
+  repeated Path folders = 1;
+}
+
+message MakeFolder {
+  Path folder = 1;
+}
+
+message MakeFolderAnswer {
+  // What the system says.
+  optional string error = 1;
+}

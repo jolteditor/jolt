@@ -75,7 +75,7 @@ impl NoProject {
     /// Has the repositories looked for if there is no project to list, once something else has `ended`.
     pub(super) fn update_table(&mut self, ended: Task<()>, cx: &mut Context<Self>) {
         // While something is being cloned, there will be a project.
-        if !self.shows_home() || self.sidebar.read(cx).has_projects() {
+        if !self.shows_home() || self.sidebar.read(cx).has_projects(&Machine::Local) {
             self.table.repositories = None;
         } else if self.table.repositories.is_none() {
             let search = cx.spawn(async move |this, cx| {
@@ -108,16 +108,18 @@ impl NoProject {
             return self.sidebar.read(cx).group_table(id);
         }
         let shown = if self.table.shows_all { usize::MAX } else { CLOSED };
-        let (mut lines, closed) = self.sidebar.read(cx).table(shown);
+        let machine = self.home().cloned().unwrap_or_default();
+        let (mut lines, closed) = self.sidebar.read(cx).table(&machine, shown);
         if closed > CLOSED {
-            lines.push(TableLine::named(Item::More, if self.table.shows_all { FEWER_TEXT.into() } else { more_text(closed - CLOSED) }));
+            let text = if self.table.shows_all { FEWER_TEXT.into() } else { more_text(closed - CLOSED) };
+            lines.push(TableLine::named(Item::More(machine), text));
         }
         lines
     }
 
     /// Does what a click on a row does.
     fn open_line(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
-        if *item == Item::More {
+        if matches!(item, Item::More(_)) {
             self.table.shows_all = !self.table.shows_all;
             self.read_changes(false, cx);
             return cx.notify();
@@ -210,7 +212,7 @@ impl NoProject {
     }
 
     fn show_line_menu(&mut self, item: &Item, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        if *item == Item::More {
+        if matches!(item, Item::More(_)) {
             return;
         }
         self.table.selected = Some(item.clone());
@@ -289,7 +291,7 @@ impl NoProject {
         let count = line.below.filter(|(_, is_expanded)| !is_expanded).map(|(count, _)| count).or(line.projects);
         let count = count.map(|count| SharedString::from(count.to_string()));
         let place = line.root().filter(|_| is_unclear).map(|root| SharedString::from(folder(root)));
-        let is_more = matches!(line.item, Item::More | Item::MoreWorktrees(_));
+        let is_more = matches!(line.item, Item::More(_) | Item::MoreWorktrees(_));
         let name = div()
             .flex_1()
             .min_w_0()

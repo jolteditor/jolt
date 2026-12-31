@@ -145,6 +145,7 @@ impl ToolbarContents {
     pub fn shown(&self, model: &MainToolbarModel, cx: &App) -> [Vec<ToolbarItem>; 3] {
         let shows = |item: &&ToolbarItem| match item {
             ToolbarItem::Widget(ToolbarWidget::Vcs) => model.branch.is_some(),
+            ToolbarItem::Widget(ToolbarWidget::Server) => model.server.is_some(),
             ToolbarItem::Widget(ToolbarWidget::File) => model.file.is_some(),
             ToolbarItem::Widget(ToolbarWidget::Settings) => has_settings(cx),
             ToolbarItem::Action(action) => {
@@ -152,9 +153,15 @@ impl ToolbarContents {
             }
             _ => true,
         };
-        self.0.each_ref().map(|items| {
+        // After the branch. It isn't among what the user can take away, as it only shows while there is no connection.
+        let server = ToolbarItem::Widget(ToolbarWidget::Server);
+        let mut items: [Vec<&ToolbarItem>; 3] = self.0.each_ref().map(|items| items.iter().collect());
+        let is_before = |item: &&ToolbarItem| matches!(item, ToolbarItem::Widget(ToolbarWidget::Vcs | ToolbarWidget::Project));
+        let place = items[0].iter().rposition(is_before).map_or(0, |at| at + 1);
+        items[0].insert(place, &server);
+        items.map(|items| {
             let mut shown: Vec<ToolbarItem> = Vec::new();
-            for item in items.iter().filter(shows) {
+            for item in items.into_iter().filter(shows) {
                 let is_needless = shown.last().is_none_or(|last| *last == ToolbarItem::Separator);
                 if *item != ToolbarItem::Separator || !is_needless {
                     shown.push(item.clone());
@@ -201,11 +208,13 @@ mod tests {
 
     use super::*;
     use crate::branch_widget::BranchWidget;
+    use crate::main_toolbar::ServerWidget;
 
     fn model(branch: bool) -> MainToolbarModel {
         MainToolbarModel {
             project_name: "Jolt".into(),
             branch: branch.then(|| BranchWidget { icon: "expui/general/vcs.svg", text: "master".into(), tooltip: None }),
+            server: None,
             branch_place: Default::default(),
             stored_color: None,
             file: None,
@@ -239,6 +248,12 @@ mod tests {
             let shown = before.shown(&model(true), cx);
             assert_eq!(names(&shown[0]), ["Project", "Vcs"]);
             assert_eq!(names(&shown[1]), [""; 0]);
+            let server = |branch| {
+                let server = ServerWidget { name: "build".into(), color: Default::default(), tooltip: Default::default() };
+                MainToolbarModel { server: Some(server), ..model(branch) }
+            };
+            assert_eq!(names(&before.shown(&server(true), cx)[0]), ["Project", "Vcs", "Server"]);
+            assert_eq!(names(&before.shown(&server(false), cx)[0]), ["Project", "Server"]);
 
             let mut group = EditedGroup::new(GROUP, &title(cx), &Customization::schema(cx), &system).expect("the group");
             let key = |group: &EditedGroup, id: &str| {

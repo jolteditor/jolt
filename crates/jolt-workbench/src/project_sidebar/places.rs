@@ -2,7 +2,7 @@
 
 use jolt_ui::DropPlace;
 use jolt_ui::tree::AtRow;
-use jolt_util::machine_path::MachinePathBuf;
+use jolt_util::machine_path::{Machine, MachinePathBuf};
 
 use super::listing::Item;
 use crate::groups::{GroupId, Groups};
@@ -47,7 +47,7 @@ impl Places {
         let place = match (moved, other) {
             (Item::Group(_), Item::Group(_)) if at.part < BESIDE => DropPlace::Above,
             (Item::Group(_), Item::Group(other)) if at.part >= 1. - BESIDE && !shows_inside(other) => DropPlace::Below,
-            (_, Item::Place | Item::Group(_)) => DropPlace::On,
+            (_, Item::Place(_) | Item::Group(_)) => DropPlace::On,
             _ => DropPlace::beside(at.above_middle),
         };
         self.dropped(moved, other, place).map(|_| place)
@@ -56,13 +56,13 @@ impl Places {
     /// What dropping it there does. A closed project in no group has no place among the others: those are in the order in which they were
     /// used, unless they are pinned.
     pub fn dropped(&self, moved: &Item, other: &Item, place: DropPlace) -> Option<Move> {
-        if self.searches || moved == other {
+        if self.searches || moved == other || self.machine_of(moved)? != self.machine_of(other)? {
             return None;
         }
         let below = place == DropPlace::Below;
         match (moved, other) {
-            (&Item::Group(id), Item::Place) => {
-                let is_last = self.groups.inside(None).last().is_some_and(|last| last.id == id);
+            (&Item::Group(id), Item::Place(machine)) => {
+                let is_last = self.groups.on(machine).last().is_some_and(|last| last.id == id);
                 (!is_last).then_some(Move::Group { id, into: None, beside: None })
             }
             (&Item::Group(id), &Item::Group(other)) => {
@@ -72,12 +72,22 @@ impl Places {
                 let beside = (!is_into).then_some((other, below));
                 (!is_there && self.groups.can_move(id, into)).then_some(Move::Group { id, into, beside })
             }
-            (Item::Project(root), Item::Place) => self.groups.of(root).map(|_| Move::Out(root.clone())),
+            (Item::Project(root), Item::Place(_)) => self.groups.of(root).map(|_| Move::Out(root.clone())),
             (Item::Project(root), &Item::Group(into)) => {
                 let is_there = self.groups.of(root).is_some_and(|group| group.id == into);
                 (!is_there).then(|| Move::IntoGroup { root: root.clone(), into, beside: None })
             }
             (Item::Project(root), Item::Project(other)) => self.beside(root, other, below),
+            _ => None,
+        }
+    }
+
+    /// Where a line that can be dragged, or dragged to, is.
+    fn machine_of(&self, item: &Item) -> Option<Machine> {
+        match item {
+            Item::Place(machine) => Some(machine.clone()),
+            Item::Group(id) => Some(self.groups.get(*id)?.machine.clone()),
+            Item::Project(root) => Some(root.machine()),
             _ => None,
         }
     }
@@ -101,16 +111,24 @@ impl Places {
         }
         match item {
             &Item::Group(id) => {
-                let into = self.groups.get(id)?.into;
-                let others: Vec<_> = self.groups.inside(into).map(|group| group.id).collect();
+                let group = self.groups.get(id)?;
+                let into = group.into;
+                let others = self.groups.inside(into).filter(|other| other.machine == group.machine);
+                let others: Vec<_> = others.map(|group| group.id).collect();
                 Some(Move::Group { id, into, beside: Some((*next(&others, &id, down)?, down)) })
             }
             Item::Project(root) => {
                 let others = match self.groups.of(root) {
                     Some(group) => group.projects.clone(),
-                    None if self.pinned.contains(root) => self.pinned.clone(),
+                    None if self.pinned.contains(root) => {
+                        let machine = root.machine();
+                        self.pinned.iter().filter(|other| other.machine() == machine).cloned().collect()
+                    }
                     None => {
-                        let is_free = |root: &&MachinePathBuf| !self.pinned.contains(root) && self.groups.of(root).is_none();
+                        let machine = root.machine();
+                        let is_free = |other: &&MachinePathBuf| {
+                            other.machine() == machine && !self.pinned.contains(other) && self.groups.of(other).is_none()
+                        };
                         self.open.iter().filter(is_free).cloned().collect()
                     }
                 };
@@ -139,8 +157,9 @@ mod tests {
     /// and `/y` open, and `/z` is closed.
     fn places() -> (Places, [GroupId; 3]) {
         let mut groups = Groups::default();
-        let clients = groups.add(None);
-        let ids = [clients, groups.add(Some(clients)), groups.add(None)];
+        let mut add = |into| groups.add(into, &Machine::Local);
+        let clients = add(None);
+        let ids = [clients, add(Some(clients)), add(None)];
         for (root, into) in [("/a", clients), ("/b", ids[1]), ("/c", ids[1])] {
             groups.put(root.as_ref(), into, None);
         }
@@ -173,8 +192,8 @@ mod tests {
             [Some(DropPlace::Above), None, None, None]
         );
         assert_eq!([place("/a", "/a"), place("/b", "/a"), place("/b", "/x")], [None, Some(DropPlace::Above), Some(DropPlace::Above)]);
-        assert_eq!(places.dropped(&project("/a"), &Item::Place, DropPlace::On), Some(Move::Out("/a".into())));
-        assert_eq!(places.dropped(&project("/p"), &Item::Place, DropPlace::On), None);
+        assert_eq!(places.dropped(&project("/a"), &Item::Place(Machine::Local), DropPlace::On), Some(Move::Out("/a".into())));
+        assert_eq!(places.dropped(&project("/p"), &Item::Place(Machine::Local), DropPlace::On), None);
     }
 
     #[test]
@@ -190,8 +209,8 @@ mod tests {
         assert_eq!(place(&places, clients, harbor, 0.5), None, "that is in it");
         let out = Move::Group { id: harbor, into: None, beside: Some((tools, false)) };
         assert_eq!(places.dropped(&Item::Group(harbor), &Item::Group(tools), DropPlace::Above), Some(out));
-        assert_eq!(places.dropped(&Item::Group(tools), &Item::Place, DropPlace::On), None, "it is the last one");
-        assert!(places.dropped(&Item::Group(harbor), &Item::Place, DropPlace::On).is_some());
+        assert_eq!(places.dropped(&Item::Group(tools), &Item::Place(Machine::Local), DropPlace::On), None, "it is the last one");
+        assert!(places.dropped(&Item::Group(harbor), &Item::Place(Machine::Local), DropPlace::On).is_some());
         assert_eq!(places.dropped(&Item::Group(harbor), &project("/p"), DropPlace::Above), None);
         places.searches = true;
         assert_eq!(places.dropped(&Item::Group(harbor), &Item::Group(tools), DropPlace::Above), None);

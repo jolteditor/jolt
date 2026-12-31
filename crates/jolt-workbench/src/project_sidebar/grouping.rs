@@ -12,7 +12,7 @@ use jolt_ui::icons::{general, nodes};
 use jolt_ui::popup_menu::{ActionTexts, ContextMenu, MenuEntry, MenuIcon, MenuItem};
 use jolt_ui::tree::{CellState, Tree, TreeNode};
 use jolt_ui::{ActionButton, DropPlace};
-use jolt_util::machine_path::{MachinePath, MachinePathBuf};
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 
 use super::lines::{buttons, line, line_end, line_icon};
 use super::listing::Item;
@@ -158,11 +158,12 @@ impl ProjectSidebar {
         &mut self,
         project: Option<MachinePathBuf>,
         into: Option<GroupId>,
+        machine: &Machine,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let mut groups = self.groups.clone();
-        let id = groups.add(into);
+        let id = groups.add(into, machine);
         if let Some(root) = project {
             groups.put(&root, id, None);
         }
@@ -182,7 +183,8 @@ impl ProjectSidebar {
         }
         let returns = !self.has_focus(window, cx);
         self.remember_focus(window, cx);
-        for line in std::iter::once(Item::Place).chain(self.above(&Item::Group(id))) {
+        let place = Item::Place(self.machine_of(&Item::Group(id)));
+        for line in std::iter::once(place).chain(self.above(&Item::Group(id))) {
             if let Item::Group(id) = line {
                 self.set_collapsed(id, false, cx);
             }
@@ -242,13 +244,13 @@ impl ProjectSidebar {
     pub(crate) fn delete_group(&mut self, id: GroupId, cx: &mut Context<Self>) {
         let count = self.groups.projects(Some(id)).len();
         let deleted = move |this: &mut Self, cx: &mut Context<Self>| {
-            let around = this.groups.get(id).and_then(|group| group.into);
+            let (around, machine) = (this.groups.get(id).and_then(|group| group.into), this.machine_of(&Item::Group(id)));
             this.change_groups(|groups| groups.delete(id), cx);
             // Its page would show nothing.
             if this.shown == Shown::Group(id) {
                 match around {
                     Some(around) => projects_window::show_group(around, cx),
-                    None => projects_window::show_home(cx),
+                    None => projects_window::show_home(machine, cx),
                 }
             }
         };
@@ -321,7 +323,10 @@ impl ProjectSidebar {
             let icon = MenuIcon::toggle(group == Some(of.id));
             MenuEntry::Item(MenuItem { icon, ..MenuItem::new(format!("{GROUP}{}", of.id), self.groups.path(of.id)) })
         };
-        let mut groups: Vec<_> = self.groups.in_order().into_iter().map(to).collect();
+        let mut groups: Vec<_> = {
+            let machine = root.machine();
+            self.groups.in_order().into_iter().filter(|of| of.machine == machine).map(to).collect()
+        };
         groups.extend((!groups.is_empty()).then_some(MenuEntry::Separator));
         groups.push(MenuEntry::Item(MenuItem::new(format!("{GROUP}{NEW}"), NEW_GROUP_TEXT)));
         groups.extend(group.map(|_| MenuEntry::Item(MenuItem::new(format!("{GROUP}{NONE}"), "Remove from Group"))));
@@ -336,7 +341,7 @@ impl ProjectSidebar {
             return self.toggle_pinned(root, cx);
         }
         match id.strip_prefix(GROUP) {
-            Some(NEW) => self.new_group(Some(root.to_owned()), None, window, cx),
+            Some(NEW) => self.new_group(Some(root.to_owned()), None, &root.machine(), window, cx),
             Some(NONE) => self.move_to(Move::Out(root.to_owned()), cx),
             Some(group) => {
                 let into = GroupId::parse(group).filter(|into| self.groups.of(root).is_none_or(|group| group.id != *into));
@@ -370,7 +375,7 @@ impl ProjectSidebar {
             "expand" | "collapse" => this.set_group_expanded(id, chosen == "expand", cx),
             "open" => projects_window::open_waiting(this.closed_in(id), cx),
             "close" => projects_window::close_projects(this.open_in(id), cx),
-            "new" => this.new_group(None, Some(id), window, cx),
+            "new" => this.new_group(None, Some(id), &this.machine_of(&Item::Group(id)), window, cx),
             "rename" => this.name_group(id, window, cx),
             "delete" => this.delete_group(id, cx),
             _ => {}

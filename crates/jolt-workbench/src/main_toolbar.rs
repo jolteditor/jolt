@@ -341,6 +341,7 @@ pub enum ToolbarSubject {
     Scratch,
     /// A group of projects.
     Group,
+    Server,
 }
 
 impl ToolbarSubject {
@@ -350,6 +351,7 @@ impl ToolbarSubject {
             Self::Project => None,
             Self::Scratch => Some(crate::scratches::PLACE_ICON),
             Self::Group => Some(jolt_ui::icons::nodes::FOLDER),
+            Self::Server => Some(project_sidebar::SERVER),
         }
     }
 }
@@ -357,6 +359,8 @@ impl ToolbarSubject {
 pub struct MainToolbarModel {
     pub project_name: SharedString,
     pub branch: Option<BranchWidget>,
+    /// The server that the project is on, while there is no connection to it.
+    pub server: Option<ServerWidget>,
     /// Where its widget is, once it is painted.
     pub branch_place: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
     /// The color the project's workspace file stores (`ProjectColorInfo.associatedIndex`), 0 to 8.
@@ -368,6 +372,14 @@ pub struct MainToolbarModel {
     pub subject: ToolbarSubject,
     /// The combo widget whose popup is open.
     pub popup: Option<ToolbarWidget>,
+}
+
+/// The name of a server, in the color of what is wrong with the connection to it.
+#[derive(Clone, PartialEq)]
+pub struct ServerWidget {
+    pub name: SharedString,
+    pub color: gpui::Hsla,
+    pub tooltip: SharedString,
 }
 
 /// `FilenameToolbarWidgetAction`: the selected file in the toolbar's middle, shown without editor tabs or with full paths
@@ -442,6 +454,8 @@ pub enum ToolbarWidget {
     Project,
     /// The VCS widget (`GitToolbarWidgetAction`).
     Vcs,
+    /// The server of a project ([`ServerWidget`]).
+    Server,
     /// `FilenameToolbarWidgetAction`.
     File,
     /// `RedesignedRunConfigurationSelector`.
@@ -474,6 +488,7 @@ impl ToolbarWidget {
             Self::MainMenu => "main menu",
             Self::Project => "project",
             Self::Vcs => "vcs",
+            Self::Server => "server",
             Self::File | Self::CloseFile => "file",
             Self::RunConfiguration => "run configuration",
             Self::RunMore => "run more",
@@ -643,6 +658,7 @@ fn render_item(
             let branch = branch_widget(model, width, on_click, handle(widget), cx);
             div().relative().flex_none().children(branch.map(|branch| div().child(branch).child(record))).into_any_element()
         }
+        ToolbarWidget::Server => div().flex_none().children(server_widget(model, width, on_click, handle(widget), cx)).into_any_element(),
         ToolbarWidget::File => div().flex_none().children(file_widget(model, width, on_click, handle(widget), cx)).into_any_element(),
         ToolbarWidget::RunConfiguration => return run_widget_parts(model, placed, on_click, handle, window, cx),
         ToolbarWidget::SearchEverywhere => {
@@ -946,6 +962,18 @@ fn branch_widget(model: &MainToolbarModel, width: i32, on_click: &WidgetClick, f
     })
 }
 
+/// The server's widget, whose icon says that there is no connection.
+fn server_widget(model: &MainToolbarModel, width: i32, on_click: &WidgetClick, focus: FocusHandle, cx: &App) -> Option<ToolbarCombo> {
+    let server = model.server.as_ref()?;
+    let theme = cx.theme();
+    let widget = ToolbarCombo::button("server-widget", server.name.clone())
+        .left_icon(header_icon("own/disconnected.svg", theme), ICON)
+        .foreground(server.color)
+        .tooltip(HelpTooltip::new(server.tooltip.clone()))
+        .chevron(false);
+    Some(combo(widget, ToolbarWidget::Server, width, model, on_click, focus, theme))
+}
+
 /// The selected file's widget. A middle click or a click with Shift
 /// (`UIUtil.isCloseClick`) closes the file.
 fn file_widget(model: &MainToolbarModel, width: i32, on_click: &WidgetClick, focus: FocusHandle, cx: &App) -> Option<Div> {
@@ -1152,6 +1180,7 @@ impl ToolbarWidths {
                 combo(&model.project_name, icon, has_settings(cx))
             }
             ToolbarItem::Widget(ToolbarWidget::Vcs) => combo(model.branch.as_ref().map_or("", |branch| &branch.text), ICON, true),
+            ToolbarItem::Widget(ToolbarWidget::Server) => combo(model.server.as_ref().map_or("", |server| &server.name), ICON, false),
             ToolbarItem::Widget(ToolbarWidget::File) => combo(model.file.as_ref().map_or("", |file| &file.text), ICON, true),
             ToolbarItem::Widget(ToolbarWidget::RunConfiguration) => Self::run_widget(&measures, theme),
             ToolbarItem::Separator => ItemWidth::fixed(jolt_ui::action_toolbar::SEPARATOR_WIDTH as i32),
@@ -1680,6 +1709,7 @@ mod compression_tests {
             model: MainToolbarModel {
                 project_name: "Jolt".into(),
                 branch: None,
+                server: None,
                 branch_place: Default::default(),
                 stored_color: None,
                 file: Some(file),

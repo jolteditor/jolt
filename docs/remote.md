@@ -372,8 +372,8 @@ Connecting:
 The worker is a static Linux program, so the version of the system's C library doesn't matter.
 
 **What is there now:** the worker's program (`jolt-worker`), Jolt's side of a connection (`jolt-remote`) and one connection for each
-machine that has an open project (`jolt-workbench/src/workers.rs`). Servers are kept in `servers.json`. The UI can't add one, and doesn't
-show the state of a connection or what `ssh` asks.
+machine that has an open project (`jolt-workbench/src/workers.rs`). Servers are kept in `servers.json`. What the UI has for them is in
+[features.md](features.md#projects-on-a-server).
 
 - **The folder of a worker** is `~/.jolt/workers/HASH`, which only the user can open. It has the program, its log and its socket.
 - **The worker has the environment of the user's login shell**, as Jolt has on macOS. `ssh` starts programs with hardly any variables.
@@ -390,6 +390,9 @@ show the state of a connection or what `ssh` asks.
 - **A dropped connection is made again** after 0, 5, 5, 10, 10, 10, 10, 10 and then every 30 seconds. After a refused login, a host key
   that doesn't fit or a cancelled question, Jolt waits for the user, as it does if the first connection fails.
 - **Messages have their length before them.** One of more than 1 GB ends the connection.
+- **The worker makes files with the umask of the user's login shell.** Only its own folder is private.
+- **`connect` copies with plain reads and writes.** Rust's `io::copy` uses `splice` on Linux, which held an answer back until the next
+  message came, up to 18 seconds later.
 
 `packaging/worker.sh` builds the workers, with Zig as the compiler of C code for both processors, on a Mac and in CI. The version is in
 `packaging/zig-version`. The same code gives the same file in any folder. The build of Jolt takes in the files of the folder that

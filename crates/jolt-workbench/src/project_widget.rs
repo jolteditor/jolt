@@ -109,6 +109,7 @@ pub(crate) fn color_of(path: &MachinePath) -> usize {
     crate::main_toolbar::MainToolbarModel {
         project_name: name.into(),
         branch: None,
+        server: None,
         branch_place: Default::default(),
         file: None,
         gradient: false,

@@ -29,7 +29,7 @@ tempfile = "3"
 trash.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "process", "system"] }
 
 [dev-dependencies]
 flate2 = "1"

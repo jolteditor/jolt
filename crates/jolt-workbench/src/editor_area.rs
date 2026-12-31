@@ -30,6 +30,7 @@ mod analysis_ignore_banner;
 mod bookmarks;
 mod closed_tabs;
 mod commands;
+mod connection_banner;
 pub(crate) use file_steps::{Done, FileStep, Kinds, back_in};
 use jolt_protocol::{ListSearchedFiles, SearchedFiles};
 use jolt_util::machine_path::{MachinePath, MachinePathBuf};
@@ -104,6 +105,7 @@ use crate::problem_files::ProblemFiles;
 use crate::project_files::{Folders, ProjectFiles};
 use crate::project_view::file_icon_for;
 use crate::workers;
+use crate::workers::servers;
 
 /// A comparison tab's icon (`DiffVirtualFile`'s file type, `AllIcons.Actions.Diff`).
 const DIFF_ICON: &str = "expui/vcs/diff.svg";
@@ -346,6 +348,8 @@ pub struct EditorArea {
     partial_changes: Entity<crate::partial_changes::PartialChanges>,
     /// The open files that can't be written, for their editors.
     protected: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<MachinePathBuf>>>,
+    /// Whether the files of the project's server can't be changed, as there is no connection to it.
+    cut_off: std::rc::Rc<std::cell::Cell<bool>>,
     /// The commits of the project, for tabs of the log.
     log: Option<Entity<crate::log_data::LogData>>,
     bookmarks: Entity<crate::bookmarks::BookmarksManager>,
@@ -491,6 +495,12 @@ impl EditorArea {
             cx.notify();
         })
         .detach();
+        cx.observe_global::<servers::Servers>(|this: &mut Self, cx| {
+            let cut_off = !servers::takes_changes(&this.root.machine(), cx);
+            this.cut_off.set(cut_off);
+            cx.notify();
+        })
+        .detach();
         cx.on_release(|this, cx| file_steps::forget(&this.root, this.commands.on_worker(), cx)).detach();
         analysis_ignore_banner::init(cx);
         forced_wraps_banner::init(cx);
@@ -520,6 +530,7 @@ impl EditorArea {
         Self {
             partial_changes: cx.new(|_| Default::default()),
             protected: Default::default(),
+            cut_off: std::rc::Rc::new(std::cell::Cell::new(!servers::takes_changes(&root.machine(), cx))),
             log: None,
             bookmarks,
             groups: Default::default(),
@@ -2258,7 +2269,8 @@ impl EditorArea {
         let wraps = wrapped.map(|editor| forced_wraps_banner::banner(editor, side, cx));
         let ignores = ignores.then(|| analysis_ignore_banner::banner(side));
         let no_config = no_config.then(|| editor_config_banner::banner(self.root.clone(), side));
-        wraps.into_iter().chain(ignores).chain(no_config)
+        let connection = connection_banner::banner(&tab.path.machine(), side, cx);
+        connection.into_iter().chain(wraps).chain(ignores).chain(no_config)
     }
 
     /// Has the editors that are shown offer the first links of their banners among what can be done at the caret. (The problems'

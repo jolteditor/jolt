@@ -4,6 +4,7 @@ syntax = "proto3";
 
 package jolt.worker;
 
+import "file_browsing.proto";
 import "file_commands.proto";
 import "file_folders.proto";
 import "file_info.proto";
@@ -40,6 +41,9 @@ message FileRequest {
     LookAroundPath look_around_path = 26;
     FindReferencedFiles find_referenced_files = 27;
     MeasurePictures measure_pictures = 28;
+    BrowseFolders browse_folders = 29;
+    FindRepositoryFolders find_repository_folders = 30;
+    MakeFolder make_folder = 31;
   }
 }
 
@@ -73,6 +77,9 @@ message FileResponse {
     LookAroundPathAnswer look_around_path = 26;
     FindReferencedFilesAnswer find_referenced_files = 27;
     MeasurePicturesAnswer measure_pictures = 28;
+    BrowseFoldersAnswer browse_folders = 29;
+    FindRepositoryFoldersAnswer find_repository_folders = 30;
+    MakeFolderAnswer make_folder = 31;
   }
 }
 

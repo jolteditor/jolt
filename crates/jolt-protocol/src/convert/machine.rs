@@ -1,7 +1,7 @@
 //! Those of `proto/machine.proto`.
 
 use super::{Field, Unknown, read};
-use crate::messages::{MachineSpace, MachineUsage, ReadMachineUsage, TrustFolders};
+use crate::messages::{DescribeMachine, MachineDescription, MachineSpace, MachineUsage, ReadMachineUsage, TrustFolders};
 use crate::wire;
 
 messages! {
@@ -9,6 +9,8 @@ messages! {
     MachineUsage = ReadMachineUsageAnswer { memory, disk, projects }
     MachineSpace = MachineSpace { used, total }
     TrustFolders = TrustFolders { everything, trusted, not_trusted, locations, with_worktrees }
+    DescribeMachine = DescribeMachine {}
+    MachineDescription = MachineDescription { user, host, system, home, roots }
 }
 
 impl Field<wire::TrustFoldersAnswer> for () {

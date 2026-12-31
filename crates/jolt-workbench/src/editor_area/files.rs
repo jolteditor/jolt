@@ -134,7 +134,7 @@ impl EditorArea {
         }
         widgets.push(Widget::Indent(indent));
         if let Some(stamp) = tab.stamp {
-            widgets.push(Widget::ReadOnly(stamp.is_read_only));
+            widgets.push(Widget::ReadOnly(stamp.is_read_only || self.is_cut_off(&tab.path)));
         }
         widgets
     }
@@ -558,7 +558,12 @@ impl EditorArea {
 
     /// Makes this project's files writable (`ReadonlyStatusHandler.getInstance`); `area` is this one.
     pub(crate) fn read_only_handler(&self, area: gpui::WeakEntity<Self>) -> ReadonlyStatusHandler {
-        ReadonlyStatusHandler::new(&self.root, area, self.protected.clone())
+        ReadonlyStatusHandler::new(&self.root, area, self.protected.clone(), self.cut_off.clone())
+    }
+
+    /// Whether a file is one of the server that there is no connection to.
+    pub(crate) fn is_cut_off(&self, path: &MachinePath) -> bool {
+        self.cut_off.get() && path.machine() == self.root.machine()
     }
 
     /// Notes which of the open files can't be written.
@@ -637,6 +642,9 @@ impl EditorArea {
         cx: &mut Context<Self>,
         then: impl FnOnce(Option<String>, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        if self.cut_off.get() {
+            return then(None, window, cx);
+        }
         // ToggleReadOnlyAttributePanel saves pending edits before locking the file.
         self.save_all_then(SaveReason::Asked, window, cx, |this, is_saved, window, cx| {
             if !is_saved {

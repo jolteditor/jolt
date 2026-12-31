@@ -6,7 +6,7 @@ use gpui::{
     Styled as _, Subscription, Task, Window, WindowHandle, div,
 };
 use jolt_ui::application_activation::ApplicationActivation;
-use jolt_util::machine_path::{MachinePath, MachinePathBuf};
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 
 use crate::cloning::{CloneRequest, CloneState, Cloned, Cloning};
 use crate::groups::GroupId;
@@ -219,20 +219,25 @@ impl ProjectsWindow {
         workbench
     }
 
-    /// Shows this computer's home instead of a project. The projects stay open.
-    pub(crate) fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let is_shown = self.shown(cx) == Shown::Home;
+    /// Shows a computer's home instead of a project. The projects stay open.
+    pub(crate) fn show_home(&mut self, machine: Machine, window: &mut Window, cx: &mut Context<Self>) {
+        let is_shown = self.shown(cx) == Shown::Home(machine.clone());
         self.leave_front(window, cx);
         if !is_shown {
-            self.show_none(Task::ready(()), window, cx);
+            self.show_home_of(machine, Task::ready(()), window, cx);
         }
     }
 
     /// Shows this computer's home, as no project is in front. What a stopped clone leaves is gone once that has `ended`.
     fn show_none(&mut self, ended: Task<()>, window: &mut Window, cx: &mut Context<Self>) {
-        match self.empty.clone() {
-            Some(empty) => empty.update(cx, |empty, cx| empty.set_clone(None, ended, window, cx)),
-            None => self.empty = Some(cx.new(|cx| NoProject::new(self.sidebar.clone(), window, cx))),
+        self.show_home_of(Machine::Local, ended, window, cx);
+    }
+
+    fn show_home_of(&mut self, machine: Machine, ended: Task<()>, window: &mut Window, cx: &mut Context<Self>) {
+        let is_new = self.empty.is_none();
+        let empty = self.empty.get_or_insert_with(|| cx.new(|cx| NoProject::new(self.sidebar.clone(), window, cx))).clone();
+        if !is_new || machine != Machine::Local {
+            empty.update(cx, |empty, cx| empty.show_home(machine, ended, window, cx));
         }
         self.list_clones(cx);
         self.remember();
@@ -313,7 +318,7 @@ impl ProjectsWindow {
             clone.before = before;
             self.leave_front(window, cx);
             let empty = self.empty.get_or_insert_with(|| cx.new(|cx| NoProject::new(self.sidebar.clone(), window, cx))).clone();
-            empty.update(cx, |empty, cx| empty.set_clone(Some(cloning.clone()), Task::ready(()), window, cx));
+            empty.update(cx, |empty, cx| empty.show_clone(cloning.clone(), window, cx));
             self.list_clones(cx);
             cx.notify();
         }
@@ -617,9 +622,9 @@ pub fn clone_repository(cx: &mut App) {
     });
 }
 
-/// Shows this computer's home.
-pub(crate) fn show_home(cx: &mut App) {
-    with_window(cx, |this, window, cx| this.show_home(window, cx));
+/// Shows a computer's home.
+pub(crate) fn show_home(machine: Machine, cx: &mut App) {
+    with_window(cx, |this, window, cx| this.show_home(machine, window, cx));
 }
 
 /// Shows the scratch files.
@@ -752,7 +757,7 @@ pub(crate) fn open_waiting(roots: Vec<MachinePathBuf>, cx: &mut App) {
 
 /// Has the user name a new group of projects, in the list.
 pub fn new_group(cx: &mut App) {
-    with_window(cx, |this, window, cx| this.sidebar.update(cx, |list, cx| list.new_group(None, None, window, cx)));
+    with_window(cx, |this, window, cx| this.sidebar.update(cx, |list, cx| list.new_group(None, None, &Machine::Local, window, cx)));
 }
 
 /// Puts the project at `root` above or `below` another one in the list.

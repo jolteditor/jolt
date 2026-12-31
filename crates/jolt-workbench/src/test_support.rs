@@ -41,7 +41,10 @@ pub(crate) fn hash(number: usize) -> String {
 
 /// Runs git in a folder and gives what it printed.
 pub(crate) fn git(folder: &MachinePath, args: &[&str]) -> String {
-    let output = std::process::Command::new("git").current_dir(folder.as_local().unwrap()).args(args).output().expect("git runs");
+    let mut command = std::process::Command::new("git");
+    // Its own work in the background would change the files of a repository while a test copies it.
+    command.current_dir(folder.as_local().unwrap()).args(["-c", "maintenance.auto=false"]).args(args);
+    let output = command.output().expect("git runs");
     assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
     String::from_utf8_lossy(&output.stdout).trim_end().to_owned()
 }

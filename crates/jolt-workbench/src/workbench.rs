@@ -31,6 +31,7 @@ use crate::files;
 use crate::project_files::ProjectFiles;
 use crate::tab_navigation::TabStep;
 use crate::workers;
+use crate::workers::servers::Standing;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -92,6 +93,7 @@ mod comparing_branches;
 mod content_tabs;
 mod custom_layouts;
 pub(crate) mod customizing;
+mod cut_off;
 mod docked_areas;
 mod docking;
 mod file_actions;
@@ -156,6 +158,10 @@ pub struct Workbench {
     _file_watcher: Entity<crate::file_watcher::FileWatcher>,
     /// What changed while the settings said not to look.
     held_changes: crate::file_watcher::Changes,
+    /// Whether there was a connection to the project's computer since it was opened.
+    was_connected: bool,
+    /// Counts the seconds until Jolt tries to connect again, while nothing else shows.
+    waiting: Option<Task<()>>,
     toolbar: MainToolbarModel,
     /// The requests for its branch.
     branch_reads: crate::workers::Order,
@@ -510,6 +516,11 @@ impl Workbench {
         .detach();
         // `AnalysisIgnoreDefaultsListener`.
         cx.observe_global::<jolt_settings::default_exclusions::DefaultExclusions>(|this, cx| this.exclusions_changed(cx)).detach();
+        cx.observe_global::<crate::workers::servers::Servers>(|this, cx| {
+            this.note_connection(cx);
+            cx.notify();
+        })
+        .detach();
         cx.observe_global_in::<crate::workers::NewSession>(window, |this, window, cx| this.worker_began_anew(window, cx)).detach();
         let usage_views = cx.new(|cx| UsageViews::new(root.clone(), editors.downgrade(), cx));
         cx.observe(&usage_views, |_, _, cx| cx.notify()).detach();
@@ -747,10 +758,13 @@ impl Workbench {
             can_paste_files: false,
             clipboard_check: Task::ready(()),
             sidebar,
+            was_connected: crate::workers::servers::is_connected(&root.machine(), cx),
+            waiting: None,
             toolbar: MainToolbarModel {
                 // The branch beside it tells which worktree it is.
                 project_name: main.as_deref().map_or(project_name, crate::project_sidebar::name_of),
                 branch: None,
+                server: None,
                 branch_place: Default::default(),
                 stored_color: main_toolbar::stored_color_index(main.as_deref().unwrap_or(&root)),
                 file: None,
@@ -1147,6 +1161,15 @@ impl Workbench {
             // `GitToolbarWidgetAction`: the Branches popup.
             ToolbarWidget::Vcs if self.trusted => self.show_branches_popup_under(bounds, window, cx),
             ToolbarWidget::Vcs => self.ask_whether_trusted(false, window, cx),
+            ToolbarWidget::Server => {
+                let machine = self.root.machine();
+                match Standing::of(&machine, cx) {
+                    Standing::Refused { .. } => {
+                        crate::connection_popup::show(&machine, Some(gpui::point(bounds.left(), bounds.bottom())), window, cx);
+                    }
+                    _ => crate::workers::connect(&machine, cx),
+                }
+            }
             ToolbarWidget::MainMenu => self.menu_bar.update(cx, |menu, cx| menu.toggle(window, cx)),
             ToolbarWidget::Settings => self.show_settings_entry_point(bounds, window, cx),
             ToolbarWidget::MoreToolWindows => self.show_more_tool_windows(window, cx),
@@ -4636,6 +4659,7 @@ impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The toolbar says where it is, if it shows.
         self.toolbar.branch_place.set(None);
+        let waiting = self.render_waiting(cx);
         // `ProblemsView.createListener`: docked at a side, its parts are above each other.
         let at_side = self.tool_windows.iter().any(|tool| tool.id == layout::PROBLEMS && tool.anchor != Anchor::Bottom);
         self.problems_view.update(cx, |view, cx| view.set_vertical(at_side, cx));
@@ -4664,6 +4688,7 @@ impl Render for Workbench {
         let full_paths = frame_options::options(cx).full_path_in_title;
         let options_changed = self.shows_full_paths != full_paths;
         self.shows_full_paths = full_paths;
+        self.toolbar.server = self.server_widget(cx);
         self.toolbar.file = self.editors.read(cx).file_widget(full_paths, cx);
         self.toolbar.gradient = frame_options::options(cx).project_colors_in_toolbar && !self.is_scratch();
         // The Branches popup tells when it has closed.
@@ -4933,34 +4958,37 @@ impl Render for Workbench {
             }))
             .child(project_sidebar::beside_list(
                 self.sidebar.clone(),
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .children(self.top_nav_bar(cx).map(|bar| bar.opacity(opacity)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_h_0()
-                            .pb(bottom_gap)
-                            .when(left_stripe.is_none(), |row| row.pl(left_side - project_sidebar::width(cx)))
-                            .when(right_stripe.is_none(), |row| row.pr(right_side))
-                            .children(left_stripe)
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(docked)
-                                    // The balloons, at the bottom right of the tool window pane.
-                                    .child(self.notifications.clone()),
-                            )
-                            .children(right_stripe),
-                    )
-                    .children(status_bar),
+                waiting.unwrap_or_else(|| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .children(self.top_nav_bar(cx).map(|bar| bar.opacity(opacity)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_1()
+                                .min_h_0()
+                                .pb(bottom_gap)
+                                .when(left_stripe.is_none(), |row| row.pl(left_side - project_sidebar::width(cx)))
+                                .when(right_stripe.is_none(), |row| row.pr(right_side))
+                                .children(left_stripe)
+                                .child(
+                                    div()
+                                        .relative()
+                                        .flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(docked)
+                                        // The balloons, at the bottom right of the tool window pane.
+                                        .child(self.notifications.clone()),
+                                )
+                                .children(right_stripe),
+                        )
+                        .children(status_bar)
+                        .into_any_element()
+                }),
                 cx,
             ))
             .children(self.render_stripe_drag_overlay(window, cx))

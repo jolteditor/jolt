@@ -36,3 +36,18 @@ pub struct MachineSpace {
     pub used: u64,
     pub total: u64,
 }
+
+/// Describes the computer, and the user whom the worker runs as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DescribeMachine {}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MachineDescription {
+    pub user: String,
+    pub host: String,
+    /// With its version, such as `Ubuntu 26.04`.
+    pub system: String,
+    pub home: Option<WorkerPath>,
+    /// `/`, or the drives of Windows.
+    pub roots: Vec<WorkerPath>,
+}

@@ -2079,6 +2079,45 @@ What the window shows without a project in front (`no_project.rs`), where Intell
   In Windows 11 and Ubuntu the bars, the table before the first project and with worktrees, and the links of the Changes column.
 - **Not checked:** dropping a real folder on macOS; popups with real focus on the Mac's screen.
 
+#### Projects on a server
+
+Jolt's own (`project_sidebar/servers.rs`, `connect_dialog.rs`, `open_folder_dialog.rs`, `workbench/cut_off.rs`). [remote.md](remote.md)
+says how it works below that. The servers are Linux on x64 and arm64.
+
+- **Works:**
+  - The + menu of the list has Connect to a Machine…. The dialog takes a host, `user@host` or a name of `~/.ssh/config`, whose hosts it
+    lists, each also with `:port`, and has a check box to forward the SSH agent. It uses the computer's `ssh` with its configuration, keys and agent.
+  - The dialog shows the host key's fingerprint, and asks for passwords, passphrases and codes. For a server that Jolt connects
+    to by itself, a dialog comes up with only the question.
+  - Jolt copies its worker to the server at the first connection and shows how much of it is there.
+  - The list has the servers below this computer, each with its projects and groups. Beside the name is "SSH", "Not connected",
+    "Connecting…", "No connection" or "Cannot connect". In trouble a line says when Jolt tries again, with Try Now, or what is wrong, with
+    Details, and the projects are gray. The folded list has a dot at the server's icon.
+  - A server's menu: Open Folder…, New Group, Connect or Disconnect, Edit Connection…, Remove from the List…. Disconnect saves and closes
+    its projects. Removing deletes nothing on the server.
+  - A click on a server opens its home: user, host and system, or what is wrong with the connection, and the table of its projects.
+  - Open Folder on a Machine… shows the folders in columns, with an icon for repositories. Left and Right go between the columns, a
+    double click or Enter opens. The path can be typed, Tab completes it, and one that doesn't exist has a red outline. New Folder…
+    makes a folder in the selected one.
+  - A dropped connection is taken up again without a restart. Files can be edited for 30 seconds, then they are read-only, with a banner
+    over the editor and the lock in the status bar. Unsaved text stays and is saved after that. The toolbar has the server's name in the
+    color of the trouble; a click tries again or shows the details.
+  - Before the first connection a page in place of the tool windows and editors says that Jolt connects, or why it can't, with Try Again
+    and Edit Connection….
+- **Missing:**
+  - Reveal in Finder, Open In and dropping files. They do nothing for a server's files.
+  - Cloning to a server, and typed paths in Clone Repository, Find in Files, Move and Copy: they are taken as paths of this computer.
+  - Scratch files of a server, and moving projects between groups of different machines.
+  - Renaming a server, as its name is part of the paths of its projects.
+  - The table's "Last used elsewhere" on the page without a connection, and the bars for memory and disk on a server's home.
+  - The branch and the last change of a repository in the folder dialog.
+  - Clicking the lock in the status bar without a connection does nothing, and its tooltip doesn't say why.
+  - Projects on Windows and macOS servers.
+- **Checked on screen:** all of the above in dark, with an Ubuntu 26.04 server on arm64 over SSH with a key, and with connections that
+  `ssh` refuses or that drop.
+- **Not checked:** passwords and codes with a real server, the light theme, the UI on Windows and Linux, and on a server: commits, search,
+  worktrees and other language servers than rust-analyzer.
+
 #### Clone Repository
 
 Jolt's own dialog and screen (`clone_dialog.rs`, `cloning.rs`, `no_project.rs`); the git command and the shares of its steps in the

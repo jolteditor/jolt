@@ -50,11 +50,22 @@ pub(crate) struct ReadonlyStatusHandler {
     area: WeakEntity<EditorArea>,
     /// The open files that can't be written.
     protected: Rc<RefCell<HashSet<MachinePathBuf>>>,
+    /// Whether none of the project's server can, as there is no connection to it.
+    cut_off: Rc<Cell<bool>>,
 }
 
 impl ReadonlyStatusHandler {
-    pub fn new(root: &MachinePath, area: WeakEntity<EditorArea>, protected: Rc<RefCell<HashSet<MachinePathBuf>>>) -> Self {
-        Self { root: root.to_owned(), area, protected }
+    pub fn new(
+        root: &MachinePath,
+        area: WeakEntity<EditorArea>,
+        protected: Rc<RefCell<HashSet<MachinePathBuf>>>,
+        cut_off: Rc<Cell<bool>>,
+    ) -> Self {
+        Self { root: root.to_owned(), area, protected, cut_off }
+    }
+
+    fn is_cut_off(&self, path: &MachinePath) -> bool {
+        self.cut_off.get() && path.machine() == self.root.machine()
     }
 
     pub fn of(area: &Entity<EditorArea>, cx: &App) -> Self {
@@ -71,6 +82,9 @@ impl ReadonlyStatusHandler {
         window: &mut Window,
         cx: &mut Context<T>,
     ) {
+        if paths.iter().any(|path| self.is_cut_off(path)) {
+            return then(this, Err("Files are read-only while disconnected.".to_owned()), window, cx);
+        }
         let (handler, kinds) = (self.clone(), Kinds::read(&self.root, paths.clone(), cx));
         workers::detach(workers::then_in(kinds, this, window, cx, move |this, kinds, window, cx| {
             let protected = kinds.protected(&paths);
@@ -237,7 +251,7 @@ pub(crate) struct FileAccess {
 
 impl WriteAccess for FileAccess {
     fn is_writable(&self) -> bool {
-        !self.handler.protected.borrow().contains(&self.path)
+        !self.handler.protected.borrow().contains(&self.path) && !self.handler.is_cut_off(&self.path)
     }
 
     fn ask(&self, editor: Entity<Editor>, window: &mut Window, cx: &mut App) {
