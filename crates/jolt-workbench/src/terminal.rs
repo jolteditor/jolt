@@ -10,6 +10,7 @@ mod keys;
 mod palette;
 mod rows;
 mod scrolling;
+mod search;
 mod selection;
 mod view;
 
@@ -37,6 +38,9 @@ pub(crate) enum TerminalViewsEvent {
     /// Ask whether to close a tab whose shell runs a program.
     AskToClose(Entity<TerminalView>),
     ContextMenu(Entity<TerminalView>, gpui::Point<gpui::Pixels>),
+    /// Ask for a new name of a tab.
+    Rename(usize),
+    FocusEditor,
 }
 
 pub(crate) struct TerminalViews {
@@ -74,7 +78,7 @@ impl TerminalViews {
                     return;
                 }
                 for terminal in terminals {
-                    this.add(Source::Running(terminal.id), window, cx);
+                    this.add(Source::Running(terminal.id), Some(terminal.name).filter(|name| !name.is_empty()), window, cx);
                 }
                 this.contents.selected = 0;
                 if this.is_shown {
@@ -91,21 +95,21 @@ impl TerminalViews {
     pub fn shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.is_shown = true;
         if self.is_restored && self.contents.tabs.is_empty() {
-            self.new_tab(window, cx);
+            self.new_tab(None, window, cx);
         }
     }
 
-    /// `createNewTab`.
-    pub fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.add(Source::New, window, cx);
+    /// `createNewTab`. The shell starts in `folder` or the folder of that file, or else in the project's.
+    pub fn new_tab(&mut self, folder: Option<MachinePathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.add(Source::New(folder.unwrap_or_else(|| self.root.clone())), None, window, cx);
         cx.emit(TerminalViewsEvent::Focus);
     }
 
-    fn add(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
+    fn add(&mut self, source: Source, name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.root.clone();
         let view = cx.new(|cx| TerminalView::new(&root, source, window, cx));
         let events = cx.subscribe_in(&view, window, Self::view_event);
-        let title = self.unique_name(cx);
+        let title = name.map_or_else(|| self.unique_name(cx), SharedString::from);
         self.contents.push(Content { view, title, pinned: false, _events: events });
         cx.notify();
     }
@@ -127,10 +131,39 @@ impl TerminalViews {
         let Some(index) = self.contents.position(view) else { return };
         match event {
             TerminalEvent::Exited => self.close_now(index, cx),
-            TerminalEvent::NewTab => self.new_tab(window, cx),
+            TerminalEvent::NewTab => self.new_tab(None, window, cx),
+            TerminalEvent::Renamed => {
+                if let Some(name) = view.read(cx).name() {
+                    self.contents.tabs[index].title = name.to_owned().into();
+                    cx.notify();
+                }
+            }
+            TerminalEvent::Perform("move-left") => self.move_tab(index, index.checked_sub(1), cx),
+            TerminalEvent::Perform("move-right") => self.move_tab(index, Some(index + 1), cx),
+            TerminalEvent::Perform("rename") => cx.emit(TerminalViewsEvent::Rename(index)),
+            TerminalEvent::Perform(_) => cx.emit(TerminalViewsEvent::FocusEditor),
             TerminalEvent::Close => self.close(index, cx),
             TerminalEvent::ContextMenu(position) => cx.emit(TerminalViewsEvent::ContextMenu(view.clone(), *position)),
         }
+    }
+
+    /// `MoveTerminalToolwindowTabLeftRightAction`: a tab changes places with the one beside it.
+    fn move_tab(&mut self, from: usize, to: Option<usize>, cx: &mut Context<Self>) {
+        let Some(to) = to.filter(|to| *to < self.contents.tabs.len()) else { return };
+        self.contents.tabs.swap(from, to);
+        if self.contents.selected == from {
+            self.contents.selected = to;
+        } else if self.contents.selected == to {
+            self.contents.selected = from;
+        }
+        cx.notify();
+    }
+
+    pub fn rename(&mut self, view: &Entity<TerminalView>, name: String, cx: &mut Context<Self>) {
+        let Some(index) = self.contents.position(view) else { return };
+        self.contents.tabs[index].title = name.clone().into();
+        view.update(cx, |view, _| view.rename(name));
+        cx.notify();
     }
 
     /// Closes a tab and ends its programs.
@@ -162,6 +195,10 @@ impl ContentManager for TerminalViews {
 
     fn emptied(&mut self, cx: &mut Context<Self>) {
         cx.emit(TerminalViewsEvent::Hide);
+    }
+
+    fn has_pins(&self) -> bool {
+        false
     }
 
     /// `TerminalTabCloseListenerImpl.shouldConfirmClosing`.

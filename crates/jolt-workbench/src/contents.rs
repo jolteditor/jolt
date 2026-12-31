@@ -62,6 +62,10 @@ pub(crate) trait ContentManager: Sized + 'static {
     fn closed(&mut self, _: Content<Self::View>, _: &mut Context<Self>) {}
     /// The last tab was closed: the tool window goes.
     fn emptied(&mut self, cx: &mut Context<Self>);
+    /// `Content.isPinnable`.
+    fn has_pins(&self) -> bool {
+        true
+    }
     /// Whether an only tab is drawn as nothing but its text (`SIMPLIFIED_TAB_RENDERING_KEY`).
     fn simplifies_only_tab(&self) -> bool {
         false

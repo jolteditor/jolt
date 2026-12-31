@@ -88,6 +88,11 @@ impl Search {
         self.search(document, None, false, limit)
     }
 
+    /// The matches within a line, in bytes, without empty ones.
+    pub fn find_in_line<'a>(&'a self, line: &'a str) -> impl Iterator<Item = (usize, usize)> + 'a {
+        self.regex.find_iter(line).filter(|found| !found.is_empty()).map(|found| (found.start(), found.end()))
+    }
+
     /// The matches inside `area`'s character ranges (`SearchResults.findInRange` over a `SearchArea`), or in the
     /// whole text. An empty match the search has just moved up to is there twice, as in IntelliJ.
     pub fn find_within(&self, document: &Document, area: Option<&[(usize, usize)]>) -> Vec<(usize, usize)> {

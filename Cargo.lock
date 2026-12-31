@@ -3876,6 +3876,7 @@ dependencies = [
  "jolt-text",
  "jolt-util",
  "jolt-vcs-log",
+ "libc",
  "log",
  "notify",
  "regex",

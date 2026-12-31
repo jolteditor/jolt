@@ -64,6 +64,8 @@ pub struct Style {
     /// `updateIconsLayout` sizes the panel with both buttons when their visibility changes, and
     /// with the buttons it holds on any other call.
     pub reserve_clear: bool,
+    /// It has the button for a new line (`SearchReplaceComponent.withNewLineButton`).
+    pub new_line: bool,
 }
 
 /// The rows a field shows, and the scroll bars it needs.
@@ -240,7 +242,8 @@ impl SearchTextArea {
     pub fn icons_width(style: Style, clear: bool, extras: usize) -> f32 {
         let clear = if clear || style.reserve_clear { BUTTON } else { 0. };
         let grid = if extras == 0 { 0. } else { extras as f32 * BUTTON + (extras - 1) as f32 * EXTRA_GAP + EXTRA_RIGHT };
-        clear + BUTTON + ICONS_RIGHT + grid
+        let new_line = if style.new_line { BUTTON } else { 0. };
+        clear + new_line + ICONS_RIGHT + grid
     }
 
     /// The field's preferred width (`BorderLayout`): the border, the history button's wrapper,
@@ -390,7 +393,7 @@ impl RenderOnce for SearchTextArea {
                     .top(px(frame.top + icons_top))
                     .flex()
                     .children(clear_slot)
-                    .child(self.new_line)
+                    .children(style.new_line.then_some(self.new_line))
                     .child(div().w(px(ICONS_RIGHT)))
                     .child(extras),
             )

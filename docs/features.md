@@ -6350,14 +6350,18 @@ this computer and on servers (`crates/jolt-workbench/src/terminal`).
     from the server when they are shown.
   - Selecting by dragging, words, lines and everything. Copy, Paste, Paste from History, Clear Terminal, the context menu.
   - Copying with OSC 52, the bell, pasting as one text where the shell supports it.
+  - Find with Match Case and Regex, in the screen and all of the scrollback, by the terminal's process. New output is searched as it
+    arrives. Find Next and Find Previous, also with the focus in the terminal. Switching to or from the alternate screen ends the search.
+  - Rename Session. The name is stored by the terminal's process, so it is kept after a restart of Jolt and on other computers.
+  - Open In | Terminal for files and folders; Move Tab Left and Right and Switch Focus to Editor (Find Action, no default shortcuts).
 - **Checked** against the reference, light and dark: a sample of colors, styles, wrapped lines, box drawing and wide characters, pixel by
-  pixel but for the edges of letters. In Jolt only: vim, `yes`, resizing, scrolling, selecting, the menu, the question, restarting Jolt
+  pixel but for the edges of letters; the search box (identical), the matches, the popup of Rename Session, the entries of the tab's menu
+  and of Open In. In Jolt only: searching 3,000 lines, options, a wrong pattern, more matches than the limit, a narrow panel; vim, `yes`, resizing, scrolling, selecting, the menu, the question, restarting Jolt
   with several terminals, native key events. By tests on macOS and Linux: the worker's side with `sh`.
 - **Differs from IntelliJ:** struck-through, curly, double and dotted lines are drawn, where IntelliJ draws none or a plain one; hidden text is
   hidden; after the tool window got higher, older lines fill it, where IntelliJ leaves empty space.
 - **Missing:**
-  - Find and Rename Session.
-  - The chevron with other shells; splitting; moving tabs, also into the editor; Switch Focus to Editor.
+  - The chevron with other shells; splitting; opening a terminal as an editor tab.
   - Shell integration: the lines between commands, the running command as the tab's name, completion. Titles that programs set.
   - Links; dropping files; rectangular selection; moving the cursor by a click; typing on slow connections.
   - The settings page. Its defaults are used. Copy on selection and Option as Meta are off.

@@ -3,8 +3,9 @@
 use std::ops::Range;
 
 use jolt_terminal::{
-    CellRun, CellSize, CellStyle, Change, Color, Colors, Cursor, CursorLook, CursorShape, Extent, Key, KeyAction, KeyEvent, Line,
-    Modifiers, MouseAction, MouseButton, MouseEvent, MouseTracking, Moved, Progress, Rgb, Size, State, Underline, Update,
+    CellRun, CellSize, CellStyle, Change, Color, Colors, Cursor, CursorLook, CursorShape, Extent, Found, FoundPart, Key, KeyAction,
+    KeyEvent, Line, Match, Modifiers, MouseAction, MouseButton, MouseEvent, MouseTracking, Moved, Progress, Query, Rgb, Size, State,
+    Underline, Update,
 };
 
 use super::{Field, NOT_KNOWN, Unknown, read};
@@ -17,13 +18,17 @@ use crate::wire;
 messages! {
     StartTerminal = StartTerminal { project, folder, size, look, scrollback_bytes }
     ListTerminals = ListTerminals { project }
-    TerminalInfo = TerminalInfo { id, project, folder, started_at }
+    TerminalInfo = TerminalInfo { id, project, folder, started_at, name }
     ShowTerminal = ShowTerminal { id }
     StopTerminal = StopTerminal { id }
     Extent = TerminalExtent { first, top, rows_above, end }
     Cursor = TerminalCursor { column, row, is_visible }
     Moved = TerminalLinesMoved { from, to, count }
-    Update = TerminalUpdate { state, extent, cursor, skipped, moved, changes }
+    Update = TerminalUpdate { state, extent, cursor, skipped, moved, changes, found }
+    Found = TerminalFound { query, is_invalid, parts, is_complete }
+    FoundPart = TerminalFoundPart { lines, matches }
+    Match = TerminalMatch { line, start, end }
+    Query = TerminalQuery { number, text, is_case_sensitive, is_regex }
     MouseEvent = TerminalMouseEvent { action, button, column, row, modifiers }
 }
 
@@ -113,6 +118,7 @@ impl Field<wire::TerminalState> for State {
             wheel_is_arrows: self.wheel_is_arrows,
             hides_typing: self.hides_typing,
             runs_program: self.runs_program,
+            name: self.name,
         }
     }
 
@@ -128,6 +134,7 @@ impl Field<wire::TerminalState> for State {
             wheel_is_arrows: wire.wheel_is_arrows,
             hides_typing: wire.hides_typing,
             runs_program: wire.runs_program,
+            name: wire.name,
         })
     }
 }
@@ -379,6 +386,8 @@ impl Field<wire::TerminalInput> for TerminalInput {
             Self::WantLines(lines) => Kind::WantLines(range(lines)),
             Self::Updated => Kind::Updated(wire::Nothing {}),
             Self::Clear => Kind::Clear(wire::Nothing {}),
+            Self::Search(query) => Kind::Search(query.into_wire()),
+            Self::Rename(name) => Kind::Rename(name),
         };
         wire::TerminalInput { kind: Some(kind) }
     }
@@ -395,6 +404,8 @@ impl Field<wire::TerminalInput> for TerminalInput {
             Kind::WantLines(lines) => Self::WantLines(lines.start..lines.end),
             Kind::Updated(wire::Nothing {}) => Self::Updated,
             Kind::Clear(wire::Nothing {}) => Self::Clear,
+            Kind::Search(query) => Self::Search(Field::from_wire(query)?),
+            Kind::Rename(name) => Self::Rename(name),
         })
     }
 }
@@ -458,6 +469,12 @@ mod tests {
                 Change { number: 0, start: 1, end: 2, middle: line },
                 Change { number: 8, start: 0, end: 0, middle: Line::default() },
             ],
+            found: Some(Found {
+                query: 3,
+                is_invalid: true,
+                parts: vec![FoundPart { lines: 4..9, matches: vec![Match { line: 5, start: 1, end: 7 }] }],
+                is_complete: true,
+            }),
         };
         for output in [
             TerminalOutput::Update(Box::new(update)),
@@ -476,6 +493,8 @@ mod tests {
             TerminalInput::Resize(TerminalSize { screen: Size { columns: 80, rows: 24 }, cell: CellSize { width: 8, height: 16 } }),
             TerminalInput::Look(TerminalLook { colors, cursor: CursorLook { shape: CursorShape::Bar, blinks: true } }),
             TerminalInput::WantLines(3..5),
+            TerminalInput::Search(Query { number: 1, text: "a".into(), is_case_sensitive: true, is_regex: false }),
+            TerminalInput::Rename("build".into()),
         ] {
             assert_eq!(TerminalInput::decoded(&input.clone().encoded()), Some(input));
         }

@@ -22,6 +22,32 @@ message TerminalUpdate {
   // Applied before `changes`, all at once.
   repeated TerminalLinesMoved moved = 5;
   repeated TerminalLineChange changes = 6;
+  TerminalFound found = 7;
+}
+
+// Matches found since the previous update.
+message TerminalFound {
+  // The number of the TerminalQuery.
+  uint32 query = 1;
+  // The text isn't a valid regular expression.
+  bool is_invalid = 2;
+  // Applied in order.
+  repeated TerminalFoundPart parts = 3;
+  // All lines have been searched, or enough for the limit of matches.
+  bool is_complete = 4;
+}
+
+// All matches in a range of lines. They replace earlier ones in it.
+message TerminalFoundPart {
+  TerminalLineRange lines = 1;
+  repeated TerminalMatch matches = 2;
+}
+
+message TerminalMatch {
+  uint64 line = 1;
+  // In bytes of the line's text.
+  uint64 start = 2;
+  uint64 end = 3;
 }
 
 message TerminalState {
@@ -39,6 +65,8 @@ message TerminalState {
   bool hides_typing = 9;
   // The shell runs a program in the foreground.
   bool runs_program = 10;
+  // The name that the user gave the terminal.
+  string name = 11;
 }
 
 enum TerminalCursorShape {

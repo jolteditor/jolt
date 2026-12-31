@@ -191,6 +191,7 @@ com.intellij.platform.vcs.impl.icons.PlatformVcsImplIcons.Shelve=new/stash.svg
 com.intellij.platform.vcs.impl.icons.PlatformVcsImplIcons.Stash=new/stash.svg
 com.intellij.vcs.git.icons.GitIcons.PullRequestOpen=pullRequestOpen.svg
 com.intellij.vcs.git.icons.GitIcons.Worktree=worktree.svg
+com.intellij.terminal.icons.TerminalIcons.OpenTerminal_13x13=expui/toolwindow/terminal.svg
 DvcsImplIcons.CherryPick=new/cherryPick.svg
 org.intellij.plugins.markdown.MarkdownIcons.EditorActions.Bold=expui/editorActions/bold.svg
 org.intellij.plugins.markdown.MarkdownIcons.EditorActions.BulletList=expui/editorActions/bulletList.svg

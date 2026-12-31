@@ -8,6 +8,8 @@ mod process;
 #[cfg(unix)]
 mod pty;
 #[cfg(unix)]
+mod searching;
+#[cfg(unix)]
 mod shell;
 #[cfg(unix)]
 mod unix;

@@ -263,6 +263,8 @@ pub struct Workbench {
     /// The tool windows' notification balloon, and the stripe buttons it points at, by tool window.
     tool_window_balloon: Entity<ToolWindowBalloon>,
     scale_indicator: Entity<ide_zoom::ScaleIndicator>,
+    /// The popup that renames a tab, and the window that it shows in.
+    rename_popup: Option<(gpui::WindowId, Entity<jolt_ui::rename_popup::RenamePopup>)>,
     got_it_tooltips: Entity<jolt_ui::got_it_tooltip::GotItTooltips>,
     /// The Find tool window's tabs.
     usage_views: Entity<UsageViews>,
@@ -615,6 +617,7 @@ impl Workbench {
         let tab_menu = cx.subscribe_in(&editors, window, |this, _, event: &crate::editor_area::EditorAreaEvent, window, cx| match event {
             crate::editor_area::EditorAreaEvent::VcsChanged => this.refresh_vcs(cx),
             crate::editor_area::EditorAreaEvent::UnsavedChanged => this.commit_view.update(cx, |view, cx| view.refresh(cx)),
+            crate::editor_area::EditorAreaEvent::OpenInTerminal(path) => this.open_in_terminal(path, window, cx),
             crate::editor_area::EditorAreaEvent::SelectInProject(folder) => this.select_in_project(folder, window, cx),
             crate::editor_area::EditorAreaEvent::FilesChanged(events) => {
                 this.project_view.update(cx, |view, cx| view.refresh(cx));
@@ -844,6 +847,7 @@ impl Workbench {
             has_saved: false,
             tool_window_balloon,
             scale_indicator: cx.new(|_| ide_zoom::ScaleIndicator::default()),
+            rename_popup: None,
             got_it_tooltips: cx.new(|cx| jolt_ui::got_it_tooltip::GotItTooltips::new(window, cx)),
             usage_views,
             hierarchy_views,
@@ -2505,6 +2509,10 @@ impl Workbench {
         if let ToolMenu::Tab(index) = kind {
             items.extend(self.tab_entries(tool, index, cx));
         }
+        // `CLEANED_TOOL_WINDOW_CONTEXT_MENUS`: only the tab's own.
+        if tool == layout::TERMINAL && matches!(kind, ToolMenu::Tab(_) | ToolMenu::Header) {
+            return (!items.is_empty()).then_some(items);
+        }
         // `GearActionGroup`: the tool window's own gear actions first (`additionalGearActions`).
         let additional = match tool {
             layout::PROJECT => self.project_view.read(cx).options(cx),
@@ -2577,8 +2585,9 @@ impl Workbench {
         items.push(MenuEntry::Item(resize));
         items.push(MenuEntry::Separator);
         items.push(MenuEntry::Item(MenuItem::new("RemoveStripeButton", "Remove from Sidebar")));
-        // `createPopupGroup(isGearPopup)`: Hide in the header's and tabs' menus, not the gear's.
-        if kind != ToolMenu::Gear {
+        // `createPopupGroup(isGearPopup)`: Hide in the header's and tabs' menus, not the gear's, unless the others have no such
+        // entries (`CLEANED_TOOL_WINDOW_CONTEXT_MENUS`).
+        if kind != ToolMenu::Gear || tool == layout::TERMINAL {
             items.push(MenuEntry::Separator);
             let mut hide = MenuItem::new("HideAction", "Hide");
             hide.shortcut = ActionShortcuts::text("HideActiveWindow", cx);
@@ -3258,6 +3267,7 @@ impl Workbench {
                 self.commit_view.update(cx, |view, cx| view.refresh(cx));
             }
             "RevealIn" => context_menus::reveal(&context.path, cx),
+            context_menus::OPEN_IN_TERMINAL => self.open_in_terminal(&context.path, window, cx),
             "OpenInAssociatedApplication" => context_menus::open_in_associated_application(&context.path, cx),
             // `CompareWithTheSameVersionAction`: the file against its last committed revision.
             "Compare.SameVersion" => {
@@ -4327,7 +4337,7 @@ impl Workbench {
                                     ActionButton::new("terminal-new-tab", general::ADD)
                                         .action("Terminal.NewTab", Some(TOOLWINDOW_TITLE))
                                         .on_click(cx.listener(|this, _, window, cx| {
-                                            this.terminals.update(cx, |terminals, cx| terminals.new_tab(window, cx));
+                                            this.terminals.update(cx, |terminals, cx| terminals.new_tab(None, window, cx));
                                         })),
                                 ),
                         )
@@ -5032,6 +5042,7 @@ impl Render for Workbench {
             .children(self.render_stripe_drag_overlay(window, cx))
             .child(self.process_balloons.clone())
             .child(self.scale_indicator.clone())
+            .children(self.rename_popup_in(window))
             .child(self.got_it_tooltips.clone())
             .children(self.context_menu.render(window))
             .child(self.menu_bar.clone())

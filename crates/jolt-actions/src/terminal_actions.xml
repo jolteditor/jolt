@@ -55,6 +55,15 @@
       <override-text place="GoToAction"/>
       <keyboard-shortcut first-keystroke="shift PAGE_DOWN" keymap="$default"/>
     </action>
+    <action id="Terminal.MoveToolWindowTabLeft" class="org.jetbrains.plugins.terminal.action.MoveTerminalToolWindowTabLeftAction"/>
+    <action id="Terminal.MoveToolWindowTabRight" class="org.jetbrains.plugins.terminal.action.MoveTerminalToolWindowTabRightAction"/>
+    <action id="Terminal.SwitchFocusToEditor" class="org.jetbrains.plugins.terminal.action.TerminalMoveFocusToEditorAction"/>
+    <action id="Terminal.OpenInReworkedTerminal" class="com.intellij.terminal.frontend.action.RevealFileInReworkedTerminalAction"
+            icon="com.intellij.terminal.icons.TerminalIcons.OpenTerminal_13x13">
+      <add-to-group group-id="RevealGroup" anchor="last"/>
+      <override-text place="RevealInPopup"/>
+    </action>
+    <action id="Terminal.RenameSession" class="com.intellij.terminal.frontend.action.TerminalRenameTabAction"/>
     <group id="TerminalToolwindowActionGroup">
       <action id="Terminal.NewTab" class="com.intellij.terminal.frontend.action.TerminalNewTabAction">
         <keyboard-shortcut first-keystroke="control shift T" keymap="$default"/>

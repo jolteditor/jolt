@@ -135,6 +135,7 @@ pub const PAGES: &[Page] = &[
     page!("balloons", "Balloons", POPUPS, ["balloon", "tool_window_balloon", "label_balloon"], balloons::balloons),
     page!("action-info", "Presentation popups", POPUPS, ["action_info_popup"], popups::action_info),
     page!("got-it", "Got It tooltips", POPUPS, ["got_it_tooltip"], got_it::got_it),
+    page!("rename-popup", "Rename popup", POPUPS, ["rename_popup"], balloons::rename_popup),
     page!("notifications", "Notifications", POPUPS, ["notification_balloon"], balloons::notifications),
     page!("dialogs", "Dialogs", DIALOGS, ["dialog", "alert_dialog", "input_dialog", "progress_dialog", "window_header"], dialogs::dialogs),
     page!("wizard", "Dialogs with steps", DIALOGS, ["wizard"], dialogs::wizard),

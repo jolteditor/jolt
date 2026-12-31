@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::{Cursor, CursorLook, Line, MouseTracking, Progress, Size};
+use crate::{Cursor, CursorLook, Found, Line, MouseTracking, Progress, Size};
 
 /// The number of scrollback lines sent without a request.
 const LINES_ABOVE: u64 = 1000;
@@ -22,6 +22,8 @@ pub struct State {
     /// The alternate screen is active, as in vim and less. Its lines are numbered from 0, and it has no scrollback.
     pub is_alternate: bool,
     pub title: String,
+    /// The name that the user gave the terminal, or an empty one.
+    pub name: String,
     pub progress: Option<Progress>,
     pub cursor: CursorLook,
     /// Mouse events requested by the program.
@@ -71,6 +73,8 @@ pub struct Update {
     /// Applied before `changes`, all at once.
     pub moved: Vec<Moved>,
     pub changes: Vec<Change>,
+    /// Results of the client's search. `Shown` doesn't have them.
+    pub found: Option<Found>,
 }
 
 /// Copies `count` lines, with their contents before the update.

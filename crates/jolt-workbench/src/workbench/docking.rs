@@ -71,12 +71,13 @@ impl Render for Detached {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tool = self.tool;
         // The workbench's menus open from this window as well.
-        let (decorator, menu, title) = self
+        let (decorator, menu, rename_popup, title) = self
             .owner
             .update(cx, |workbench, cx| {
                 let tw = workbench.tool_windows.iter().find(|tw| tw.id == tool).cloned();
                 let title = tw.as_ref().map(|tw| tw.title.clone()).unwrap_or_default();
-                (tw.map(|tw| workbench.render_tool_window(&tw, window, cx)), workbench.context_menu.render(window), title)
+                let decorator = tw.map(|tw| workbench.render_tool_window(&tw, window, cx));
+                (decorator, workbench.context_menu.render(window), workbench.rename_popup_in(window), title)
             })
             .unwrap_or_default();
         let blocker = jolt_ui::dialog::input_blocker(window, cx);
@@ -127,6 +128,7 @@ impl Render for Detached {
             .when(title.is_some(), |frame| jolt_ui::window_header::bordered(frame, window, cx))
             .children(title)
             .child(content)
+            .children(rename_popup)
             .children(menu)
             .children(blocker)
             .children(resize)

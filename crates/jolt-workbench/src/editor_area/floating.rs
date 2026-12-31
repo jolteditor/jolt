@@ -53,6 +53,7 @@ impl Satellite {
                 | "GotoCustomRegion"
                 | "PasteMultiple"
                 | "RevealIn"
+                | crate::context_menus::OPEN_IN_TERMINAL
                 | crate::file_path_popup::ACTION
                 | "OpenInAssociatedApplication"
                 | "CopyReference"
@@ -242,6 +243,7 @@ impl EditorArea {
                 | "PinActiveEditorTab"
                 | "ConfigureEditorTabs"
                 | "RevealIn"
+                | crate::context_menus::OPEN_IN_TERMINAL
                 | crate::file_path_popup::ACTION
                 | "OpenInAssociatedApplication"
                 | "popup@ExpandableBookmarkContextMenu"

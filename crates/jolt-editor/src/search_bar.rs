@@ -50,13 +50,13 @@ use jolt_ui::list_popup::{ListEntry, ListItem};
 /// The fields' border in Islands (`updateTextComponentBorder`): (2, 3) plus the empty insets
 /// (`SEARCH_FIELD_EMPTY_INSETS`, 3), its ring painted on those (`paintComponentBorder`).
 /// Compact mode leaves out the 2.
-fn field_frame(theme: &Theme) -> search_text_area::Frame {
+pub(crate) fn field_frame(theme: &Theme) -> search_text_area::Frame {
     let y = if theme.is_compact() { 3. } else { 5. };
     search_text_area::Frame { top: y, left: 6., bottom: y, right: 6. }
 }
 
 /// The find toolbar's insets (`ActionToolbarImpl`'s, and `getSearchToolbarBorder`'s in compact mode).
-fn toolbar_insets(theme: &Theme) -> gpui::Edges<f32> {
+pub(crate) fn toolbar_insets(theme: &Theme) -> gpui::Edges<f32> {
     let wrapper = if theme.is_compact() { 1. } else { 0. };
     let insets = jolt_ui::action_toolbar::insets(theme);
     gpui::Edges { top: insets.top + wrapper, bottom: insets.bottom + wrapper, ..insets }
@@ -66,21 +66,21 @@ fn toolbar_insets(theme: &Theme) -> gpui::Edges<f32> {
 const REPLACE_TOOLBAR_Y: f32 = 2.;
 /// `SearchReplaceComponent` turns islands on (`updateFieldsIslandsEnabled`); the icons panel has
 /// been laid out again by the time the bar shows, so it keeps no room for the hidden clear button.
-const FIELD_STYLE: search_text_area::Style =
-    search_text_area::Style { islands: true, border: search_text_area::FieldBorder::Component, reserve_clear: false };
+pub(crate) const FIELD_STYLE: search_text_area::Style =
+    search_text_area::Style { islands: true, border: search_text_area::FieldBorder::Component, reserve_clear: false, new_line: true };
 /// `SearchReplaceWrapper`'s border: (5, 9, 5, 9).
-const TOP: f32 = 5.;
-const SIDE: f32 = 9.;
+pub(crate) const TOP: f32 = 5.;
+pub(crate) const SIDE: f32 = 9.;
 /// The mode toggle's panel: a 26x24 toolbar button inside a (5, 3, 3, 3) border.
 const MODE_PANEL: f32 = 32.;
 /// The splitter's default proportion (`FindSplitterProportion`).
 const PROPORTION: f32 = 0.33;
 /// `LivePreviewController`: the search runs this long after the last keystroke.
-const SEARCH_DELAY: Duration = Duration::from_millis(30);
+pub(crate) const SEARCH_DELAY: Duration = Duration::from_millis(30);
 /// `SearchTextArea`: room for its icons when capping the text's width.
-const ALL_ICONS: f32 = 180.;
+pub(crate) const ALL_ICONS: f32 = 180.;
 /// `SearchReplaceComponent`: the fields' text area is never narrower than this.
-const MIN_TEXT: f32 = 150.;
+pub(crate) const MIN_TEXT: f32 = 150.;
 
 /// The find settings shared by all editors (`FindManager.getFindInFileModel`): the last search
 /// and its options.
@@ -869,31 +869,31 @@ const IN_SELECTION: &str = "ToggleFindInSelection";
 type OptionField = fn(&mut SearchOptions) -> &mut bool;
 
 /// The colors of the bar, from the theme.
-struct Colors {
-    background: Hsla,
-    box_fill: Hsla,
-    box_border: Hsla,
-    hover: Hsla,
-    pressed: Hsla,
-    live: Hsla,
-    status: Hsla,
-    status_error: Hsla,
-    text: Hsla,
-    text_error: Hsla,
-    placeholder: Hsla,
-    selection: Hsla,
-    caret: Hsla,
-    button_border: Hsla,
-    button_disabled_border: Hsla,
-    button_focused_border: Hsla,
-    button_arc: f32,
-    focus: Hsla,
-    button_disabled_text: Hsla,
-    button_text: Hsla,
+pub(crate) struct Colors {
+    pub background: Hsla,
+    pub box_fill: Hsla,
+    pub box_border: Hsla,
+    pub hover: Hsla,
+    pub pressed: Hsla,
+    pub live: Hsla,
+    pub status: Hsla,
+    pub status_error: Hsla,
+    pub text: Hsla,
+    pub text_error: Hsla,
+    pub placeholder: Hsla,
+    pub selection: Hsla,
+    pub caret: Hsla,
+    pub button_border: Hsla,
+    pub button_disabled_border: Hsla,
+    pub button_focused_border: Hsla,
+    pub button_arc: f32,
+    pub focus: Hsla,
+    pub button_disabled_text: Hsla,
+    pub button_text: Hsla,
 }
 
 impl Colors {
-    fn new(theme: &Theme) -> Self {
+    pub fn new(theme: &Theme) -> Self {
         Self {
             background: theme.color_or("EditorTabs.background", 0x191A1C),
             box_fill: theme.color_or("Editor.SearchField.background", 0x212326),
@@ -929,14 +929,14 @@ fn dimmer(color: Hsla) -> Hsla {
 }
 
 /// The width of `text` in the UI font at `size`, as IntelliJ's integer metrics measure it.
-fn text_width(text: &str, size: Pixels, window: &Window, cx: &App) -> f32 {
+pub(crate) fn text_width(text: &str, size: Pixels, window: &Window, cx: &App) -> f32 {
     let font = jolt_ui::fonts::ui_font(&cx.theme().ui_font_family);
     f32::from(java_string_width(text, &font, size, window))
 }
 
 /// `Splitter.computeFirstComponentSize` with minimum and preferred sizes honored, giving way to
 /// the second component's when short of room (`HONOR_THE_SECOND_MIN_SIZE`).
-fn first_size(total: f32, first: f32, second: f32) -> f32 {
+pub(crate) fn first_size(total: f32, first: f32, second: f32) -> f32 {
     let size1 = PROPORTION * total;
     let size2 = total - size1;
     if total < first + second {
@@ -952,12 +952,12 @@ fn first_size(total: f32, first: f32, second: f32) -> f32 {
 
 /// `SwingUtilities.layoutCompoundLabel` centering: the view's middle less half the text, each
 /// halved as an int, so a 41 pixel text in a 72 pixel view starts at 36 - 20 = 16.
-fn swing_center(view_x: f32, view_width: f32, text_width: f32) -> f32 {
+pub(crate) fn swing_center(view_x: f32, view_width: f32, text_width: f32) -> f32 {
     view_x + ((view_width as i32) / 2 - (text_width as i32) / 2) as f32
 }
 
 /// An absolutely placed box.
-fn placed(x: f32, y: f32, width: f32, height: f32) -> gpui::Div {
+pub(crate) fn placed(x: f32, y: f32, width: f32, height: f32) -> gpui::Div {
     div().absolute().left(px(x)).top(px(y)).w(px(width)).h(px(height))
 }
 
@@ -968,7 +968,7 @@ impl Render for SearchBar {
         let (frame, insets) = (field_frame(theme), toolbar_insets(theme));
         let ui_size = theme.ui_font_size;
         // `ActionToolbarImpl.tweakActionComponentUI`.
-        let small_size = jolt_ui::fonts::relative_size(ui_size, theme.int("Toolbar.Component.fontSizeOffset", -2) as i32);
+        let small_size = small_size(theme);
         let family = theme.ui_font_family.clone();
         let width = self.editor.upgrade().map_or(px(800.), |editor| editor.read(cx).view_width());
         let width = f32::from(width);
@@ -980,7 +980,7 @@ impl Render for SearchBar {
 
         // The toolbars' preferred widths: the status label sized for "9888 results" in the
         // label font, four buttons and the close button inside its insets; the replace buttons.
-        let label_width = text_width("9888 results", ui_size, window, cx);
+        let label_width = status_width(window, cx);
         // Past the match limit, the link that highlights them all: `ActionLink` in the toolbar's small font, a pixel for
         // its focus frame on either side.
         let highlight_all = self.too_many_matches(cx).then(|| find_message("link.click.to.highlight", cx));
@@ -1161,63 +1161,43 @@ impl Render for SearchBar {
         let label_x = insets.left;
         // Items that would reach the close button are left out.
         let room = toolbar_width - insets.right - 26.;
-        let status_text_width = text_width(&status, small_size, window, cx);
-        // `StatusTextAction`'s `JLabel`, as high as a toolbar button.
-        let baseline = metrics.label_baseline(0, 22);
-        right = right.when(label_x + label_width <= room, |right| {
-            right.child(
-                div()
-                    .absolute()
-                    .left(px(label_x + swing_center(0., label_width, status_text_width)))
-                    .top(px(insets.top + 1.) + metrics.top_for_baseline(baseline))
-                    .h(metrics.line_height())
-                    .line_height(metrics.line_height())
-                    .font(jolt_ui::fonts::ui_font(&family))
-                    .text_size(small_size)
-                    .text_color(if status_error { colors.status_error } else { colors.status })
-                    .whitespace_nowrap()
-                    .child(status),
-            )
-        });
+        if label_x + label_width <= room {
+            let color = if status_error { colors.status_error } else { colors.status };
+            right = right.child(status_label(status, color, (label_x, insets.top), label_width, window, cx));
+        }
         let mut x = label_x + label_width;
-        for (id, path, enabled, forward) in [
-            ("previous", "expui/general/up.svg", has_matches, Some(false)),
-            ("next", "expui/general/down.svg", has_matches, Some(true)),
-            ("filter", "expui/general/filter.svg", true, None),
-            ("more", "expui/general/moreVertical.svg", true, None),
-        ] {
+        for forward in [false, true] {
+            if x + 26. <= room {
+                let mut button = occurrence_button(forward, (x, insets.top), has_matches, &colors, window, cx);
+                if has_matches {
+                    button = button.on_click(cx.listener(move |this, _, _, cx| this.step(forward, cx)));
+                }
+                right = right.child(button);
+                x += 26.;
+            }
+        }
+        for (id, path) in [("filter", "expui/general/filter.svg"), ("more", "expui/general/moreVertical.svg")] {
             if x + 26. > room {
                 break;
             }
-            // `PrevOccurrenceAction` and `NextOccurrenceAction` (Find Previous's and Next's
-            // shortcuts), `ShowFilterPopupGroup`, and the more group (`EditorSearchSession`).
-            let help = match id {
-                "previous" => HelpTooltip::for_action("PreviousOccurence", None, cx).shortcut(ActionShortcuts::text("FindPrevious", cx)),
-                "next" => HelpTooltip::for_action("NextOccurence", None, cx).shortcut(ActionShortcuts::text("FindNext", cx)),
-                "filter" => HelpTooltip::for_action(SHOW_FILTER_POPUP, None, cx),
-                _ => HelpTooltip::new(
-                    ActionTexts::message("messages.ApplicationBundle", "editorsearch.more.popup", &[], cx).unwrap_or_default(),
-                ),
+            // `ShowFilterPopupGroup`, and the more group (`EditorSearchSession`).
+            let filter = id == "filter";
+            let help = if filter {
+                HelpTooltip::for_action(SHOW_FILTER_POPUP, None, cx)
+            } else {
+                HelpTooltip::new(ActionTexts::message("messages.ApplicationBundle", "editorsearch.more.popup", &[], cx).unwrap_or_default())
             };
             // `ShowFilterPopupGroup.enableLiveIndicator`.
-            let badge = (id == "filter" && (self.options.context != SearchContext::Any || self.in_selection(cx))).then_some(colors.live);
-            let mut button = help.install_on(toolbar_button(id, x, insets.top, path, enabled, badge, &colors), id, window, cx);
-            if forward.is_none() {
-                let filter = id == "filter";
-                let bounds = if filter { self.filter_button.clone() } else { self.more_button.clone() };
-                button = button
-                    .on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            if filter { this.show_filter_popup(window, cx) } else { this.show_more_popup(window, cx) }
-                        },
-                    ))
-                    .child(gpui::canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full());
-            }
-            if let Some(forward) = forward
-                && enabled
-            {
-                button = button.on_click(cx.listener(move |this, _, _, cx| this.step(forward, cx)));
-            }
+            let badge = (filter && (self.options.context != SearchContext::Any || self.in_selection(cx))).then_some(colors.live);
+            let bounds = if filter { self.filter_button.clone() } else { self.more_button.clone() };
+            let button = help
+                .install_on(toolbar_button(id, x, insets.top, path, true, badge, &colors), id, window, cx)
+                .on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        if filter { this.show_filter_popup(window, cx) } else { this.show_more_popup(window, cx) }
+                    },
+                ))
+                .child(gpui::canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full());
             right = right.child(button);
             x += 26.;
         }
@@ -1235,14 +1215,7 @@ impl Render for SearchBar {
             ));
             right = right.child(div().absolute().left(px(x + 1.)).top(px(y)).child(link));
         }
-        // `SearchReplaceComponent.CloseAction`: Escape's shortcuts.
-        let close_help = HelpTooltip::new(find_message("find.close.button.name", cx)).shortcut(ActionShortcuts::text("EditorEscape", cx));
-        let close = close_help.install_on(
-            toolbar_button("close", room, insets.top, "expui/general/close.svg", true, None, &colors),
-            "close",
-            window,
-            cx,
-        );
+        let close = close_button(room, insets.top, &colors, window, cx);
         right = right.child(close.on_click(cx.listener(|_, _, _, cx| cx.emit(SearchBarEvent::Close))));
 
         // The replace buttons (`FindReplaceActionButton`): outlined, with the toolbar's small
@@ -1336,7 +1309,7 @@ fn keep_focus(_: &gpui::MouseDownEvent, window: &mut Window, _: &mut App) {
 
 /// A toolbar button (`ActionButton` in an `ActionToolbarImpl`): 26x24 with insets (1, 2, 1, 2),
 /// whose hover look (`IdeaActionButtonLook`) is a rounded rectangle inside the insets.
-fn toolbar_button(
+pub(crate) fn toolbar_button(
     id: impl Into<gpui::ElementId>,
     x: f32,
     y: f32,
@@ -1364,8 +1337,61 @@ fn toolbar_button(
         }))
 }
 
+/// `StatusTextAction`'s `JLabel`, as high as a toolbar button. Its width doesn't depend on its text (`status_width`).
+pub(crate) fn status_label(text: String, color: Hsla, at: (f32, f32), width: f32, window: &Window, cx: &App) -> gpui::Div {
+    let theme = cx.theme();
+    // `ActionToolbarImpl.tweakActionComponentUI`.
+    let size = small_size(theme);
+    let metrics = FontMetrics::new(&theme.ui_font_family, size, FontWeight::NORMAL, cx);
+    div()
+        .absolute()
+        .left(px(at.0 + swing_center(0., width, text_width(&text, size, window, cx))))
+        .top(px(at.1 + 1.) + metrics.top_for_baseline(metrics.label_baseline(0, 22)))
+        .h(metrics.line_height())
+        .line_height(metrics.line_height())
+        .font(jolt_ui::fonts::ui_font(&theme.ui_font_family))
+        .text_size(size)
+        .text_color(color)
+        .whitespace_nowrap()
+        .child(text)
+}
+
+/// `StatusTextAction.createCustomComponent`: the room for "9888 results" in the label font.
+pub(crate) fn status_width(window: &Window, cx: &App) -> f32 {
+    text_width("9888 results", cx.theme().ui_font_size, window, cx)
+}
+
+/// The font size of texts in a toolbar.
+fn small_size(theme: &Theme) -> Pixels {
+    jolt_ui::fonts::relative_size(theme.ui_font_size, theme.int("Toolbar.Component.fontSizeOffset", -2) as i32)
+}
+
+/// `SearchReplaceComponent.CloseAction`: Escape's shortcuts.
+pub(crate) fn close_button(x: f32, y: f32, colors: &Colors, window: &mut Window, cx: &mut App) -> gpui::Stateful<gpui::Div> {
+    let help = HelpTooltip::new(find_message("find.close.button.name", cx)).shortcut(ActionShortcuts::text("EditorEscape", cx));
+    help.install_on(toolbar_button("close", x, y, "expui/general/close.svg", true, None, colors), "close", window, cx)
+}
+
+/// `PrevOccurrenceAction` and `NextOccurrenceAction`, with the shortcuts of Find Previous and Find Next.
+pub(crate) fn occurrence_button(
+    forward: bool,
+    at: (f32, f32),
+    enabled: bool,
+    colors: &Colors,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Stateful<gpui::Div> {
+    let (id, path, action, shortcut) = if forward {
+        ("next", "expui/general/down.svg", "NextOccurence", "FindNext")
+    } else {
+        ("previous", "expui/general/up.svg", "PreviousOccurence", "FindPrevious")
+    };
+    let help = HelpTooltip::for_action(action, None, cx).shortcut(ActionShortcuts::text(shortcut, cx));
+    help.install_on(toolbar_button(id, at.0, at.1, path, enabled, None, colors), id, window, cx)
+}
+
 /// A message of FindBundle.
-fn find_message(key: &str, cx: &App) -> String {
+pub(crate) fn find_message(key: &str, cx: &App) -> String {
     ActionTexts::message("messages.FindBundle", key, &[], cx).unwrap_or_default().to_string()
 }
 

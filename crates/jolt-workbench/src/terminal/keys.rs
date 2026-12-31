@@ -23,6 +23,10 @@ pub const ACTIONS: &[&str] = &[
     "Terminal.PageDown",
     "Terminal.NewTab",
     "Terminal.CloseTab",
+    "Terminal.MoveToolWindowTabLeft",
+    "Terminal.MoveToolWindowTabRight",
+    "Terminal.SwitchFocusToEditor",
+    "Terminal.RenameSession",
 ];
 
 /// Actions of the IDE whose shortcuts work in a terminal. The keys of all others go to its program.

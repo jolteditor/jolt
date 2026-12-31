@@ -229,7 +229,7 @@ fn find_field(id: &'static str, (field, options, place): &Find, window: &Window,
     const LIST_LEFT: f32 = 2.;
     let theme = cx.theme();
     let frame = Frame { top: 3., left: 3., bottom: 3., right: 3. };
-    let style = Style { islands: theme.is_islands(), border: FieldBorder::Component, reserve_clear: true };
+    let style = Style { islands: theme.is_islands(), border: FieldBorder::Component, reserve_clear: true, new_line: true };
     let list_background = theme.color_or("List.background", 0x191A1C);
 
     let shown = field.read(cx);

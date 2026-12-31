@@ -38,6 +38,7 @@ mod range_marker;
 pub mod replacement;
 mod rich_copy;
 mod search_bar;
+pub mod search_component;
 pub mod search_context;
 pub mod selection_outline;
 pub mod settings;

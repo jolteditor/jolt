@@ -12,7 +12,7 @@ use jolt_protocol::{
     Client, ListTerminals, MachinePath, Pipe, ReadFile, ShowTerminal, Speaker, StartTerminal, StopTerminal, TerminalInput, TerminalLook,
     TerminalOutput, TerminalSize, TerminalStarted, Watching, WorkerPath,
 };
-use jolt_terminal::{CellSize, Colors, CursorLook, Key, KeyEvent, Modifiers, Rgb, Shown, Size};
+use jolt_terminal::{CellSize, Colors, CursorLook, Key, KeyEvent, Matches, Modifiers, Query, Rgb, Shown, Size};
 use test_server::{TestServer, client, client_through, wait_until};
 
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -37,7 +37,7 @@ impl Drop for Started {
 fn start(test: &TestServer, client: &Client) -> Started {
     let colors = Colors { foreground: Rgb(0, 0, 0), background: Rgb(255, 255, 255), ansi: [Rgb(1, 2, 3); 16], is_dark: false };
     let look = TerminalLook { colors, cursor: CursorLook::default() };
-    let request = StartTerminal { project: path(test), folder: path(test), size: size(80, 24), look, scrollback_bytes: 1 << 20 };
+    let request = StartTerminal { project: path(test), folder: path(test), size: size(80, 24), look, scrollback_bytes: 16 << 20 };
     match block_on(client.ask(request)).unwrap() {
         TerminalStarted::Started(id) => Started(id, client.clone()),
         TerminalStarted::Failed(error) => panic!("{error}"),
@@ -55,6 +55,7 @@ struct Terminal {
     speaker: Speaker<ShowTerminal>,
     shown: Shown,
     updates: usize,
+    matches: Matches,
     bells: usize,
     copied: Option<String>,
     exited: Option<Option<i32>>,
@@ -65,7 +66,7 @@ impl Terminal {
     fn show(client: &Client, id: &str) -> Self {
         let (received, speaker) = client.talk(ShowTerminal { id: id.into() });
         let shown = Shown::default();
-        Self { received, speaker, shown, updates: 0, bells: 0, copied: None, exited: None, is_missing: false }
+        Self { received, speaker, shown, updates: 0, matches: Matches::default(), bells: 0, copied: None, exited: None, is_missing: false }
     }
 
     fn enter(&self, line: &str) {
@@ -89,9 +90,13 @@ impl Terminal {
 
     fn take(&mut self, output: TerminalOutput) {
         match output {
-            TerminalOutput::Update(update) => {
+            TerminalOutput::Update(mut update) => {
                 self.updates += 1;
+                let found = update.found.take();
                 self.shown.apply(*update).unwrap();
+                if let Some(found) = found {
+                    self.matches.apply(found, self.shown.extent());
+                }
             }
             TerminalOutput::Bell => self.bells += 1,
             TerminalOutput::Copy { text, .. } => self.copied = text,
@@ -103,7 +108,14 @@ impl Terminal {
     fn wait_until(&mut self, is_so: impl Fn(&Self) -> bool) {
         let until = Instant::now() + PATIENCE;
         while !is_so(self) {
-            assert!(Instant::now() < until, "it didn't happen: {:#?} {:?}", self.lines(), self.shown.state);
+            assert!(
+                Instant::now() < until,
+                "it didn't happen: {:#?} {:?} {:?} {} matches",
+                self.lines(),
+                self.shown.state,
+                self.shown.extent(),
+                self.matches.len()
+            );
             let Some(output) = self.received.next_now() else {
                 thread::sleep(Duration::from_millis(1));
                 continue;
@@ -148,6 +160,8 @@ fn a_shell_runs_and_exits() {
     terminal.speaker.say(TerminalInput::Clear);
     terminal.wait_until(|terminal| !terminal.lines().contains(&"30 100") && !terminal.shown.state.runs_program);
 
+    // Without line editing, as in dash, the shell takes the form feed for a part of the line.
+    terminal.enter("");
     // `cat` leaves editing the line to the system. The echo is turned off long after the last output.
     terminal.enter("sh -c 'sleep 0.3; stty -echo; exec cat'");
     terminal.wait_until(|terminal| terminal.shown.state.hides_typing && terminal.shown.state.runs_program);
@@ -165,6 +179,18 @@ fn a_shell_runs_and_exits() {
 }
 
 #[test]
+fn programs_are_ended_by_sigterm() {
+    // SAFETY: this sets no handler.
+    unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
+    let test = TestServer::new("");
+    let (client, _) = client(&test);
+    let id = start(&test, &client);
+    let mut terminal = Terminal::show(&client, &id.0);
+    terminal.enter("sh -c 'sleep 100 & kill $!; wait $!; echo status $?'");
+    terminal.wait_for("status 143");
+}
+
+#[test]
 fn a_terminal_outlives_the_worker() {
     let test = TestServer::new("");
     let id = {
@@ -174,6 +200,8 @@ fn a_terminal_outlives_the_worker() {
         let mut terminal = Terminal::show(&client, &id);
         terminal.enter("kept=value; echo set");
         terminal.wait_for("set");
+        terminal.speaker.say(TerminalInput::Rename("build".into()));
+        terminal.wait_until(|terminal| terminal.shown.state.name == "build");
         id
     };
     wait_until("the worker ends", || !test.installed().join("socket").exists());
@@ -184,11 +212,33 @@ fn a_terminal_outlives_the_worker() {
     let mut terminal = Terminal::show(&client, &id.0);
     // The first update is complete.
     terminal.wait_for("set");
+    assert_eq!(terminal.shown.state.name, "build");
+    let terminals = block_on(client.ask(ListTerminals { project: path(&test) })).unwrap();
+    assert_eq!(terminals[0].name, "build");
     assert_eq!(terminal.updates, 1);
     terminal.enter("echo again $kept");
     terminal.wait_for("again value");
     drop(id);
     assert!(list(&test, &client).is_empty());
+}
+
+#[test]
+fn a_search_follows_the_output() {
+    let test = TestServer::new("");
+    let (client, _) = client(&test);
+    let id = start(&test, &client);
+    let mut terminal = Terminal::show(&client, &id.0);
+    let count = |last: u32| (1..=last).map(|number| number.to_string().matches("77").count()).sum::<usize>();
+    terminal.enter("seq 1 3000");
+    terminal.wait_for("3000");
+    terminal.speaker.say(TerminalInput::Search(Query { number: 1, text: "77".into(), ..Query::default() }));
+    terminal.wait_until(|terminal| terminal.matches.len() == count(3000) && terminal.matches.have_searched(0));
+    terminal.enter("seq 1 4000");
+    terminal.wait_until(|terminal| terminal.matches.len() == count(3000) + count(4000));
+    terminal.speaker.say(TerminalInput::Search(Query::default()));
+    terminal.enter("echo 77 again");
+    terminal.wait_for("77 again");
+    assert_eq!(terminal.matches.len(), count(3000) + count(4000));
 }
 
 #[test]

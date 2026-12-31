@@ -124,8 +124,11 @@ impl Workbench {
     pub(super) fn header_tabs(&self, tool: &str, cx: &App) -> (Vec<HeaderTab>, usize) {
         fn of<M: ContentManager>(manager: &Entity<M>, cx: &App) -> (Vec<HeaderTab>, usize) {
             let contents = manager.read(cx).contents();
-            let tab =
-                |tab: &Content<M::View>| HeaderTab { is_closeable: true, pinned: Some(tab.pinned), ..HeaderTab::new(tab.title.clone()) };
+            let has_pins = manager.read(cx).has_pins();
+            let tab = |tab: &Content<M::View>| {
+                let pinned = has_pins.then_some(tab.pinned);
+                HeaderTab { is_closeable: true, pinned, ..HeaderTab::new(tab.title.clone()) }
+            };
             (contents.tabs.iter().map(tab).collect(), contents.selected)
         }
         match tool {
@@ -194,13 +197,37 @@ impl Workbench {
         };
         let message = |key: &str, args: &[&str]| ActionTexts::message(IDE, key, args, cx).unwrap_or_default();
         let text = |id: &str| ActionTexts::text(id, None, cx).unwrap_or_default();
+        let not_ported = |action: &str, text: SharedString, shortcut: Option<&str>| {
+            let mut item = MenuItem::new(format!("{PREFIX}{index}:{action}"), text);
+            item.shortcut = shortcut.and_then(|id| ActionShortcuts::text(id, cx));
+            item.unported = true;
+            MenuEntry::Item(MenuItem { enabled: false, ..item })
+        };
         let mut entries = Vec::new();
+        // `ToolWindowTabContextMenu`.
+        if tool == layout::TERMINAL {
+            entries.push(item("rename", text("Terminal.RenameSession"), None, true));
+            const TO_EDITOR: &str = "MoveToolWindowTabToEditorAction";
+            entries.push(not_ported("to-editor", text(TO_EDITOR), Some(TO_EDITOR)));
+            entries.push(MenuEntry::Separator);
+        }
         if tab.is_closeable {
             entries.push(item("close", message("window.tabs.close.tab", &[]), Some("CloseActiveTab"), true));
         }
         entries.push(item("close-all", text("TW.CloseAllTabs"), None, tabs.iter().any(|tab| tab.is_closeable)));
         entries.push(item("close-others", text("TW.CloseOtherTabs"), None, others));
         entries.push(MenuEntry::Separator);
+        if tool == layout::TERMINAL {
+            // `TW.SplitAndMoveRight` and `TW.SplitAndMoveDown` need another tab.
+            for (id, needs_several) in
+                [("TW.SplitRight", false), ("TW.SplitAndMoveRight", true), ("TW.SplitDown", false), ("TW.SplitAndMoveDown", true)]
+            {
+                if several || !needs_several {
+                    entries.push(not_ported(id, text(id), None));
+                }
+            }
+            entries.push(MenuEntry::Separator);
+        }
         if let Some(pinned) = tab.pinned {
             let pin = message(if pinned { "action.unpin.tab" } else { "action.pin.tab" }, &[]).replace('_', "");
             entries.extend([item("pin", pin.into(), None, true), MenuEntry::Separator]);
@@ -266,6 +293,7 @@ impl Workbench {
             "close-all" => tabs.iter().any(|tab| tab.is_closeable),
             "close-others" => tabs.iter().enumerate().any(|(other, tab)| other != index && tab.is_closeable),
             "pin" => tab.pinned.is_some(),
+            "rename" => tool == layout::TERMINAL,
             "split" => tab.group.is_some(),
             "merge" => tab.merges_into.is_some(),
             _ => tabs.len() > 1,
@@ -277,6 +305,7 @@ impl Workbench {
             "next" => self.step_header_tab(tool, TabStep::Next, window, cx),
             "previous" => self.step_header_tab(tool, TabStep::Previous, window, cx),
             "list" => self.show_tabs(tool, window, cx),
+            "rename" => self.rename_terminal(index, window, cx),
             _ => match tool {
                 layout::FIND => perform(&self.usage_views, index, action, cx),
                 layout::HIERARCHY => perform(&self.hierarchy_views, index, action, cx),

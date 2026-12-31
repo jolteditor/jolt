@@ -124,6 +124,7 @@ pub mod mouse_drag;
 pub mod multi_line_label;
 pub mod multi_select_combo_box;
 pub mod multiline_cell;
+pub mod rename_popup;
 pub use jolt_util::name_matcher;
 pub mod named_items;
 pub mod named_page;

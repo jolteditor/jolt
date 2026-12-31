@@ -40,6 +40,7 @@ use super::keys;
 use super::palette::{self, Palette};
 use super::rows::{Place, Rows};
 use super::scrolling::{Content, Scrolling};
+use super::search::TerminalSearch;
 use super::selection::{Point, Selection, Unit};
 use crate::workers::{self, NewSession};
 
@@ -60,31 +61,42 @@ pub(crate) enum TerminalEvent {
     NewTab,
     Close,
     ContextMenu(gpui::Point<Pixels>),
+    /// The terminal has another name.
+    Renamed,
+    /// An action on the tab, or one that leaves the terminal.
+    Perform(&'static str),
 }
 
 /// Where a tab's terminal comes from.
 pub(crate) enum Source {
-    /// It is started once the size of the tab is known.
-    New,
+    /// It is started in this folder, or that of this file, once the size of the tab is known.
+    New(MachinePathBuf),
     Running(String),
 }
 
 pub(crate) struct TerminalView {
     root: MachinePathBuf,
+    /// The working directory of the shell, or a file in it.
+    folder: MachinePathBuf,
     focus_handle: FocusHandle,
     id: Option<String>,
     /// The error of a terminal that couldn't be started.
     error: Option<SharedString>,
-    shown: Shown,
-    rows: Rows,
-    scrolling: Scrolling,
+    pub(super) shown: Shown,
+    pub(super) rows: Rows,
+    pub(super) scrolling: Scrolling,
     connection: Connection,
     scheme: Option<Arc<EditorColorsScheme>>,
     palette: Arc<Palette>,
     look: Option<TerminalLook>,
     size: Option<TerminalSize>,
     grid: Grid,
-    selection: Option<Selection>,
+    /// The width of the view.
+    width: Pixels,
+    pub(super) selection: Option<Selection>,
+    pub(super) search: Option<TerminalSearch>,
+    /// The search was closed while it had the focus.
+    takes_focus: bool,
     /// The mouse button that is held down, and what its drag does.
     drag: Option<Drag>,
     /// The cell that the last reported mouse event was in.
@@ -141,6 +153,9 @@ struct Picture {
     /// The rows of each color.
     backgrounds: Vec<(Hsla, Vec<Row>)>,
     selection: Vec<Row>,
+    /// Those of the search, and the current one.
+    matches: [Vec<Row>; 2],
+    match_colors: [Hsla; 2],
     selection_color: Hsla,
     texts: Vec<(gpui::Point<Pixels>, ShapedLine)>,
     /// Underlines and strikethroughs.
@@ -187,14 +202,15 @@ impl TerminalView {
                 }
             }),
         ];
-        let id = match source {
-            Source::New => None,
-            Source::Running(id) => Some(id),
+        let (id, folder) = match source {
+            Source::New(folder) => (None, folder),
+            Source::Running(id) => (Some(id), root.to_path_buf()),
         };
         let scheme = cx.theme().editor_scheme().clone();
         let palette = Arc::new(Palette::new(&scheme, cx.theme().is_dark()));
         let mut this = Self {
             root: root.to_path_buf(),
+            folder,
             focus_handle,
             id,
             error: None,
@@ -207,7 +223,10 @@ impl TerminalView {
             look: None,
             size: None,
             grid: Grid::default(),
+            width: px(0.),
             selection: None,
+            search: None,
+            takes_focus: false,
             drag: None,
             reported_cell: None,
             wheel: Wheel::default(),
@@ -231,6 +250,15 @@ impl TerminalView {
         self.id.as_deref()
     }
 
+    /// The name that the user gave it.
+    pub fn name(&self) -> Option<&str> {
+        Some(self.shown.state.name.as_str()).filter(|name| !name.is_empty())
+    }
+
+    pub fn rename(&mut self, name: String) {
+        self.say(TerminalInput::Rename(name));
+    }
+
     pub fn runs_program(&self) -> bool {
         self.shown.state.runs_program
     }
@@ -245,18 +273,15 @@ impl TerminalView {
             "alternate": self.shown.state.is_alternate, "runs program": self.shown.state.runs_program, "title": self.shown.state.title,
             "first": extent.first, "top": extent.top, "lines": lines, "scroll": self.scrolling.y, "follows": self.scrolling.follows,
             "rows": content.rows, "cursor": [self.shown.cursor.column, self.shown.cursor.row],
+            "search": self.search.as_ref().map(TerminalSearch::describe),
             "selection": self.selection.as_ref().map(|selection| selection.text(&self.shown)),
         })
     }
 
     fn start(&mut self, size: TerminalSize, look: TerminalLook, cx: &mut Context<Self>) {
-        let request = |folder: jolt_protocol::WorkerPath| StartTerminal {
-            project: folder.clone(),
-            folder,
-            size,
-            look,
-            scrollback_bytes: SCROLLBACK_BYTES,
-        };
+        let folder = self.folder.on_machine();
+        let request =
+            |project: jolt_protocol::WorkerPath| StartTerminal { project, folder, size, look, scrollback_bytes: SCROLLBACK_BYTES };
         let answer = workers::change(&self.root, request, &Default::default(), cx);
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
@@ -288,6 +313,9 @@ impl TerminalView {
         if self.has_focus {
             speaker.say(TerminalInput::Focus(true));
         }
+        if let Some(query) = self.current_query() {
+            speaker.say(TerminalInput::Search(query));
+        }
         if let Connection::Waiting(input) = &mut self.connection {
             input.drain(..).for_each(|input| speaker.say(input));
         }
@@ -303,7 +331,7 @@ impl TerminalView {
         self.connection = Connection::Open { speaker, is_new: true, _task: task };
     }
 
-    fn say(&mut self, input: TerminalInput) {
+    pub(super) fn say(&mut self, input: TerminalInput) {
         match &mut self.connection {
             Connection::Waiting(kept) if matches!(input, TerminalInput::Key(_) | TerminalInput::Paste(_)) => kept.push(input),
             Connection::Open { speaker, .. } => speaker.say(input),
@@ -327,7 +355,7 @@ impl TerminalView {
         }
     }
 
-    fn update(&mut self, update: Update, cx: &mut Context<Self>) {
+    fn update(&mut self, mut update: Update, cx: &mut Context<Self>) {
         if let Connection::Open { is_new, .. } = &mut self.connection
             && std::mem::take(is_new)
         {
@@ -340,6 +368,8 @@ impl TerminalView {
         let first = before.row_at(self.scrolling.y);
         let (top, offset) = (self.rows.at(first), self.scrolling.y - before.y(first));
 
+        let found = update.found.take();
+        let name = self.shown.state.name.clone();
         let was_alternate = self.shown.state.is_alternate;
         let mut changed: Vec<u64> = update.changes.iter().map(|change| change.number).collect();
         changed.extend(update.moved.iter().flat_map(|moved| moved.to..moved.to.saturating_add(moved.count)));
@@ -353,6 +383,9 @@ impl TerminalView {
         if was_alternate != self.shown.state.is_alternate {
             self.selection = None;
             self.scrolling = Scrolling::default();
+            // `TerminalViewImpl`: a search ends with the buffer.
+            self.takes_focus = self.search.is_some();
+            self.end_search(cx);
         }
         if let Some(requested) = &self.requested
             && self.shown.missing(requested.clone()).is_none()
@@ -368,6 +401,12 @@ impl TerminalView {
             let y = content.y(self.rows.index(top)) + offset;
             self.scrolling.scroll_to(y, &content);
         }
+        if self.shown.state.name != name {
+            cx.emit(TerminalEvent::Renamed);
+        }
+        if let Some(found) = found {
+            self.take_found(found, cx);
+        }
         self.show_cursor(cx);
         if self.copies {
             self.copy(cx);
@@ -381,7 +420,7 @@ impl TerminalView {
     }
 
     /// What the scroll position depends on.
-    fn content(&self) -> Content {
+    pub(super) fn content(&self) -> Content {
         let (extent, state, cursor) = (self.shown.extent(), &self.shown.state, self.shown.cursor);
         let screen_top = self.rows.index(Place { line: extent.top, row: extent.rows_above as usize });
         let cursor_row = screen_top + usize::from(cursor.row);
@@ -470,13 +509,16 @@ impl TerminalView {
             "Terminal.ClearBuffer" | "Terminal.LineUp" | "Terminal.LineDown" | "Terminal.PageUp" | "Terminal.PageDown" => {
                 !self.shown.state.is_alternate
             }
-            "Terminal.Paste" | "Terminal.SelectAll" | "Terminal.NewTab" | "Terminal.CloseTab" => true,
+            "Terminal.Find" | "Terminal.Paste" | "Terminal.SelectAll" | "Terminal.NewTab" | "Terminal.CloseTab" => true,
             _ => false,
         }
     }
 
-    pub fn perform(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+    pub fn perform(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match id {
+            "Terminal.Find" | "Find" => self.find(window, cx),
+            "FindNext" if self.search.is_some() => self.step_match(true, cx),
+            "FindPrevious" if self.search.is_some() => self.step_match(false, cx),
             "Terminal.CopySelectedText" | "$Copy" => self.copy(cx),
             "Terminal.Paste" | "$Paste" => self.paste(clipboard::read(cx).unwrap_or_default(), cx),
             "Terminal.SelectAll" | "$SelectAll" => {
@@ -492,6 +534,10 @@ impl TerminalView {
             "Terminal.LineDown" => self.scroll(|scrolling, content| scrolling.scroll_by_rows(1, content), cx),
             "Terminal.PageUp" => self.scroll(|scrolling, content| scrolling.scroll_by_pages(-1, content), cx),
             "Terminal.PageDown" => self.scroll(|scrolling, content| scrolling.scroll_by_pages(1, content), cx),
+            "Terminal.MoveToolWindowTabLeft" => cx.emit(TerminalEvent::Perform("move-left")),
+            "Terminal.MoveToolWindowTabRight" => cx.emit(TerminalEvent::Perform("move-right")),
+            "Terminal.RenameSession" => cx.emit(TerminalEvent::Perform("rename")),
+            "Terminal.SwitchFocusToEditor" => cx.emit(TerminalEvent::Perform("editor")),
             "Terminal.NewTab" => cx.emit(TerminalEvent::NewTab),
             "Terminal.CloseTab" => cx.emit(TerminalEvent::Close),
             _ => return false,
@@ -500,10 +546,16 @@ impl TerminalView {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        // `CancelSelection`, the first of the escape handlers.
-        if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && self.selection.take().is_some() {
-            cx.stop_propagation();
-            return cx.notify();
+        // `CancelSelection` and `CloseSearch`, the first of the escape handlers.
+        if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+            if self.selection.take().is_some() {
+                cx.stop_propagation();
+                return cx.notify();
+            }
+            if self.search.is_some() {
+                cx.stop_propagation();
+                return self.end_search(cx);
+            }
         }
         let action = if event.is_held { KeyAction::Repeat } else { KeyAction::Press };
         if let Some(event) = keys::key_event(&event.keystroke, action) {
@@ -718,9 +770,19 @@ impl TerminalView {
         let gutter = GutterScale { editor: metrics.scale, device: window.scale_factor(), gaps: GutterGaps::of(cx.theme()) };
         let gutter = px(gutter::bare_width(gutter));
         let bar = if scrollbar::style(cx) == scrollbar::Style::Legacy { scrollbar::THICKNESS } else { px(0.) };
+        if self.width != bounds.size.width {
+            self.width = bounds.size.width;
+            if self.search.is_some() {
+                cx.notify();
+            }
+        }
         let area = size((bounds.size.width - gutter - bar).max(px(0.)), bounds.size.height);
         let bounds = Bounds::new(point(bounds.left() + gutter, bounds.top()), area);
         self.measure(bounds, &metrics, window, cx);
+        if std::mem::take(&mut self.takes_focus) {
+            let handle = self.focus_handle.clone();
+            window.defer(cx, move |window, cx| window.focus(&handle, cx));
+        }
         let content = self.content();
         let grid = self.grid;
         let scale = window.scale_factor();
@@ -733,10 +795,18 @@ impl TerminalView {
         let painter = TextPainter { font, size: font_size, metrics: &metrics, palette: &self.palette };
         let scheme_color = |key: &str| cx.theme().scheme_color(key);
         let selection_key = if self.has_focus { "SELECTION_BACKGROUND" } else { "SELECTION_BACKGROUND_INACTIVE" };
+        // `TerminalSearchPresentation`: a match, and the current one.
+        let match_colors = ["BLOCK_TERMINAL_SEARCH_ENTRY", "BLOCK_TERMINAL_CURRENT_SEARCH_ENTRY"].map(|key| {
+            let attributes = cx.theme().scheme_attributes(key);
+            let color = |color: Option<jolt_theme::Color>| color.map_or_else(gpui::transparent_black, jolt_ui::hsla);
+            (color(attributes.and_then(|found| found.background)), color(attributes.and_then(|found| found.foreground)))
+        });
         let mut picture = Picture {
             background: palette::hsla(self.palette.background),
             backgrounds: Vec::new(),
             selection: Vec::new(),
+            matches: [Vec::new(), Vec::new()],
+            match_colors: match_colors.map(|(background, _)| background),
             selection_color: scheme_color(selection_key).or_else(|| scheme_color("SELECTION_BACKGROUND")).unwrap_or(gpui::blue()),
             texts: Vec::new(),
             lines: Vec::new(),
@@ -763,13 +833,13 @@ impl TerminalView {
                 let selected =
                     selected.map(|(part, has_break)| (part.start.max(range.start)..part.end.min(range.end), has_break && is_last));
                 let cells = cells_of(line, range.clone());
+                let column_of = |offset: usize| {
+                    let before = cells.iter().take_while(|cell| cell.range.start < offset);
+                    before.map(|cell| cell.column + usize::from(cell.columns)).last().unwrap_or(0)
+                };
                 if let Some((part, has_break)) = &selected
                     && (part.start < part.end || *has_break && part.start == part.end)
                 {
-                    let column_of = |offset: usize| {
-                        let before = cells.iter().take_while(|cell| cell.range.start < offset);
-                        before.map(|cell| cell.column + usize::from(cell.columns)).last().unwrap_or(0)
-                    };
                     let after = if *has_break { metrics.stub_width } else { 0. };
                     let (left, right) = (x(column_of(part.start)), x(column_of(part.end)) + after);
                     picture.selection.push(Row { top: row_top, bottom: top(index + 1), left, right });
@@ -793,8 +863,17 @@ impl TerminalView {
                         cursor_cell = Some(cell.clone());
                     }
                 }
-                let selected = selected.filter(|_| selected_text.is_some()).map(|(part, _)| part);
-                for (column, text) in painter.shape(&cells, selected.zip(selected_text), window) {
+                let mut colored: Vec<_> = selected.map(|(part, _)| part).zip(selected_text).into_iter().collect();
+                for found in self.search.iter().flat_map(|search| search.matches.in_line(place.line)) {
+                    let part = found.start.max(range.start)..found.end.min(range.end);
+                    if part.start < part.end {
+                        let is_current = self.search.as_ref().is_some_and(|search| search.current == Some(*found));
+                        let (left, right) = (x(column_of(part.start)), x(column_of(part.end)));
+                        picture.matches[usize::from(is_current)].push(Row { top: row_top, bottom: top(index + 1), left, right });
+                        colored.push((part, match_colors[usize::from(is_current)].1));
+                    }
+                }
+                for (column, text) in painter.shape(&cells, &colored, window) {
                     picture.texts.push((point(bounds.left() + px(column * grid.cell_width), px(row_top)), text));
                 }
                 for (cell, effect) in cells.iter().flat_map(|cell| effects_of(&cell.style).map(move |effect| (cell, effect))) {
@@ -884,16 +963,12 @@ impl TerminalView {
             window.paint_quad(fill(bounds, picture.background));
             let is_picture = picture.backgrounds.iter().map(|(_, rows)| rows.len()).sum::<usize>() > MOST_ROUNDED;
             for (color, rows) in &picture.backgrounds {
-                if is_picture {
-                    for row in rows {
-                        let corners = (point(px(row.left), px(row.top)), point(px(row.right), px(row.bottom)));
-                        window.paint_quad(fill(Bounds::from_corners(corners.0, corners.1), *color));
-                    }
-                } else {
-                    paint_rows(rows, *color, self.grid.line_height, window);
-                }
+                paint_rows(rows, *color, self.grid.line_height, !is_picture, window);
             }
-            paint_rows(&picture.selection, picture.selection_color, self.grid.line_height, window);
+            paint_rows(&picture.selection, picture.selection_color, self.grid.line_height, true, window);
+            for (rows, color) in picture.matches.iter().zip(picture.match_colors) {
+                paint_rows(rows, color, self.grid.line_height, rows.len() <= MOST_ROUNDED, window);
+            }
             let line_height = px(self.grid.line_height);
             for (origin, text) in &picture.texts {
                 text.paint(*origin, line_height, TextAlign::Left, None, window, cx).ok();
@@ -1055,7 +1130,7 @@ impl TextPainter<'_> {
 
     /// Text by the column it starts in, which isn't whole for centered text. Characters that are as wide as a cell are shaped
     /// together.
-    fn shape(&self, cells: &[Cell], selected: Option<(Range<usize>, Hsla)>, window: &Window) -> Vec<(f32, ShapedLine)> {
+    fn shape(&self, cells: &[Cell], colored: &[(Range<usize>, Hsla)], window: &Window) -> Vec<(f32, ShapedLine)> {
         let cell_width = self.metrics.letter_width;
         let mut texts = Vec::new();
         // The column that it starts in, the one after it, and the text.
@@ -1071,7 +1146,7 @@ impl TextPainter<'_> {
                 finish(group.take(), &mut texts);
                 continue;
             }
-            let color = selected.as_ref().filter(|(range, _)| range.contains(&cell.range.start)).map(|(_, color)| *color);
+            let color = colored.iter().rfind(|(range, _)| range.contains(&cell.range.start)).map(|(_, color)| *color);
             let run = self.run(cell, color);
             if !cell.fills_its_cell() {
                 finish(group.take(), &mut texts);
@@ -1107,7 +1182,14 @@ impl TextPainter<'_> {
 }
 
 /// Rounded, as backgrounds and the selection are in an editor (`BackgroundOutline`).
-fn paint_rows(rows: &[Row], color: Hsla, line_height: f32, window: &mut Window) {
+fn paint_rows(rows: &[Row], color: Hsla, line_height: f32, is_rounded: bool, window: &mut Window) {
+    if !is_rounded {
+        for row in rows {
+            let corners = (point(px(row.left), px(row.top)), point(px(row.right), px(row.bottom)));
+            window.paint_quad(fill(Bounds::from_corners(corners.0, corners.1), color));
+        }
+        return;
+    }
     let mut path = gpui::PathBuilder::fill();
     let shapes = selection_outline::shapes(rows);
     for shape in &shapes {
@@ -1141,14 +1223,15 @@ impl Render for TerminalView {
             move |bounds, window, cx| for_layout.update(cx, |this, cx| this.draw(bounds, window, cx)),
             move |bounds, picture, window, cx| for_paint.update(cx, |this, cx| this.paint(bounds, picture, window, cx)),
         );
+        let search = self.search_component(self.width, cx);
         let takes_mouse = self.shown.state.mouse != MouseTracking::None;
         let State { is_alternate, .. } = self.shown.state;
         div()
             .size_full()
             .relative()
             .bg(palette::hsla(self.palette.background))
-            .on_action(cx.listener(|this, action: &PerformAction, _, cx| {
-                if !this.perform(&action.id, cx) {
+            .on_action(cx.listener(|this, action: &PerformAction, window, cx| {
+                if !this.perform(&action.id, window, cx) {
                     cx.propagate();
                 }
             }))
@@ -1178,6 +1261,7 @@ impl Render for TerminalView {
                     .child(error)
             }))
             .children((!is_alternate).then(|| scrollbar::overlay(&self.scrollbar, Axis::Vertical, false)))
+            .children(search.map(|search| div().absolute().top_0().right_0().child(search)))
     }
 }
 

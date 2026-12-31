@@ -169,6 +169,7 @@ impl Contents {
             cursor: self.emulator.cursor_look(),
             mouse: modes.mouse,
             wheel_is_arrows: modes.wheel_is_arrows,
+            name: String::new(),
             hides_typing: false,
             runs_program: false,
         };

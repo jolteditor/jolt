@@ -417,7 +417,7 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
         "OverrideFileTypeAction" => return file,
         // `ShowFilePathAction.getFile`: for one file.
         "ShowFilePath" if context.paths().len() > 1 => return false,
-        "RevealGroup" | "RevealIn" | "OpenInAssociatedApplication" | "ShowFilePath" => present_open_in(item, true),
+        "RevealGroup" | "RevealIn" | "OpenInAssociatedApplication" | "ShowFilePath" | OPEN_IN_TERMINAL => present_open_in(item, true, cx),
         // `InspectCodeAction`: any selection in a project.
         "InspectCode" => {}
         // `CompareFileWithEditorAction`: a file other than the selected editor's.
@@ -491,7 +491,7 @@ pub(crate) fn nav_bar_menu(context: &FileContext, is_symbol: bool, cx: &App) -> 
         }
         _ if is_symbol => present_symbol(item, context, &git_group, cx),
         "ShowFilePath" if context.path.as_local().is_some() => {
-            present_open_in(item, false);
+            present_open_in(item, false, cx);
             true
         }
         // With Rename and Inline in it, which the Project view's leaves out.
@@ -654,9 +654,7 @@ pub(crate) fn terminal_menu(is_enabled: &dyn Fn(&str) -> bool, cx: &App) -> Vec<
     const GROUP: &str = "Terminal.ReworkedTerminalContextMenu";
     present(ActionGroups::entries_at(GROUP, GROUP, cx), &|item| {
         let id = item.id.clone();
-        if id.as_ref() != "Terminal.Find" {
-            item.set_enabled(is_enabled(&id) || id.as_ref() == "Terminal.PasteFromHistory");
-        }
+        item.set_enabled(is_enabled(&id) || id.as_ref() == "Terminal.PasteFromHistory");
         true
     })
 }
@@ -722,6 +720,10 @@ pub(crate) fn editor_menu(
                 item.set_enabled(enabled);
                 shown
             }
+            "RevealGroup" | "RevealIn" | "OpenInAssociatedApplication" | "ShowFilePath" | OPEN_IN_TERMINAL => {
+                present_open_in(item, false, cx);
+                true
+            }
             _ => present_editor(item, selection, column_mode),
         }
     });
@@ -781,17 +783,24 @@ fn present_editor(item: &mut MenuItem, selection: bool, column_mode: bool) -> bo
         | "RecentChanges" => {}
         id if jolt_editor::FOLDING_ACTIONS.contains(&id) => item.set_enabled(true),
         id if id.starts_with("Expand") || id.starts_with("Collapse") => item.set_enabled(item.submenu.is_some()),
-        "RevealGroup" | "RevealIn" | "OpenInAssociatedApplication" | "ShowFilePath" => present_open_in(item, false),
         _ => return false,
     }
     true
 }
 
+/// `RevealFileInReworkedTerminalAction`.
+pub(crate) const OPEN_IN_TERMINAL: &str = "Terminal.OpenInReworkedTerminal";
+
 /// The Open In group (`RevealGroup`); `path_popup` where `ShowFilePathAction` calls itself "Path
 /// Popup" (the Project view's, editor tabs' and bookmarks' popups).
-fn present_open_in(item: &mut MenuItem, path_popup: bool) {
+fn present_open_in(item: &mut MenuItem, path_popup: bool, cx: &App) {
     match item.id.as_ref() {
         "RevealGroup" | "OpenInAssociatedApplication" => item.set_enabled(true),
+        OPEN_IN_TERMINAL => {
+            // `RevealInPopup`, the place of the group.
+            item.text = ActionTexts::text(OPEN_IN_TERMINAL, Some("RevealInPopup"), cx).unwrap_or_else(|| item.text.clone());
+            item.set_enabled(true);
+        }
         "RevealIn" => {
             item.text = jolt_settings::file_manager_name().into();
             item.set_enabled(true);

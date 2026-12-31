@@ -448,6 +448,8 @@ pub enum EditorAreaEvent {
     SavedAll(Vec<MachinePathBuf>),
     /// Search Everywhere's files with a name.
     FindFile(String),
+    /// `RevealFileInReworkedTerminalAction` on a file.
+    OpenInTerminal(MachinePathBuf),
     /// A link to a folder was followed.
     SelectInProject(MachinePathBuf),
     /// Files were made, renamed or deleted.
@@ -1713,6 +1715,7 @@ impl EditorArea {
             "CloseContent" => self.close_tab(self.active.unwrap(), window, cx),
             "Annotate" => self.toggle_annotation(cx),
             "RevealIn" => crate::context_menus::reveal(&tab.path, cx),
+            crate::context_menus::OPEN_IN_TERMINAL => cx.emit(EditorAreaEvent::OpenInTerminal(tab.path.clone())),
             crate::file_path_popup::ACTION => {
                 let TabContent::Editor(editor) = &tab.content else { return cx.propagate() };
                 let (path, place) = (tab.path.clone(), crate::file_path_popup::PopupPlace::at_caret(editor.read(cx), cx));

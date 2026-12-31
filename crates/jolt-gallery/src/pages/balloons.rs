@@ -9,6 +9,7 @@ use jolt_ui::editor_hint::{EditorHint, HintLink};
 use jolt_ui::label_balloon::LabelBalloons;
 use jolt_ui::notification_balloon::{Notification, NotificationAction, NotificationBalloons, NotificationType};
 use jolt_ui::parameter_info::{ParameterInfo, Signature};
+use jolt_ui::rename_popup::{RenamePopup, RenamePopupEvent};
 use jolt_ui::tool_window_balloon::{BalloonLink, BalloonPlace, MessageType, ToolWindowBalloon};
 
 use crate::gallery::{Content, say};
@@ -44,6 +45,43 @@ impl Render for HintHost {
         });
         div().absolute().inset_0().children(hint)
     }
+}
+
+/// Shows a rename popup once asked to, over the window.
+#[derive(Default)]
+struct RenameHost {
+    popup: Option<gpui::Entity<RenamePopup>>,
+}
+
+impl Render for RenameHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().absolute().inset_0().children(self.popup.clone())
+    }
+}
+
+pub fn rename_popup(_: &mut Window, cx: &mut App) -> Content {
+    let host = cx.new(|_| RenameHost::default());
+    let shown = host.clone();
+    Content::new(move |_, _| {
+        let host = shown.clone();
+        let button = opened("Rename", move |bounds, window, cx| {
+            host.update(cx, |host, cx| {
+                let popup = cx.new(|cx| RenamePopup::new("Session name:", "Local", bounds, window, cx));
+                cx.subscribe(&popup, |host, _, event: &RenamePopupEvent, cx| match event {
+                    RenamePopupEvent::Applied(name) => say(format!("Renamed to {name}"), cx),
+                    RenamePopupEvent::Closed => {
+                        host.popup = None;
+                        cx.notify();
+                    }
+                })
+                .detach();
+                host.popup = Some(popup);
+                cx.notify();
+            });
+        });
+        vec![section("Above its target", vec![button])]
+    })
+    .over(host)
 }
 
 pub fn hints(_: &mut Window, cx: &mut App) -> Content {

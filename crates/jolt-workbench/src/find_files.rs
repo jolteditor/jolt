@@ -160,8 +160,12 @@ fn find_message_with(key: &str, args: &[&str], cx: &App) -> String {
 const FIELD_FRAME: jolt_ui::search_text_area::Frame = jolt_ui::search_text_area::Frame { top: 5., left: 3., bottom: 5., right: 3. };
 /// `FindPopupPanel` doesn't turn islands on; its icons panel is laid out once, keeping the clear
 /// button's room.
-const FIELD_STYLE: jolt_ui::search_text_area::Style =
-    jolt_ui::search_text_area::Style { islands: false, border: jolt_ui::search_text_area::FieldBorder::SearchArea, reserve_clear: true };
+const FIELD_STYLE: jolt_ui::search_text_area::Style = jolt_ui::search_text_area::Style {
+    islands: false,
+    border: jolt_ui::search_text_area::FieldBorder::SearchArea,
+    reserve_clear: true,
+    new_line: true,
+};
 
 const SERVICE_KEY: &str = "find.popup";
 const SPLITTER_SERVICE_KEY: &str = "find.popup.splitter";
@@ -2179,6 +2183,7 @@ impl FindFiles {
             islands: false,
             border: jolt_ui::search_text_area::FieldBorder::SearchArea,
             reserve_clear: true,
+            new_line: true,
         };
         let search_width =
             jolt_ui::search_text_area::SearchTextArea::preferred_width(frame, style, SEARCH_COLUMNS * width("m", &font), false, 3)

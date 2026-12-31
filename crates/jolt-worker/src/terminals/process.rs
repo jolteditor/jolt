@@ -5,6 +5,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -16,6 +17,7 @@ use jolt_protocol::{
 use jolt_terminal::{Key, KeyEvent, MouseAction, MouseButton, MouseEvent, MouseTracking, Viewer};
 
 use super::pty::Pty;
+use super::searching::Searching;
 use super::{shell, unix};
 
 /// The minimum time between two updates of a client. IntelliJ sends its output at the same interval.
@@ -56,9 +58,18 @@ enum Event {
     Stop,
 }
 
+/// Programs inherit which signals are ignored, and applications ignore SIGTERM on macOS.
+fn reset_signals() {
+    for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGALRM, libc::SIGTERM, libc::SIGCHLD] {
+        // SAFETY: this sets the default action, not a handler.
+        unsafe { libc::signal(signal, libc::SIG_DFL) };
+    }
+}
+
 pub fn run(folder: &Path, id: String) {
     // The process is independent of the worker that started it.
     _ = rustix::process::setsid();
+    reset_signals();
     let started = start(folder, &id);
     let answer = match &started {
         Ok(_) => TerminalStarted::Started(id.clone()),
@@ -110,10 +121,13 @@ fn start(folder: &Path, id: &str) -> io::Result<(Terminal, Receiver<Event>)> {
         let code = child.wait().ok().and_then(|status| status.code());
         drop(exits.send(Event::Exited(code)));
     });
-    let info = TerminalInfo { id: id.to_owned(), project, folder: working_directory, started_at: SystemTime::now() };
-    thread::spawn(move || accept(&listener, &info, &events));
+    let info = TerminalInfo { id: id.to_owned(), project, folder: working_directory, started_at: SystemTime::now(), name: String::new() };
+    let info = Arc::new(Mutex::new(info));
+    let shared = info.clone();
+    thread::spawn(move || accept(&listener, &shared, &events));
 
     let terminal = Terminal {
+        info,
         contents,
         pty,
         shell,
@@ -161,12 +175,16 @@ fn write(mut pty: File, typed: &Receiver<Vec<u8>>) {
     }
 }
 
-fn accept(listener: &UnixListener, info: &TerminalInfo, events: &SyncSender<Event>) {
+fn lock(info: &Mutex<TerminalInfo>) -> MutexGuard<'_, TerminalInfo> {
+    info.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn accept(listener: &UnixListener, info: &Mutex<TerminalInfo>, events: &SyncSender<Event>) {
     for (number, socket) in (0..).zip(listener.incoming()) {
         let Ok(pipe) = socket.and_then(unix::over_socket) else { continue };
         let outgoing = pipe.outgoing.clone();
         let send = move |message: FromTerminalProcess| drop(outgoing.try_send(message.encoded().into()));
-        send(FromTerminalProcess::Info(info.clone()));
+        send(FromTerminalProcess::Info(lock(info).clone()));
         let events = events.clone();
         thread::spawn(move || {
             while let Ok(message) = pipe.incoming.recv_blocking() {
@@ -187,6 +205,7 @@ fn accept(listener: &UnixListener, info: &TerminalInfo, events: &SyncSender<Even
 }
 
 struct Terminal {
+    info: Arc<Mutex<TerminalInfo>>,
     contents: Contents,
     pty: Pty,
     /// The process ID.
@@ -226,6 +245,9 @@ struct Client {
     /// Sent with the next update, so that a slow client doesn't get more than one of each.
     has_bell: bool,
     copied: Option<TerminalOutput>,
+    searching: Option<Searching>,
+    /// When it can search more lines.
+    searches_at: Instant,
     size: Option<TerminalSize>,
     look: Option<TerminalLook>,
 }
@@ -262,6 +284,8 @@ impl Terminal {
                     updated_at: None,
                     has_bell: false,
                     copied: None,
+                    searching: None,
+                    searches_at: Instant::now(),
                     size: None,
                     look: None,
                 }),
@@ -355,6 +379,11 @@ impl Terminal {
         match input {
             TerminalInput::Updated => self.clients[at].is_busy = false,
             TerminalInput::WantLines(lines) => self.clients[at].viewer.want(lines),
+            TerminalInput::Search(query) => {
+                self.clients[at].searching = Searching::new(&query);
+                // Searches the screen.
+                self.clients[at].version = None;
+            }
             TerminalInput::Resize(size) => {
                 self.clients[at].size = Some(size);
                 self.follow_active(number, false);
@@ -387,6 +416,10 @@ impl Terminal {
                 self.type_bytes(b"\x0c".into());
             }
             TerminalInput::Clear => {}
+            TerminalInput::Rename(name) => {
+                lock(&self.info).name = name;
+                self.version += 1;
+            }
             TerminalInput::Paste(text) => {
                 self.follow_active(number, true);
                 self.type_bytes(pasted(&text, self.contents.modes().brackets_paste).into());
@@ -467,23 +500,51 @@ impl Terminal {
 
         let version = self.version;
         let is_due = |client: &Client| !client.is_busy && client.updated_at.is_none_or(|at| now >= at + INTERVAL);
-        let has_news = |client: &Client| client.version != Some(version) || client.viewer.has_more();
+        let has_news = |client: &Client| {
+            let has_found = client.searching.as_ref().is_some_and(Searching::has_found);
+            client.version != Some(version) || client.viewer.has_more() || has_found
+        };
         for client in self.clients.iter().filter(|client| has_news(client) && !client.is_busy && !is_due(client)) {
             client.updated_at.map(|at| at + INTERVAL).into_iter().for_each(&mut wake_at);
         }
-        if !self.clients.iter().any(|client| has_news(client) && is_due(client)) {
+        let is_searching = |client: &Client| client.searching.as_ref().is_some_and(|searching| !searching.is_complete());
+        for client in self.clients.iter().filter(|client| is_searching(client) && now < client.searches_at) {
+            wake_at(client.searches_at);
+        }
+        let can_search = |client: &Client| is_searching(client) && now >= client.searches_at;
+        if !self.clients.iter().any(|client| has_news(client) && is_due(client) || can_search(client)) {
             return next;
         }
         self.pty_state = self.read_pty_state();
         let mut screen = self.contents.screen();
         (screen.state.hides_typing, screen.state.runs_program) = self.pty_state;
+        screen.state.name = lock(&self.info).name.clone();
         for client in &mut self.clients {
-            if !is_due(client) {
+            let is_due = is_due(client);
+            if let Some(searching) = &mut client.searching {
+                if is_due {
+                    searching.follow(&screen, |lines| self.contents.read(lines))
+                } else {
+                    searching.skip(&screen)
+                }
+                if now >= client.searches_at {
+                    searching.search_older(&screen, |lines| self.contents.read(lines));
+                    client.searches_at = now + INTERVAL;
+                }
+                if !searching.is_complete() {
+                    wake_at(client.searches_at);
+                }
+            }
+            if !is_due {
+                if client.searching.as_ref().is_some_and(Searching::has_found) {
+                    wake_at(now + INTERVAL);
+                }
                 client.viewer.skip(&screen);
                 continue;
             }
             client.version = Some(version);
-            let update = client.viewer.update(&screen, |lines| self.contents.read(lines));
+            let mut update = client.viewer.update(&screen, |lines| self.contents.read(lines));
+            update.found = client.searching.as_mut().and_then(Searching::take_found);
             if !update.is_empty() {
                 client.send(TerminalOutput::Update(Box::new(update)));
                 client.is_busy = true;

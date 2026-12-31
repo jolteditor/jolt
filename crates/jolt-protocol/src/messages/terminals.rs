@@ -3,7 +3,7 @@
 use std::ops::Range;
 use std::time::SystemTime;
 
-use jolt_terminal::{CellSize, Colors, CursorLook, KeyEvent, MouseEvent, Size, Update};
+use jolt_terminal::{CellSize, Colors, CursorLook, KeyEvent, MouseEvent, Query, Size, Update};
 use prost::Message as _;
 
 use super::{Said, Talk};
@@ -43,6 +43,8 @@ pub struct TerminalInfo {
     pub project: WorkerPath,
     pub folder: WorkerPath,
     pub started_at: SystemTime,
+    /// The name that the user gave it, or an empty one.
+    pub name: String,
 }
 
 /// Subscribes to a terminal. The first output is a complete [`Update`].
@@ -110,6 +112,10 @@ pub enum TerminalInput {
     Clear,
     /// Requests lines of the scrollback.
     WantLines(Range<u64>),
+    /// Searches the lines, and sends the matches with the updates. An empty text ends the search.
+    Search(Query),
+    /// Changes the name.
+    Rename(String),
     /// The last [`TerminalOutput::Update`] was processed. The next one is only sent after this.
     Updated,
 }
