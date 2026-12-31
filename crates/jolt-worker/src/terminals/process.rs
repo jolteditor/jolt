@@ -3,7 +3,7 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixListener;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -19,6 +19,15 @@ use jolt_terminal::{Key, KeyEvent, MouseAction, MouseButton, MouseEvent, MouseTr
 use super::pty::Pty;
 use super::searching::Searching;
 use super::{shell, unix};
+
+/// The arguments of the process, after [`super::unix::ARGUMENT`].
+pub struct Arguments {
+    /// The one of the sockets.
+    pub folder: PathBuf,
+    pub id: String,
+    /// How long the terminal runs without a connection.
+    pub limit: Option<Duration>,
+}
 
 /// The minimum time between two updates of a client. IntelliJ sends its output at the same interval.
 const INTERVAL: Duration = Duration::from_millis(20);
@@ -52,25 +61,35 @@ enum Event {
     OutputEnded,
     /// With the exit code, if the shell has one.
     Exited(Option<i32>),
-    Connected(u64, Send),
+    Connected,
+    /// Wants the output.
+    Shows(u64, Send),
     Input(u64, TerminalInput),
     Disconnected(u64),
     Stop,
 }
 
-/// Programs inherit which signals are ignored, and applications ignore SIGTERM on macOS.
+/// Programs inherit which signals are ignored and blocked. On macOS, applications ignore SIGTERM, and the threads of Grand Central Dispatch,
+/// on which Jolt starts this process, block all signals.
 fn reset_signals() {
+    // SAFETY: `none` is initialized by `sigemptyset`.
+    unsafe {
+        let mut none = std::mem::zeroed();
+        libc::sigemptyset(&mut none);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+    }
     for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGALRM, libc::SIGTERM, libc::SIGCHLD] {
         // SAFETY: this sets the default action, not a handler.
         unsafe { libc::signal(signal, libc::SIG_DFL) };
     }
 }
 
-pub fn run(folder: &Path, id: String) {
+pub fn run(arguments: &Arguments) {
     // The process is independent of the worker that started it.
     _ = rustix::process::setsid();
     reset_signals();
-    let started = start(folder, &id);
+    let started = start(arguments);
+    let Arguments { folder, id, .. } = arguments;
     let answer = match &started {
         Ok(_) => TerminalStarted::Started(id.clone()),
         Err(error) => TerminalStarted::Failed(error.to_string()),
@@ -88,7 +107,7 @@ pub fn run(folder: &Path, id: String) {
     }
 }
 
-fn start(folder: &Path, id: &str) -> io::Result<(Terminal, Receiver<Event>)> {
+fn start(Arguments { folder, id, limit }: &Arguments) -> io::Result<(Terminal, Receiver<Event>)> {
     let mut request = Vec::new();
     io::stdin().read_to_end(&mut request)?;
     let request = StartTerminal::decoded(&request).ok_or_else(|| io::Error::other("The request is invalid"))?;
@@ -121,10 +140,21 @@ fn start(folder: &Path, id: &str) -> io::Result<(Terminal, Receiver<Event>)> {
         let code = child.wait().ok().and_then(|status| status.code());
         drop(exits.send(Event::Exited(code)));
     });
-    let info = TerminalInfo { id: id.to_owned(), project, folder: working_directory, started_at: SystemTime::now(), name: String::new() };
+    let info = TerminalInfo {
+        id: id.clone(),
+        project,
+        folder: working_directory,
+        started_at: SystemTime::now(),
+        name: String::new(),
+        runs_program: false,
+        title: String::new(),
+        command: String::new(),
+        limit_seconds: limit.map(|limit| u32::try_from(limit.as_secs()).unwrap_or(u32::MAX)),
+    };
     let info = Arc::new(Mutex::new(info));
-    let shared = info.clone();
-    thread::spawn(move || accept(&listener, &shared, &events));
+    let (shared, checked) = (info.clone(), pty.try_clone()?);
+    let describe = move || TerminalInfo { runs_program: checked.runs_program(shell), ..lock(&shared).clone() };
+    thread::spawn(move || accept(&listener, &describe, &events));
 
     let terminal = Terminal {
         info,
@@ -133,6 +163,9 @@ fn start(folder: &Path, id: &str) -> io::Result<(Terminal, Receiver<Event>)> {
         shell,
         typed,
         clients: Vec::new(),
+        connections: 0,
+        limit: *limit,
+        ends_at: limit.map(|limit| Instant::now() + limit),
         version: 0,
         active: None,
         size,
@@ -179,17 +212,20 @@ fn lock(info: &Mutex<TerminalInfo>) -> MutexGuard<'_, TerminalInfo> {
     info.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn accept(listener: &UnixListener, info: &Mutex<TerminalInfo>, events: &SyncSender<Event>) {
+fn accept(listener: &UnixListener, describe: &impl Fn() -> TerminalInfo, events: &SyncSender<Event>) {
     for (number, socket) in (0..).zip(listener.incoming()) {
         let Ok(pipe) = socket.and_then(unix::over_socket) else { continue };
         let outgoing = pipe.outgoing.clone();
         let send = move |message: FromTerminalProcess| drop(outgoing.try_send(message.encoded().into()));
-        send(FromTerminalProcess::Info(lock(info).clone()));
+        send(FromTerminalProcess::Info(describe()));
+        if events.send(Event::Connected).is_err() {
+            return;
+        }
         let events = events.clone();
         thread::spawn(move || {
             while let Ok(message) = pipe.incoming.recv_blocking() {
                 let event = match ToTerminalProcess::decoded(&message) {
-                    Some(ToTerminalProcess::Show) => Event::Connected(number, Box::new(send.clone())),
+                    Some(ToTerminalProcess::Show) => Event::Shows(number, Box::new(send.clone())),
                     Some(ToTerminalProcess::Input(input)) => Event::Input(number, input),
                     Some(ToTerminalProcess::Stop) => Event::Stop,
                     // From a newer worker.
@@ -213,6 +249,11 @@ struct Terminal {
     /// Written to the PTY by another thread.
     typed: Sender<Vec<u8>>,
     clients: Vec<Client>,
+    /// Also those that don't show the output, with which a worker keeps the terminal running.
+    connections: usize,
+    limit: Option<Duration>,
+    /// When the time limit is over, while there is no connection.
+    ends_at: Option<Instant>,
     /// Increased by each change of `contents`.
     version: u64,
     /// The client that sent the last input. The terminal has its size and look.
@@ -262,7 +303,7 @@ impl Terminal {
     /// Returns after the shell has exited.
     fn run(mut self, events: &Receiver<Event>) {
         loop {
-            let deadline = self.send_updates(Instant::now());
+            let deadline = [self.send_updates(Instant::now()), self.ends_at].into_iter().flatten().min();
             let event = match deadline {
                 Some(deadline) => events.recv_timeout(deadline.saturating_duration_since(Instant::now())),
                 None => events.recv().map_err(|_| RecvTimeoutError::Disconnected),
@@ -275,7 +316,11 @@ impl Terminal {
                     }
                 }
                 Ok(Event::Exited(code)) => self.exit = Some(Exit { code, until: Instant::now() + DRAINS_FOR }),
-                Ok(Event::Connected(number, send)) => self.clients.push(Client {
+                Ok(Event::Connected) => {
+                    self.connections += 1;
+                    self.ends_at = None;
+                }
+                Ok(Event::Shows(number, send)) => self.clients.push(Client {
                     number,
                     send,
                     viewer: Viewer::default(),
@@ -293,6 +338,8 @@ impl Terminal {
                 Ok(Event::Disconnected(number)) => {
                     self.clients.retain(|client| client.number != number);
                     self.active = self.active.filter(|active| *active != number);
+                    self.connections -= 1;
+                    self.ends_at = self.limit.filter(|_| self.connections == 0).map(|limit| Instant::now() + limit);
                 }
                 Ok(Event::Stop) => return self.pty.end_programs(self.shell, EXITS_WITHIN),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -303,6 +350,9 @@ impl Terminal {
             {
                 let code = exit.code;
                 return self.finish(events, code);
+            }
+            if self.ends_at.is_some_and(|end| Instant::now() >= end) {
+                return self.pty.end_programs(self.shell, EXITS_WITHIN);
             }
         }
     }
@@ -518,7 +568,12 @@ impl Terminal {
         self.pty_state = self.read_pty_state();
         let mut screen = self.contents.screen();
         (screen.state.hides_typing, screen.state.runs_program) = self.pty_state;
-        screen.state.name = lock(&self.info).name.clone();
+        {
+            let mut info = lock(&self.info);
+            screen.state.name.clone_from(&info.name);
+            info.title.clone_from(&screen.state.title);
+            info.command = self.contents.command().unwrap_or_default().to_owned();
+        }
         for client in &mut self.clients {
             let is_due = is_due(client);
             if let Some(searching) = &mut client.searching {

@@ -340,7 +340,7 @@ session, each sends what the other is missing. VS Code does this too, and most o
 |---|---|---|---|
 | Short drop | Go on | Go on | Can be edited; saving waits |
 | Longer drop | Go on | Go on until the session ends | Read-only; unsaved text is kept locally |
-| Jolt quits | Go on | End, later after 30 minutes | Open again at the next start |
+| Jolt quits | See [Holders](#holders) | End, later after 30 minutes | Open again at the next start |
 | Jolt updates | Go on | Start again | Open again |
 | The server restarts | End, and Jolt says so | Start again | Are read again |
 
@@ -380,8 +380,10 @@ machine that has an open project (`jolt-workbench/src/workers.rs`). Servers are 
 
 - **The folder of a worker** is `~/.jolt/workers/HASH`, which only the user can open. It has the program, its log and its socket.
 - **The worker has the environment of the user's login shell**, as Jolt has on macOS. `ssh` starts programs with hardly any variables.
-- **It ends a minute or two after its last session.** A session lasts up to three hours without a connection, see
-  [Connections that drop](#connections-that-drop). When Jolt quits or disconnects, it says so, and the session ends at once.
+- **It runs until the user stops it** with Stop Jolt on Server in the server's menu, which also ends all terminals and the workers of
+  other versions. After an update of Jolt, another worker is started, and the old one ends within two minutes once it has no session.
+- **A session lasts up to three hours without a connection**, see [Connections that drop](#connections-that-drop). When Jolt quits or
+  disconnects, it says so, and the session ends at once.
 - **Workers that weren't started for 30 days are deleted** when another one starts.
 - **No folder is trusted until Jolt says so.** Jolt tells each worker which folders of its machine are trusted (`TrustFolders`), before
   anything else, after every change and again after a new session. The worker decides with it, also for worktrees. A folder is
@@ -483,6 +485,9 @@ Jolt sends keys, not their escape sequences. The sequence for a key depends on m
 - **The PTY** is opened with `rustix`. Windows needs ConPTY and named pipes, and has no terminals until then.
 - **The process ends with the shell.** Closing a terminal sends SIGHUP to the shell and to the program in the foreground, and SIGKILL
   after a second.
+- **A terminal can have a time limit**, which counts while no worker is connected to it. The worker inside Jolt starts terminals with 5
+  minutes, and stays connected to them also if their project isn't loaded. The worker on a server gives no limit. What Jolt asks when a
+  project is closed depends only on this limit (`terminal/closing.rs`), not on where the project is.
 - **The size is that of the window last typed in**, also its colours and the size of a character, for programs that ask.
 - **The clipboard:** what a program copies (OSC 52) goes to the Jolt last typed in. Programs can't read the clipboard, as in IntelliJ.
 - **Images** are off at first, as in IntelliJ.
@@ -683,7 +688,6 @@ Afterwards: macOS as a server, language servers that outlive Jolt and are shared
 
 | Question | Proposed |
 |---|---|
-| What happens to terminals on this computer when Jolt quits or a project is closed? | They end. Jolt asks first if a program is running. They keep running over an update or a restart, for at most 5 minutes without Jolt |
 | How long do language servers on a server run without a client? | 30 minutes |
 
 Decided on 31 December 2026, as values to start with:
@@ -695,6 +699,8 @@ Decided on 31 December 2026, as values to start with:
   them. The menu of a server gets an action that stops the worker and its terminals. After an update of Jolt, the old worker ends once it
   has no clients.
 - Closing a project on a server asks whether to keep or end its terminals if a program is running in one.
+- On this computer, terminals end when their project is closed or Jolt quits. Jolt asks first if a program is running. They keep running
+  over an update, a restart or a crash, for at most 5 minutes without Jolt.
 
 | Worker for Linux | x64 | arm64 |
 |---|---|---|

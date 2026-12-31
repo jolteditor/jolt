@@ -12,6 +12,7 @@ use crate::cloning::{CloneRequest, CloneState, Cloned, Cloning};
 use crate::groups::GroupId;
 use crate::no_project::NoProject;
 use crate::project_sidebar::{ProjectSidebar, Shown};
+use crate::terminal::closing::{self, Closing, Ending};
 use crate::{OpenProjects, Workbench};
 
 /// How a project opens.
@@ -509,12 +510,40 @@ impl ProjectsWindow {
     pub(crate) fn close(
         &mut self,
         root: &MachinePath,
+        terminals: Terminals,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(bool, &mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let roots = vec![root.to_owned()];
+        if terminals == Terminals::KeepRunning || !closing::concerns(&roots, cx) {
+            return self.close_asked(root, Ending::default(), window, cx, then);
+        }
+        let (this, handle, root) = (cx.weak_entity(), window.window_handle(), root.to_owned());
+        let asked = move |ending: Option<Ending>, cx: &mut App| {
+            let go_on = move |_: gpui::AnyView, window: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| match ending {
+                    Some(ending) => this.close_asked(&root, ending, window, cx, then),
+                    None => then(false, this, window, cx),
+                })
+            };
+            handle.update(cx, go_on).ok();
+        };
+        closing::ask(roots, Closing::Project, handle, cx, asked);
+    }
+
+    /// The same after the user was asked about running programs. `ending` ends once the files are saved.
+    fn close_asked(
+        &mut self,
+        root: &MachinePath,
+        ending: Ending,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(bool, &mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let project = self.projects.iter().find(|project| project.root == root);
         let Some(workbench) = project.and_then(|project| project.workbench.clone()) else {
+            ending.end(cx).detach();
             self.close_saved(root, window, cx);
             return then(true, self, window, cx);
         };
@@ -525,6 +554,7 @@ impl ProjectsWindow {
                 let end = |window: &mut Window, cx: &mut App| {
                     this.update(cx, |this, cx| {
                         if is_saved {
+                            ending.end(cx).detach();
                             this.close_saved(&root, window, cx);
                         }
                         then(is_saved, this, window, cx);
@@ -561,10 +591,37 @@ impl ProjectsWindow {
         cx.notify();
     }
 
-    /// Saves the files of all projects before the window closes, up to one that stays unsaved. `then` hears whether there is one.
+    /// Asks about running programs and saves the files of all projects before the window closes, up to one that stays unsaved. `then` hears
+    /// whether the window can close.
     fn prepare_to_close(&mut self, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(bool, &mut Window, &mut App) + 'static) {
         let loaded: Vec<_> = self.projects.iter().filter_map(|project| project.workbench.clone()).collect();
-        prepare_each(loaded.into_iter(), window, cx, Box::new(then));
+        let roots: Vec<_> = self.projects.iter().map(|project| project.root.clone()).collect();
+        if !closing::concerns(&roots, cx) {
+            return prepare_each(loaded.into_iter(), window, cx, Box::new(then));
+        }
+        let handle = window.window_handle();
+        let asked = move |ending: Option<Ending>, cx: &mut App| {
+            let is_going_on = ending.is_some();
+            let saved = move |is_saved: bool, window: &mut Window, cx: &mut App| match ending {
+                Some(ending) if is_saved => {
+                    let ended = ending.end(cx);
+                    window
+                        .spawn(cx, async move |cx| {
+                            ended.await;
+                            cx.update(|window, cx| then(true, window, cx)).ok();
+                        })
+                        .detach();
+                }
+                _ => then(false, window, cx),
+            };
+            handle
+                .update(cx, |_, window, cx| match is_going_on {
+                    true => prepare_each(loaded.into_iter(), window, cx, Box::new(saved)),
+                    false => saved(false, window, cx),
+                })
+                .ok();
+        };
+        closing::ask(roots, Closing::Jolt, handle, cx, asked);
     }
 }
 
@@ -772,26 +829,72 @@ pub(crate) fn move_project(root: MachinePathBuf, other: MachinePathBuf, below: b
     with_window(cx, move |this, _, cx| this.move_project(&root, &other, below, cx));
 }
 
+/// What closing a project does to its terminals.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Terminals {
+    /// See [`closing`].
+    Ask,
+    KeepRunning,
+}
+
 /// `CloseProjectsActionBase`: closes the projects at `roots`, each once its files are saved.
 pub(crate) fn close_projects(roots: Vec<MachinePathBuf>, cx: &mut App) {
-    close_projects_then(roots, cx, |_| {});
+    close_projects_then(roots, Terminals::Ask, cx, |_| {});
 }
 
 /// The same, and goes on once each is closed or stays open.
-pub(crate) fn close_projects_then(mut roots: Vec<MachinePathBuf>, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+pub(crate) fn close_projects_then(
+    mut roots: Vec<MachinePathBuf>,
+    terminals: Terminals,
+    cx: &mut App,
+    then: impl FnOnce(&mut App) + 'static,
+) {
     cx.defer(move |cx| {
         // The one in front last, so that none comes to the front only to be closed.
         roots.sort_by_key(|root| OpenProjects::at(root, cx).map(|project| project.in_front));
-        close_next(roots.into_iter(), cx, Box::new(then));
+        close_next(roots.into_iter(), terminals, cx, Box::new(then));
     });
 }
 
-fn close_next(mut roots: std::vec::IntoIter<MachinePathBuf>, cx: &mut App, then: Box<dyn FnOnce(&mut App)>) {
+fn close_next(mut roots: std::vec::IntoIter<MachinePathBuf>, terminals: Terminals, cx: &mut App, then: Box<dyn FnOnce(&mut App)>) {
     let (Some(root), Some(window)) = (roots.next(), ProjectsWindow::find(cx)) else { return then(cx) };
     let closed = window.update(cx, |this, window, cx| {
-        this.close(&root, window, cx, |_, _, _, cx| cx.defer(move |cx| close_next(roots, cx, then)));
+        this.close(&root, terminals, window, cx, move |_, _, _, cx| cx.defer(move |cx| close_next(roots, terminals, cx, then)));
     });
     if let Err(error) = closed {
         log::error!("cannot close the project at {}: {error}", root.display());
     }
+}
+
+/// Quits Jolt after the user was asked about running programs, and once all files are saved.
+pub fn quit(cx: &mut App) {
+    /// Whether the user is being asked.
+    #[derive(Default)]
+    struct Quitting(bool);
+    impl gpui::Global for Quitting {}
+
+    if std::mem::replace(&mut cx.default_global::<Quitting>().0, true) {
+        return;
+    }
+    let asked = |ending: Option<Ending>, cx: &mut App| {
+        cx.set_global(Quitting(false));
+        let Some(ending) = ending else { return };
+        crate::save_all(cx, move |is_saved, cx| {
+            if is_saved {
+                let ended = ending.end(cx);
+                cx.spawn(async move |cx| {
+                    ended.await;
+                    cx.update(|cx| cx.quit());
+                })
+                .detach();
+            }
+        });
+    };
+    cx.defer(move |cx| {
+        let roots = crate::open_project_folders(cx);
+        match ProjectsWindow::find(cx) {
+            Some(window) if closing::concerns(&roots, cx) => closing::ask(roots, Closing::Jolt, window.into(), cx, asked),
+            _ => asked(Some(Ending::default()), cx),
+        }
+    });
 }

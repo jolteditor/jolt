@@ -205,7 +205,7 @@ pub use projects_window::{
     LastOpen, ProjectsWindow, Showing, clone_repository, describe_empty, describe_project_view, describe_sidebar, last_open,
     restore_projects,
 };
-pub use projects_window::{focus_project_list, new_group as new_project_group};
+pub use projects_window::{focus_project_list, new_group as new_project_group, quit};
 pub use workbench::app_updates::{check_for_updates, check_for_updates_over, tell_update_failed, updates_itself};
 pub use workbench::customizing::code_toolbar_name;
 pub use workbench::{Workbench, choose_frame_option, frame_option, save_all};

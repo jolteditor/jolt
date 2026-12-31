@@ -26,7 +26,7 @@ message TerminalResponse {
   }
 }
 
-// Starts the user's shell. It keeps running until it exits or StopTerminal, also without a connection.
+// Starts the user's shell. It runs until it exits, StopTerminal or the time limit of the worker, see TerminalInfo.
 message StartTerminal {
   // The project that the terminal belongs to.
   Path project = 1;
@@ -48,6 +48,7 @@ message StartTerminalAnswer {
 }
 
 message ListTerminals {
+  // Without it, the terminals of all projects.
   Path project = 1;
 }
 
@@ -63,6 +64,14 @@ message TerminalInfo {
   uint64 started_at = 4;
   // The name that the user gave the terminal.
   string name = 5;
+  // Whether a program is running in the foreground of the shell.
+  bool runs_program = 6;
+  // The title set by a program.
+  string title = 7;
+  // How long the terminal runs without a worker connected to it. No limit if absent.
+  optional uint32 limit_seconds = 8;
+  // The running command, if the shell reports it.
+  string command = 9;
 }
 
 // Subscribes to a terminal. The client sends TerminalInput. The first output is a complete TerminalUpdate.

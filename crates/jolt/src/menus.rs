@@ -493,16 +493,8 @@ fn is_on(id: &str, cx: &App) -> bool {
 
 fn perform(id: &str, cx: &mut App) {
     match id {
-        "Exit" | "SaveAll" => {
-            let quit = id == "Exit";
-            cx.defer(move |cx| {
-                jolt_workbench::save_all(cx, move |is_saved, cx| {
-                    if is_saved && quit {
-                        cx.quit()
-                    }
-                })
-            })
-        }
+        "Exit" => jolt_workbench::quit(cx),
+        "SaveAll" => cx.defer(|cx| jolt_workbench::save_all(cx, |_, _| {})),
         // `OpenFileAction`: a folder chosen natively opens as a project.
         "OpenFile" => jolt_workbench::open_project_with_chooser(cx),
         // `GetFromVersionControlAction`, `GitCloneAction`.

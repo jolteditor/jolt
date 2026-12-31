@@ -19,7 +19,7 @@ use jolt_remote::Link;
 use jolt_settings::trusted_projects::{self, TrustChanged};
 pub(crate) use jolt_ui::answers::{detach, in_time, in_time_on, then, then_in};
 use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
-use jolt_worker::ChangesOnDisk;
+use jolt_worker::{ChangesOnDisk, Settings};
 
 pub(crate) mod servers;
 #[cfg(test)]
@@ -362,11 +362,17 @@ impl Order {
     }
 }
 
+/// How long terminals run after Jolt has ended without closing them, as over an update.
+const TERMINAL_LIMIT: Duration = Duration::from_secs(5 * 60);
+
 /// Starts the worker for this computer's projects. The messages to it are the same as to any other.
 fn local(executor: &BackgroundExecutor, clock: WorkerClock, trial: Arc<trial::Trial>) -> (Client, Host) {
-    let changes = if executor.is_test() { ChangesOnDisk::Ignored } else { ChangesOnDisk::Told };
+    let settings = match executor.is_test() {
+        true => Settings { changes_on_disk: ChangesOnDisk::Ignored, ..Settings::default() },
+        false => Settings { terminal_limit: Some(TERMINAL_LIMIT), ..Settings::default() },
+    };
     let tasks = executor.clone();
-    let worker = jolt_worker::sessions(clock.clone(), changes, move |task| tasks.spawn(task).detach());
+    let worker = jolt_worker::sessions(clock.clone(), settings, move |task| tasks.spawn(task).detach());
     let (tasks, accepts) = (executor.clone(), worker.clone());
     let connect = move || {
         let (here, there) = pipe();

@@ -38,7 +38,8 @@ pub use terminals::run_if_asked as run_terminal_if_asked;
 pub use trash::use_test_trash;
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
 use std::collections::{HashMap, HashSet};
@@ -78,10 +79,10 @@ use jolt_protocol::{
     ReadPathKinds, ReadSourceFolders, RebaseGit, RebaseGitBranch, ReferencedFile, RefreshFolders, RefreshGitLog, RemoveFromGit,
     RemoveGitRemote, RenameGitBranch, RepeatFileCommand, ResetGitPaths, ResolveGitRevision, RestoreGitPaths, RestoreGitTag,
     RevertGitCommits, RewordGitCommit, RewriteGitCommits, RollBackGitChanges, RunGitOperation, RunLanguageServer, SaveFiles,
-    SaveGitStagedFile, Sessions, ShowGitLog, ShowTerminal, SourceFolder, StartTerminal, StashGitChanges, StopTerminal, TagGitCommit,
-    TellGitOfFiles, TerminalInfo, TerminalOutput, TerminalStarted, TextFound, ToggleFilesReadOnly, TrustFolders, UndoGitRewriting,
-    UnstashGitChanges, UpdateFromGit, UpdateGitBranch, Updates, UsagesFound, WatchDiskChanges, WatchFolders, WatchGitConsole, WatchGitLog,
-    WorkerPath,
+    SaveGitStagedFile, Sessions, ShowGitLog, ShowTerminal, SourceFolder, StartTerminal, StashGitChanges, StopTerminal, StopWorker,
+    TagGitCommit, TellGitOfFiles, TerminalInfo, TerminalOutput, TerminalStarted, TextFound, ToggleFilesReadOnly, TrustFolders,
+    UndoGitRewriting, UnstashGitChanges, UpdateFromGit, UpdateGitBranch, Updates, UsagesFound, WatchDiskChanges, WatchFolders,
+    WatchGitConsole, WatchGitLog, WorkerPath,
 };
 use jolt_vcs_log::{CommitPlace, HistoryError, KeptRows, NotLinear};
 pub use trust::trust_nothing_untold;
@@ -105,20 +106,33 @@ fn first_number() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros() as u64
 }
 
+/// What depends on the program that a worker is in.
+#[derive(Clone, Default)]
+pub struct Settings {
+    pub changes_on_disk: ChangesOnDisk,
+    /// How long terminals run without a worker.
+    pub terminal_limit: Option<Duration>,
+    /// Called after a client has stopped the worker.
+    pub stopped: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
 /// The sessions of the Jolts that connect. Each has a worker, which answers it until the session ends.
 pub fn sessions<C: Clock>(
     clock: C,
-    changes_on_disk: ChangesOnDisk,
+    settings: Settings,
     spawn: impl Fn(BoxFuture<'static, ()>) + Clone + Send + Sync + 'static,
 ) -> Arc<Sessions<C>> {
+    if settings.terminal_limit.is_some() {
+        thread::spawn(terminals::hold_all);
+    }
     let of_session = spawn.clone();
-    Sessions::new(clock, spawn, move |pipe| Box::pin(serve(pipe, changes_on_disk, of_session.clone())))
+    Sessions::new(clock, spawn, move |pipe| Box::pin(serve(pipe, settings.clone(), of_session.clone())))
 }
 
 /// Answers requests until the connection ends, as `jolt_protocol::serve` does.
-async fn serve(pipe: Pipe, changes_on_disk: ChangesOnDisk, spawn: impl Fn(BoxFuture<'static, ()>)) {
-    let projects = folders::Projects::new(changes_on_disk);
-    jolt_protocol::serve(pipe, Arc::new(Worker { projects, ..Default::default() }), spawn).await;
+async fn serve(pipe: Pipe, settings: Settings, spawn: impl Fn(BoxFuture<'static, ()>)) {
+    let projects = folders::Projects::new(settings.changes_on_disk);
+    jolt_protocol::serve(pipe, Arc::new(Worker { projects, settings, ..Default::default() }), spawn).await;
 }
 
 #[derive(Default)]
@@ -128,6 +142,7 @@ struct Worker {
     language_servers: language_servers::Running,
     projects: folders::Projects,
     searched: search::scopes::Listings,
+    settings: Settings,
     stashed_for_rebase: operations::StashedForRebase,
     trust: trust::Trust,
 }
@@ -151,11 +166,11 @@ impl Answers for Worker {
     }
 
     fn StartTerminal(&self, request: StartTerminal, _: &Progress) -> TerminalStarted {
-        terminals::start(request)
+        terminals::start(request, self.settings.terminal_limit)
     }
 
     fn ListTerminals(&self, request: ListTerminals, _: &Progress) -> Vec<TerminalInfo> {
-        terminals::list(&request.project)
+        terminals::list(request.project.as_ref())
     }
 
     fn ShowTerminal(&self, request: ShowTerminal, updates: Updates<TerminalOutput>, heard: Heard<ShowTerminal>) {
@@ -164,6 +179,13 @@ impl Answers for Worker {
 
     fn StopTerminal(&self, request: StopTerminal, _: &Progress) {
         terminals::stop(&request.id);
+    }
+
+    fn StopWorker(&self, _: StopWorker, _: &Progress) {
+        terminals::stop_all();
+        if let Some(stopped) = &self.settings.stopped {
+            stopped();
+        }
     }
 
     fn DescribeMachine(&self, _: DescribeMachine, _: &Progress) -> MachineDescription {
@@ -937,7 +959,7 @@ pub(crate) mod tests {
         }
         let (here, there) = pipe();
         let (client, read_answers) = Client::over(here);
-        let worker = std::thread::spawn(|| block_on(serve(there, ChangesOnDisk::Told, |task| _ = std::thread::spawn(|| block_on(task)))));
+        let worker = std::thread::spawn(|| block_on(serve(there, Settings::default(), |task| _ = std::thread::spawn(|| block_on(task)))));
         let answers = std::thread::spawn(|| block_on(read_answers));
         test(&client, &root);
         // Both end with the last client.

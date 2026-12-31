@@ -310,7 +310,7 @@ fn close_each(
     then: Box<dyn FnOnce(&mut App)>,
 ) {
     let Some(root) = roots.next() else { return cx.defer(then) };
-    projects.close(&root, window, cx, |is_closed, projects, window, cx| {
+    projects.close(&root, crate::projects_window::Terminals::Ask, window, cx, |is_closed, projects, window, cx| {
         if is_closed {
             close_each(roots, projects, window, cx, then);
         }

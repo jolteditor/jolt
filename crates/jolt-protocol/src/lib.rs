@@ -55,7 +55,7 @@ pub use messages::{
     RefreshFolders, RefreshGitLog, RemoveFromGit, RemoveGitRemote, RenameGitBranch, RepeatFileCommand, Request, ResetGitPaths,
     ResolveGitRevision, RestoreGitPaths, RestoreGitTag, RevertGitCommits, RewordGitCommit, RewriteGitCommits, RollBackGitChanges,
     RunGitOperation, RunLanguageServer, SaveFiles, SaveGitStagedFile, SearchEnd, SearchPattern, SearchPosition, SearchScope, SearchedFiles,
-    SearchedTexts, ShowGitLog, ShowTerminal, SourceFolder, StartTerminal, StashGitChanges, StopTerminal, TagGitCommit, Talk,
+    SearchedTexts, ShowGitLog, ShowTerminal, SourceFolder, StartTerminal, StashGitChanges, StopTerminal, StopWorker, TagGitCommit, Talk,
     TellGitOfFiles, TerminalClipboard, TerminalInfo, TerminalInput, TerminalLook, TerminalOutput, TerminalSize, TerminalStarted, TextFound,
     ToLanguageServer, ToTerminalProcess, ToggleFilesReadOnly, TrustFolders, UndoGitRewriting, UnsavedText, UnstashGitChanges,
     UpdateFromGit, UpdateGitBranch, UsagesFound, Watch, WatchDiskChanges, WatchFolders, WatchGitConsole, WatchGitLog,

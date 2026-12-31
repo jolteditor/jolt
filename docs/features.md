@@ -2093,7 +2093,7 @@ says how it works below that. The servers are Linux on x64 and arm64.
   - The list has the servers below this computer, each with its projects and groups. Beside the name is "SSH", "Not connected",
     "Connecting…", "No connection" or "Cannot connect". In trouble a line says when Jolt tries again, with Try Now, or what is wrong, with
     Details, and the projects are gray. The folded list has a dot at the server's icon.
-  - A server's menu: Open Folder…, Clone Repository…, New Group, Connect or Disconnect, Edit Connection…, Remove from the List…. Disconnect saves and closes
+  - A server's menu: Open Folder…, Clone Repository…, New Group, Connect or Disconnect, Stop Jolt on Server…, Edit Connection…, Remove from the List…. Disconnect saves and closes
     its projects. Removing deletes nothing on the server.
   - A click on a server opens its home: user, host and system, or what is wrong with the connection, and the table of its projects. It has buttons
     to clone a repository and to open a folder.
@@ -5130,7 +5130,7 @@ and `editor/hover_popup.rs` in `jolt-editor`, `editor_area/context_actions.rs`, 
   - Empty under Version Control: Changelists, Directory Mappings, File Status Colors, Issue Navigation, Shelf.
   - Inlay Hints: only Code vision.
   - Editor Appearance: rendered documentation and focus on the current declaration are left out.
-  - System Settings: only the idle time, saving when switching applications, syncing in the background and when switching
+  - System Settings: only the action for running processes, the idle time, saving when switching applications, syncing in the background and when switching
     back work. "How it works" does nothing.
   - A page doesn't scroll to a control that Tab reaches out of sight.
   - Diff & Merge: "Go to the next file after reaching last change" and the context lines work. The history of comparisons and
@@ -6342,7 +6342,10 @@ this computer and on servers (`crates/jolt-workbench/src/terminal`).
 - **Works:**
   - Tabs with the user's shell in the project's folder. New Tab, closing tabs and their menu; the question before a running program is
     terminated. Opening the tool window without tabs starts a terminal.
-  - Terminals keep running when the project or Jolt is closed. The project shows them again as tabs when it is opened.
+  - Closing a project or quitting Jolt ends the terminals on this computer. If programs are running, a dialog lists them first. On a server,
+    terminals keep running when Jolt quits or disconnects, and closing a project asks whether to keep or end them. The project shows them
+    again as tabs when it is opened. "Don't ask again" stores the answer in System Settings.
+  - After an update, a restart or a crash of Jolt, terminals on this computer keep running for 5 minutes, and the project shows them again.
   - Colors (16, 256 and RGB) with IntelliJ's minimum contrast, bold, faint, italic, inverse, the kinds of underlines, struck-through text,
     wide characters, input methods and dead keys. The shape, color and blinking of the cursor.
   - Keys as IntelliJ sends them, with the IDE's shortcuts that it allows in terminals. The mouse and the wheel in programs that ask for them.
@@ -6362,7 +6365,7 @@ this computer and on servers (`crates/jolt-workbench/src/terminal`).
   and of Open In. In Jolt only: searching 3,000 lines, options, a wrong pattern, more matches than the limit, a narrow panel; vim, `yes`, resizing, scrolling, selecting, the menu, the question, restarting Jolt
   with several terminals, native key events, clicks in the command and behind it, titles. By tests: the worker's side with `sh`, bash and
   zsh.
-- **Differs from IntelliJ:** struck-through, curly, double and dotted lines are drawn, where IntelliJ draws none or a plain one; hidden text is
+- **Differs from IntelliJ:** the question at closing names the running command instead of the tab, if the shell reports it; struck-through, curly, double and dotted lines are drawn, where IntelliJ draws none or a plain one; hidden text is
   hidden; after the tool window got higher, older lines fill it, where IntelliJ leaves empty space.
 - **Missing:**
   - The chevron with other shells; splitting; opening a terminal as an editor tab.
@@ -6370,6 +6373,8 @@ this computer and on servers (`crates/jolt-workbench/src/terminal`).
     Powerlevel10k, IntelliJ's scripts turn themselves off.
   - Links; dropping files; rectangular selection; typing on slow connections.
   - The settings page. Its defaults are used. Copy on selection and Option as Meta are off.
+  - The question at quitting when Jolt is quit from the Dock or the user logs out: the terminals end after 5 minutes. The question stays
+    open when the programs end by themselves. Background jobs of a shell aren't recognized as running programs.
   - Key releases and the Super modifier for programs with the Kitty protocol.
   - Windows; the systemd service for servers that end a user's programs at logout; the memory of terminals in the usage of a project.
 

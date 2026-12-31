@@ -6,6 +6,7 @@
 //! The Terminal tool window. Its terminals run in processes of the project's worker, and keep running when Jolt or the project
 //! is closed.
 
+pub(crate) mod closing;
 mod keys;
 mod palette;
 mod rows;
@@ -15,7 +16,7 @@ mod selection;
 mod view;
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
+    App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
 };
 use jolt_protocol::{ListTerminals, StopTerminal};
 use jolt_ui::popup_menu::ActionTexts;
@@ -69,7 +70,7 @@ impl TerminalViews {
 
     /// Adds tabs for the project's running terminals.
     fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let answer = workers::ask(&self.root, |project| ListTerminals { project }, cx);
+        let answer = workers::ask(&self.root, |project| ListTerminals { project: Some(project) }, cx);
         cx.spawn_in(window, async move |this, cx| {
             let Some(mut terminals) = answer.await else { return };
             terminals.sort_by_key(|terminal| terminal.started_at);
@@ -117,15 +118,19 @@ impl TerminalViews {
 
     /// `createDefaultTabName`, and `UniqueNameGenerator`: "Local", then "Local (2)". On a server, it is the server's name.
     fn unique_name(&self, cx: &Context<Self>) -> SharedString {
-        let default = match self.root.machine() {
-            Machine::Server(name) => SharedString::from(name.to_string()),
-            Machine::Local => {
-                ActionTexts::message("messages.TerminalBundle", "local.terminal.default.name", &[], cx).unwrap_or_else(|| "Local".into())
-            }
-        };
+        let default = default_name(&self.root.machine(), cx);
         let is_free = |name: &SharedString| self.contents.tabs.iter().all(|tab| tab.title != *name);
         let numbered = (2..).map(|number| SharedString::from(format!("{default} ({number})")));
         std::iter::once(default.clone()).chain(numbered).find(is_free).expect("a free number")
+    }
+
+    /// Whether there is surely no terminal of the project.
+    fn has_none(&self) -> bool {
+        self.is_restored && self.contents.tabs.is_empty()
+    }
+
+    fn title_of(&self, id: &str, cx: &App) -> Option<SharedString> {
+        self.contents.tabs.iter().find(|tab| tab.view.read(cx).id() == Some(id)).map(|tab| tab.title.clone())
     }
 
     fn view_event(&mut self, view: &Entity<TerminalView>, event: &TerminalEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -169,6 +174,15 @@ impl TerminalViews {
     pub fn close_view(&mut self, view: &Entity<TerminalView>, cx: &mut Context<Self>) {
         if let Some(index) = self.contents.position(view) {
             self.close_now(index, cx);
+        }
+    }
+}
+
+fn default_name(machine: &Machine, cx: &App) -> SharedString {
+    match machine {
+        Machine::Server(name) => SharedString::from(name.to_string()),
+        Machine::Local => {
+            ActionTexts::message("messages.TerminalBundle", "local.terminal.default.name", &[], cx).unwrap_or_else(|| "Local".into())
         }
     }
 }

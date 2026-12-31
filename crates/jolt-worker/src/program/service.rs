@@ -1,24 +1,30 @@
-//! The worker, which has the projects of all connections of the user's Jolts of one version. It ends some time after the last one.
+//! The worker, which has the projects of all connections of the user's Jolts of one version. It runs until the user stops
+//! it, or until a worker of another version was started and nobody is connected to this one.
 
 use std::ffi::OsStr;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Write as _};
 use std::os::unix::process::CommandExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures::executor::block_on;
 use futures::future::BoxFuture;
 use jolt_protocol::Timers;
-use jolt_worker::ChangesOnDisk;
+use jolt_worker::Settings;
+use rustix::process::{Pid, Signal};
 
-/// How long the worker waits for another connection once there is no session.
-const WAITS: Duration = Duration::from_secs(60);
+/// How often the worker checks whether another one has taken its place.
+const CHECKS_EVERY: Duration = Duration::from_secs(60);
 
-/// The same in seconds, for tests.
+/// How long the clients have to disconnect when the worker is stopped.
+const LEAVE_WITHIN: Duration = Duration::from_secs(1);
+
+/// For tests: the worker ends after that many seconds without a session.
 const WAITS_VARIABLE: &str = "JOLT_WORKER_WAITS";
 
 /// When a worker is deleted that nobody used.
@@ -43,7 +49,7 @@ pub fn run(program: &Path) -> io::Result<()> {
     }
     drop(fs::remove_file(folder.join("log")));
     Log::start(File::options().create(true).append(true).open(folder.join("log"))?);
-    drop(fs::write(folder.join("used"), ""));
+    drop(fs::write(folder.join("used"), std::process::id().to_string()));
     delete_unused(folder);
     // Until a Jolt says which folders are trusted, none is.
     jolt_worker::trust_nothing_untold();
@@ -51,7 +57,10 @@ pub fn run(program: &Path) -> io::Result<()> {
     let listener = super::listen(folder)?;
     log::info!("serves as process {}", std::process::id());
     let spawn = |task: BoxFuture<'static, ()>| _ = thread::spawn(|| block_on(task));
-    let sessions = jolt_worker::sessions(Timers::start(), ChangesOnDisk::Told, spawn);
+    let (stop, stopped) = mpsc::channel();
+    let stopped_by_user = Arc::new(move || _ = stop.send(()));
+    let settings = Settings { stopped: Some(stopped_by_user), ..Settings::default() };
+    let sessions = jolt_worker::sessions(Timers::start(), settings, spawn);
     let accepting = sessions.clone();
     thread::spawn(move || {
         for connection in listener.incoming() {
@@ -61,29 +70,67 @@ pub fn run(program: &Path) -> io::Result<()> {
             }
         }
     });
-    let waits = std::env::var(WAITS_VARIABLE).ok().and_then(|seconds| seconds.parse().ok()).map_or(WAITS, Duration::from_secs_f64);
-    loop {
-        thread::sleep(waits);
-        if sessions.are_none_since(waits) {
-            break;
+    let limit = std::env::var(WAITS_VARIABLE).ok().and_then(|seconds| seconds.parse().ok()).map(Duration::from_secs_f64);
+    let period = limit.unwrap_or(CHECKS_EVERY);
+    let reason = loop {
+        if stopped.recv_timeout(period).is_ok() {
+            stop_others(folder);
+            let until = Instant::now() + LEAVE_WITHIN;
+            while !sessions.are_none_since(Duration::ZERO) && Instant::now() < until {
+                thread::sleep(Duration::from_millis(20));
+            }
+            break "a client has stopped the worker";
         }
-    }
-    log::info!("nobody is connected any more");
+        if sessions.are_none_since(period) && (limit.is_some() || is_replaced(folder)) {
+            break "nobody is connected, and another worker was started";
+        }
+    };
+    log::info!("ends: {reason}");
     // A connection that is made just now fails, and Jolt makes another.
     drop(fs::remove_file(folder.join("socket")));
     Ok(())
 }
 
+/// The workers of other versions, and when each was started last.
+fn others(folder: &Path) -> impl Iterator<Item = (PathBuf, SystemTime)> {
+    let entries = folder.parent().and_then(|workers| fs::read_dir(workers).ok()).into_iter().flatten().flatten();
+    let others = entries.map(|entry| entry.path()).filter(move |other| other != folder && other.file_name().is_some_and(is_hash));
+    // One that is just being installed was never started.
+    others.filter_map(|other| Some((started_at(&other)?, other))).map(|(at, other)| (other, at))
+}
+
+fn started_at(folder: &Path) -> Option<SystemTime> {
+    fs::metadata(folder.join("used")).and_then(|used| used.modified()).ok()
+}
+
+/// Whether a worker of another version was started after this one, as after an update of Jolt.
+fn is_replaced(folder: &Path) -> bool {
+    started_at(folder).is_some_and(|started| others(folder).any(|(_, at)| at > started))
+}
+
+/// Ends the running workers of other versions.
+fn stop_others(folder: &Path) {
+    for (other, _) in others(folder).filter(|(other, _)| is_running(other)) {
+        // Workers from before 2027 don't say it.
+        let process = fs::read_to_string(other.join("used")).ok().and_then(|id| Pid::from_raw(id.parse().ok()?));
+        if let Some(process) = process {
+            let stopped = rustix::process::kill_process(process, Signal::TERM);
+            log::info!("stops process {process:?}: {stopped:?}");
+        }
+    }
+}
+
+fn is_running(folder: &Path) -> bool {
+    File::open(folder.join("lock")).is_ok_and(|lock| matches!(lock.try_lock(), Err(TryLockError::WouldBlock)))
+}
+
 /// Deletes the workers of other versions that weren't started for long, and don't run.
 fn delete_unused(folder: &Path) {
-    let Some(entries) = folder.parent().and_then(|workers| fs::read_dir(workers).ok()) else { return };
-    for other in entries.flatten().map(|entry| entry.path()).filter(|other| other != folder) {
-        // Only what is a worker's, such as not one that is just being installed.
-        let used = fs::metadata(other.join("used")).and_then(|used| used.modified());
-        let is_old = used.is_ok_and(|used| SystemTime::now().duration_since(used).is_ok_and(|age| age > KEPT_FOR));
-        let is_free = || File::open(other.join("lock")).is_ok_and(|lock| lock.try_lock().is_ok());
-        if is_old && other.file_name().is_some_and(is_hash) && is_free() {
-            log::info!("deletes the unused worker {}: {:?}", other.display(), fs::remove_dir_all(&other));
+    for (other, started) in others(folder) {
+        let is_old = SystemTime::now().duration_since(started).is_ok_and(|age| age > KEPT_FOR);
+        if is_old && !is_running(&other) {
+            let deleted = fs::remove_dir_all(&other);
+            log::info!("deletes the unused worker {}: {deleted:?}", other.display());
         }
     }
 }
@@ -131,4 +178,48 @@ impl log::Log for Log {
     }
 
     fn flush(&self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_worker_is_replaced_by_a_later_one() {
+        let workers = tempfile::tempdir().unwrap();
+        let start = |name: String, at: u64| {
+            let folder = workers.path().join(name);
+            fs::create_dir(&folder).unwrap();
+            let used = File::create(folder.join("used")).unwrap();
+            used.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(at)).unwrap();
+            folder
+        };
+        let first = start("1".repeat(64), 100);
+        start("backup".into(), 300);
+        fs::create_dir(workers.path().join("2".repeat(64))).unwrap();
+        assert!(!is_replaced(&first));
+        let last = start("3".repeat(64), 200);
+        assert!(is_replaced(&first) && !is_replaced(&last));
+    }
+
+    #[test]
+    fn stopping_ends_running_workers_of_other_versions() {
+        let workers = tempfile::tempdir().unwrap();
+        let start = |name: &str| {
+            let folder = workers.path().join(name.repeat(64));
+            fs::create_dir(&folder).unwrap();
+            let process = Command::new("sleep").arg("100").spawn().unwrap();
+            fs::write(folder.join("used"), process.id().to_string()).unwrap();
+            (process, File::create(folder.join("lock")).unwrap())
+        };
+        let (mut running, lock) = start("1");
+        lock.try_lock().unwrap();
+        // The ID of one that has ended can be another program's.
+        let (mut other, _lock) = start("2");
+        stop_others(&workers.path().join("3".repeat(64)));
+        assert!(!running.wait().unwrap().success());
+        assert!(other.try_wait().unwrap().is_none());
+        other.kill().unwrap();
+        other.wait().unwrap();
+    }
 }

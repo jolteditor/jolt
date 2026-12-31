@@ -1,16 +1,15 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - plugins/terminal/frontend/src/com/intellij/terminal/frontend/toolwindow/impl/TerminalTabCloseListenerImpl.kt
-// - platform/lang-impl/src/com/intellij/execution/TerminateRemoteProcessDialog.java
 // - plugins/terminal/frontend/src/com/intellij/terminal/frontend/action/RevealFileInReworkedTerminalAction.kt
 // - platform/platform-impl/src/com/intellij/ide/actions/ToolWindowTabRenameActionBase.kt
 
 //! The Terminal tool window in the frame.
 
-use jolt_ui::alert_dialog::{AlertDialog, AlertIcon, AlertOptions};
 use jolt_ui::rename_popup::{RenamePopup, RenamePopupEvent};
 
 use super::*;
+use crate::terminal::closing::{self, Answer};
 use crate::terminal::{TerminalView, TerminalViewsEvent};
 
 impl Workbench {
@@ -116,21 +115,11 @@ impl Workbench {
             self.terminals_to_close.remove(0);
             return self.ask_to_close_terminal(window, cx);
         };
-        let text = |key: &str, arguments: &[&str]| ActionTexts::message("messages.LangBundle", key, arguments, cx).unwrap_or_default();
-        let options = AlertOptions {
-            title: text("one.process.is.running.dialog.title", &[]),
-            message: text("terminate.process.confirmation.text", &[&name]),
-            options: vec![text("button.terminate", &[]), "Cancel".into()],
-            default: 0,
-            icon: AlertIcon::Warning,
-            do_not_ask: None,
-            help: None,
-        };
         let (this, frame) = (cx.weak_entity(), window.window_handle());
-        let done = move |chosen: Option<usize>, cx: &mut App| {
+        let done = move |answer: Answer, cx: &mut App| {
             this.update(cx, |this, cx| {
                 this.terminals_to_close.retain(|other| *other != view);
-                if chosen == Some(0) {
+                if answer == Answer::Terminate {
                     this.terminals.update(cx, |terminals, cx| terminals.close_view(&view, cx));
                 }
                 let this = cx.weak_entity();
@@ -139,6 +128,7 @@ impl Workbench {
             })
             .ok();
         };
-        AlertDialog::show(options, window, done, cx);
+        // The window is being updated.
+        cx.defer(move |cx| closing::ask_about(&[name], false, frame, cx, done));
     }
 }

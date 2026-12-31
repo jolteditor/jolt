@@ -1209,7 +1209,7 @@ impl ProjectSidebar {
         match item {
             _ if !self.can_close(item) => {}
             Item::Project(root) | Item::Worktree(root) if self.row(root).is_some() => {
-                return projects_window::close_projects_then(vec![root.clone()], cx, then);
+                return projects_window::close_projects_then(vec![root.clone()], projects_window::Terminals::Ask, cx, then);
             }
             Item::Project(root) => self.forget(root, cx),
             Item::Clone(id) => projects_window::remove_clone(*id, cx),

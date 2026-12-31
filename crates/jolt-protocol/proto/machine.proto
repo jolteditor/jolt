@@ -11,6 +11,7 @@ message MachineRequest {
     ReadMachineUsage read_machine_usage = 1;
     TrustFolders trust_folders = 2;
     DescribeMachine describe_machine = 3;
+    StopWorker stop_worker = 4;
   }
 }
 
@@ -19,6 +20,7 @@ message MachineResponse {
     ReadMachineUsageAnswer read_machine_usage = 1;
     TrustFoldersAnswer trust_folders = 2;
     MachineDescription describe_machine = 3;
+    StopWorkerAnswer stop_worker = 4;
   }
 }
 
@@ -67,3 +69,8 @@ message MachineDescription {
   // `/`, or the drives of Windows.
   repeated Path roots = 5;
 }
+
+// Ends all terminals of the user and the worker. The answer comes once the terminals have ended.
+message StopWorker {}
+
+message StopWorkerAnswer {}

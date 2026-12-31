@@ -18,7 +18,7 @@ use crate::wire;
 messages! {
     StartTerminal = StartTerminal { project, folder, size, look, scrollback_bytes }
     ListTerminals = ListTerminals { project }
-    TerminalInfo = TerminalInfo { id, project, folder, started_at, name }
+    TerminalInfo = TerminalInfo { id, project, folder, started_at, name, runs_program, title, limit_seconds, command }
     ShowTerminal = ShowTerminal { id }
     StopTerminal = StopTerminal { id }
     Extent = TerminalExtent { first, top, rows_above, end }

@@ -331,9 +331,25 @@ struct Message {
     width: f32,
     height: f32,
     text_height: f32,
+    /// The items of a numbered list below the text.
+    list: Vec<Item>,
     scroll: ScrollHandle,
     scrollbar: Entity<Scrollbar>,
 }
+
+struct Item {
+    number: wrapped_text::Run,
+    number_width: f32,
+    text: Vec<wrapped_text::Run>,
+    height: f32,
+}
+
+/// The margins of `ol` in `LafCssProvider`, 10 and 22 `px`, which Swing takes for 1.3 pixels each (`CSS.LengthUnit`).
+const LIST_MARGIN: f32 = 13.;
+const LIST_INDENT: f32 = 28.;
+
+/// `StyleSheet.ListPainter.bulletgap`.
+const NUMBER_GAP: f32 = 5.;
 
 /// The most that the message's preferred width is (`wrapToScrollPaneIfNeeded`'s `width450`).
 const MAX_MESSAGE_WIDTH: f32 = 450.;
@@ -353,15 +369,27 @@ impl Message {
             color: theme.color_or("Label.foreground", 0xD1D3D9),
             link: theme.color_or("Link.activeForeground", 0x548AF7),
         };
+        let (message, items) = message.split_once("<ol>").unwrap_or((message, ""));
         let (runs, links): (Vec<_>, Vec<_>) = if message.starts_with("<html>") {
             html::runs(&message.replace('\n', "<br/>"), &style).into_iter().map(|run| (run.run, run.link)).unzip()
         } else {
-            (vec![wrapped_text::Run::new(message.replace("\r\n", "\n"), font, style.color)], vec![None])
+            (vec![wrapped_text::Run::new(message.replace("\r\n", "\n"), font.clone(), style.color)], vec![None])
         };
-        let text_height = wrapped_text::height(&wrapped_text::layout(&runs, width, size, true, cx, cx));
+        let height_of = |runs: &[wrapped_text::Run], width| wrapped_text::height(&wrapped_text::layout(runs, width, size, true, cx, cx));
+        let items = items.split("</ol>").next().unwrap_or_default().split("<li>").skip(1).enumerate();
+        let list: Vec<_> = items
+            .map(|(index, item)| {
+                let number = wrapped_text::Run::new(format!("{}.", index + 1), font.clone(), style.color);
+                let number_width = wrapped_text::natural_width(std::slice::from_ref(&number), size, cx, cx).round();
+                let text: Vec<_> = html::runs(item, &style).into_iter().map(|run| run.run).collect();
+                Item { number, number_width, height: height_of(&text, width - LIST_INDENT), text }
+            })
+            .collect();
+        let list_height = if list.is_empty() { 0. } else { 2. * LIST_MARGIN + list.iter().map(|item| item.height).sum::<f32>() };
+        let text_height = height_of(&runs, width) + list_height;
         // `wrapToScrollPaneIfNeeded` looks at the text without its lines wrapped, and at how long the document is, which has a line
         // break before it.
-        let lines = runs.iter().map(|run| run.text.matches('\n').count()).sum::<usize>() + 1;
+        let lines = runs.iter().map(|run| run.text.matches('\n').count()).sum::<usize>() + 1 + list.len();
         let length = runs.iter().map(|run| run.text.encode_utf16().count()).sum::<usize>() + 1;
         let max_height = (f32::from(size) * 9.45).trunc();
         let column = (1.2 * MAX_MESSAGE_WIDTH / f32::from(size)).trunc() as usize;
@@ -373,6 +401,7 @@ impl Message {
             width,
             height: if scrolls { max_height + crate::scrollbar::LAF_WIDTH } else { text_height },
             text_height,
+            list,
             scrollbar: crate::scrollbar::for_handle(&scroll, cx),
             scroll,
         }
@@ -388,6 +417,15 @@ impl Message {
             one_of: one_of.to_vec(),
             ..Selectable::new("alert-message-text", SelectableKind::EditorPane)
         });
+        let size = cx.theme().ui_font_size;
+        let line = |item: &Item| {
+            let number = wrapped_text::WrappedText::new(vec![item.number.clone()], self.width, size);
+            let text = wrapped_text::WrappedText::new(item.text.clone(), self.width - LIST_INDENT, size).break_words();
+            let number = div().absolute().left(px(LIST_INDENT - NUMBER_GAP - item.number_width)).child(number);
+            div().relative().h(px(item.height)).pl(px(LIST_INDENT)).child(number).child(text)
+        };
+        let list = (!self.list.is_empty()).then(|| div().py(px(LIST_MARGIN)).children(self.list.iter().map(line)));
+        let text = div().child(text).children(list);
         let place = div().w(px(self.width)).h(px(self.height));
         if self.text_height <= self.height {
             return place.child(text);

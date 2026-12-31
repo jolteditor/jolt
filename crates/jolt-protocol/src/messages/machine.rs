@@ -51,3 +51,7 @@ pub struct MachineDescription {
     /// `/`, or the drives of Windows.
     pub roots: Vec<WorkerPath>,
 }
+
+/// Ends all terminals of the user, and the worker unless it runs inside Jolt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StopWorker {}

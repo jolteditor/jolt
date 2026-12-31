@@ -57,6 +57,10 @@ impl Pty {
         Ok(rustix::termios::tcsetwinsize(&self.0, size)?)
     }
 
+    pub fn try_clone(&self) -> io::Result<Self> {
+        self.file().map(Self)
+    }
+
     /// For another thread.
     pub fn file(&self) -> io::Result<File> {
         self.0.try_clone()

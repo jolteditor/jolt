@@ -15,24 +15,28 @@ mod shell;
 mod unix;
 
 #[cfg(unix)]
-pub use unix::{list, over_socket, run_if_asked, show, start, stop};
+pub use unix::{hold_all, list, over_socket, run_if_asked, show, start, stop, stop_all};
 #[cfg(not(unix))]
-pub use unsupported::{list, run_if_asked, show, start, stop};
+pub use unsupported::{hold_all, list, run_if_asked, show, start, stop, stop_all};
 
 /// Windows needs ConPTY and named pipes instead of a PTY and sockets.
 #[cfg(not(unix))]
 mod unsupported {
+    use std::time::Duration;
+
     use jolt_protocol::{Heard, ShowTerminal, StartTerminal, TerminalInfo, TerminalOutput, TerminalStarted, Updates, WorkerPath};
 
     pub fn run_if_asked() -> Option<std::process::ExitCode> {
         None
     }
 
-    pub fn start(_: StartTerminal) -> TerminalStarted {
+    pub fn start(_: StartTerminal, _: Option<Duration>) -> TerminalStarted {
         TerminalStarted::Failed("Terminals are not supported on Windows".into())
     }
 
-    pub fn list(_: &WorkerPath) -> Vec<TerminalInfo> {
+    pub fn hold_all() {}
+
+    pub fn list(_: Option<&WorkerPath>) -> Vec<TerminalInfo> {
         Vec::new()
     }
 
@@ -41,4 +45,6 @@ mod unsupported {
     }
 
     pub fn stop(_: &str) {}
+
+    pub fn stop_all() {}
 }

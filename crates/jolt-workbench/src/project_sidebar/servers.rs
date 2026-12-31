@@ -7,6 +7,7 @@ use gpui::{
     AnyElement, App, Context, Entity, FontWeight, Hsla, IntoElement as _, ParentElement as _, Pixels, Point, SharedString, Styled as _,
     Window, div, px,
 };
+use jolt_protocol::{ListTerminals, StopWorker};
 use jolt_ui::current_theme::window as window_theme;
 use jolt_ui::fonts::small_font_size;
 use jolt_ui::help_tooltip::HelpTooltip;
@@ -21,6 +22,7 @@ use super::listing::Item;
 use super::{ADD_TEXT, LAPTOP, ProjectSidebar, machine_name};
 use crate::clone_dialog;
 use crate::main_toolbar::ToolbarWidget;
+use crate::terminal::closing;
 use crate::workers::servers::{self, Problem, Standing};
 use crate::{connect_dialog, connection_popup, open_folder_dialog, projects_window, workers};
 
@@ -151,6 +153,10 @@ impl ProjectSidebar {
             item("group", super::grouping::NEW_GROUP_TEXT),
             MenuEntry::Separator,
             if is_used { item("disconnect", "Disconnect") } else { item("connect", "Connect") },
+            MenuEntry::Item(MenuItem {
+                enabled: Standing::of(&machine, cx) == Standing::Connected,
+                ..MenuItem::new("stop", "Stop Jolt on Server\u{2026}")
+            }),
             item("edit", "Edit Connection\u{2026}"),
             item("remove", "Remove from the List\u{2026}"),
         ];
@@ -160,6 +166,7 @@ impl ProjectSidebar {
             "group" => this.new_group(None, None, &machine, window, cx),
             "connect" => workers::connect(&machine, cx),
             "disconnect" => this.close_all_on(&machine, cx, |machine, cx| workers::disconnect(&machine, cx)),
+            "stop" => Self::ask_to_stop(machine.clone(), window, cx),
             "edit" => connect_dialog::edit(&name, window, cx),
             "remove" => this.remove_server(&machine, window, cx),
             _ => {}
@@ -167,11 +174,11 @@ impl ProjectSidebar {
         ContextMenu::show(self, |this| &mut this.menu, entries, position, chosen, window, cx);
     }
 
-    /// Closes the projects on a computer, and goes on if they are.
+    /// Closes the projects on a computer, whose terminals keep running, and goes on if they are.
     fn close_all_on(&self, machine: &Machine, cx: &mut App, then: impl FnOnce(Machine, &mut App) + 'static) {
         let open = self.rows.iter().map(|row| row.root.clone()).filter(|root| root.machine() == *machine).collect();
         let machine = machine.clone();
-        projects_window::close_projects_then(open, cx, move |cx| {
+        projects_window::close_projects_then(open, projects_window::Terminals::KeepRunning, cx, move |cx| {
             let is_open = |project: &crate::OpenProject| project.root.machine() == machine;
             if !cx.try_global::<crate::OpenProjects>().is_some_and(|projects| projects.0.iter().any(is_open)) {
                 then(machine, cx);
@@ -179,12 +186,51 @@ impl ProjectSidebar {
         });
     }
 
+    /// Ends the worker on a server with all terminals, once the user has confirmed that.
+    fn ask_to_stop(machine: Machine, window: &Window, cx: &mut Context<Self>) {
+        let listed = workers::ask_on(&machine, ListTerminals { project: None }, cx);
+        cx.spawn_in(window, async move |list, cx| {
+            let Some(terminals) = closing::in_time(listed, cx).await.flatten() else { return };
+            list.update_in(cx, |_, window, cx| {
+                let running = terminals.iter().filter(|terminal| terminal.runs_program);
+                let names: Vec<_> = running.map(|terminal| closing::name(&machine, terminal, true, cx)).collect();
+                let name = machine_name(&machine);
+                let mut what = format!("Jolt closes the projects on {name} and terminates its terminals.");
+                if !names.is_empty() {
+                    what += " The following processes are currently running:";
+                }
+                let options = jolt_ui::alert_dialog::AlertOptions {
+                    title: format!("Stop Jolt on {name}?").into(),
+                    message: closing::with_list(&what, &names).into(),
+                    icon: jolt_ui::alert_dialog::AlertIcon::Warning,
+                    options: vec!["Stop".into(), "Cancel".into()],
+                    default: 0,
+                    do_not_ask: None,
+                    help: None,
+                };
+                let list = cx.weak_entity();
+                let answered = move |answer: Option<usize>, cx: &mut App| {
+                    if answer == Some(0) {
+                        list.update(cx, |list, cx| list.close_all_on(&machine, cx, stop)).ok();
+                    }
+                };
+                jolt_ui::alert_dialog::AlertDialog::show(options, window, answered, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Takes a server off the list, with its projects, once the user has confirmed that.
     fn remove_server(&mut self, machine: &Machine, window: &mut Window, cx: &mut Context<Self>) {
         let name = machine_name(machine);
         let options = jolt_ui::alert_dialog::AlertOptions {
             title: "Remove Server".into(),
-            message: format!("Remove {name} and its projects from the list? The files on the server are not deleted.").into(),
+            message: format!(
+                "Remove {name} and its projects from the list? The files on the server are not deleted, and its terminals \
+                 keep running."
+            )
+            .into(),
             icon: jolt_ui::alert_dialog::AlertIcon::Question,
             options: vec!["Remove".into(), "Cancel".into()],
             default: 0,
@@ -215,4 +261,16 @@ fn forget(machine: Machine, cx: &mut App) {
     }
     jolt_settings::servers::remove(name);
     servers::changed(cx);
+}
+
+/// Ends the worker of a server without projects.
+fn stop(machine: Machine, cx: &mut App) {
+    let stopped = workers::ask_on(&machine, StopWorker {}, cx);
+    cx.spawn(async move |cx| {
+        if closing::in_time(stopped, cx).await.flatten().is_none() {
+            log::warn!("the worker on {} may still run", machine_name(&machine));
+        }
+        cx.update(|cx| workers::disconnect(&machine, cx));
+    })
+    .detach();
 }

@@ -20,7 +20,9 @@ pub enum Mark {
     },
     PromptStarted,
     PromptFinished,
-    CommandStarted,
+    CommandStarted {
+        command: Option<String>,
+    },
     CommandFinished {
         exit_code: i32,
         folder: Option<String>,
@@ -103,7 +105,7 @@ impl Mark {
             "initialized" => Self::Initialized { folder: folder() },
             "prompt_started" => Self::PromptStarted,
             "prompt_finished" => Self::PromptFinished,
-            "command_started" => Self::CommandStarted,
+            "command_started" => Self::CommandStarted { command: value("command").and_then(decoded) },
             "command_finished" => Self::CommandFinished { exit_code: value("exit_code")?.parse().ok()?, folder: folder() },
             _ => return None,
         })

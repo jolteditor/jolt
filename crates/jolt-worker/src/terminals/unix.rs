@@ -1,5 +1,6 @@
 //! The worker's side: starts the processes of terminals and connects to them.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder};
 use std::io::{self, Read as _, Write as _};
@@ -7,7 +8,9 @@ use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::Duration;
 
 use jolt_protocol::{
     FromTerminalProcess, Heard, Pipe, ShowTerminal, StartTerminal, TerminalInfo, TerminalOutput, TerminalStarted, ToTerminalProcess,
@@ -16,7 +19,11 @@ use jolt_protocol::{
 
 use super::process;
 
-/// The first argument of the process, followed by its folder and ID.
+/// Connections that show no output. Terminals with a time limit run as long as a worker is connected to them, also those of projects that
+/// Jolt hasn't loaded.
+static HELD: Mutex<BTreeMap<String, UnixStream>> = Mutex::new(BTreeMap::new());
+
+/// The first argument of the process, followed by the folder of the sockets, the ID and the time limit in seconds, if there is one.
 const ARGUMENT: &str = "--terminal-process";
 
 /// Runs the process of a terminal if this program was started as one. Programs that contain a worker call this first.
@@ -26,7 +33,8 @@ pub fn run_if_asked() -> Option<ExitCode> {
         return None;
     }
     let (folder, id) = (PathBuf::from(arguments.next()?), arguments.next()?.into_string().ok()?);
-    process::run(&folder, id);
+    let limit = arguments.next().and_then(|seconds| seconds.to_str()?.parse().ok()).map(Duration::from_secs);
+    process::run(&process::Arguments { folder, id, limit });
     Some(ExitCode::SUCCESS)
 }
 
@@ -35,20 +43,21 @@ fn folder() -> io::Result<PathBuf> {
     Ok(home.ok_or_else(|| io::Error::other("The user has no home folder"))?.join(".jolt/terminals"))
 }
 
-pub fn start(request: StartTerminal) -> TerminalStarted {
+pub fn start(request: StartTerminal, limit: Option<Duration>) -> TerminalStarted {
     let id = format!("{:x}", crate::first_number());
-    match start_process(request, &id) {
+    match start_process(request, &id, limit) {
         Ok(started) => started,
         Err(error) => TerminalStarted::Failed(error.to_string()),
     }
 }
 
-fn start_process(request: StartTerminal, id: &str) -> io::Result<TerminalStarted> {
+fn start_process(request: StartTerminal, id: &str, limit: Option<Duration>) -> io::Result<TerminalStarted> {
     let folder = folder()?;
     // Only the user may connect.
     DirBuilder::new().recursive(true).mode(0o700).create(&folder)?;
     let mut process = Command::new(this_program()?)
         .args([OsStr::new(ARGUMENT), folder.as_os_str(), OsStr::new(id)])
+        .args(limit.map(|limit| limit.as_secs().to_string()))
         .current_dir("/")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -63,6 +72,9 @@ fn start_process(request: StartTerminal, id: &str) -> io::Result<TerminalStarted
     }
     // Removes the process from the system's table when it ends.
     thread::Builder::new().stack_size(64 << 10).spawn(move || process.wait())?;
+    if limit.is_some() {
+        hold(&folder, id);
+    }
     TerminalStarted::decoded(&answer).ok_or_else(|| io::Error::other("The process of the terminal ended"))
 }
 
@@ -127,14 +139,33 @@ fn connect(folder: &Path, id: &str) -> Option<(TerminalInfo, Pipe)> {
     }
 }
 
-pub fn list(project: &WorkerPath) -> Vec<TerminalInfo> {
+fn held() -> MutexGuard<'static, BTreeMap<String, UnixStream>> {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn hold(folder: &Path, id: &str) {
+    if let Ok(socket) = with_socket(folder, id, |path| UnixStream::connect(path)) {
+        held().insert(id.to_owned(), socket);
+    }
+}
+
+/// Keeps the running terminals that have a time limit.
+pub fn hold_all() {
+    let Ok(folder) = folder() else { return };
+    list(None).iter().filter(|terminal| terminal.limit_seconds.is_some()).for_each(|terminal| hold(&folder, &terminal.id));
+}
+
+/// The terminals of a project, or all, by their age.
+pub fn list(project: Option<&WorkerPath>) -> Vec<TerminalInfo> {
     let Ok(folder) = folder() else { return Vec::new() };
     let entries = fs::read_dir(&folder).into_iter().flatten().flatten();
     let mut terminals: Vec<_> = entries
         .filter_map(|entry| Some(connect(&folder, entry.file_name().to_str()?)?.0))
-        .filter(|info| info.project == *project)
+        .filter(|info| project.is_none_or(|project| info.project == *project))
         .collect();
     terminals.sort_by_key(|info| info.started_at);
+    // Those that have ended have no socket.
+    held().retain(|id, _| folder.join(id).exists());
     terminals
 }
 
@@ -169,4 +200,11 @@ pub fn stop(id: &str) {
     let Some((_, pipe)) = folder().ok().and_then(|folder| connect(&folder, id)) else { return };
     drop(pipe.outgoing.try_send(ToTerminalProcess::Stop.encoded().into()));
     while pipe.incoming.recv_blocking().is_ok() {}
+    held().remove(id);
+}
+
+/// Returns once all have ended.
+pub fn stop_all() {
+    let stopping: Vec<_> = list(None).into_iter().map(|terminal| thread::spawn(move || stop(&terminal.id))).collect();
+    stopping.into_iter().for_each(|thread| drop(thread.join()));
 }

@@ -34,7 +34,8 @@ pub enum TerminalStarted {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListTerminals {
-    pub project: WorkerPath,
+    /// `None` for all projects.
+    pub project: Option<WorkerPath>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +46,13 @@ pub struct TerminalInfo {
     pub started_at: SystemTime,
     /// The name that the user gave it, or an empty one.
     pub name: String,
+    pub runs_program: bool,
+    /// Set by a program.
+    pub title: String,
+    /// The running command, or an empty one if the shell doesn't report it.
+    pub command: String,
+    /// How long it runs without a worker connected to it.
+    pub limit_seconds: Option<u32>,
 }
 
 /// Subscribes to a terminal. The first output is a complete [`Update`].

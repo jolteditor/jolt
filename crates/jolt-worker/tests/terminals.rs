@@ -3,14 +3,17 @@
 
 mod test_server;
 
-use std::process::Command;
+use std::io::{Read as _, Write as _};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use futures::executor::block_on;
 use jolt_protocol::{
-    Client, ListTerminals, MachinePath, Pipe, ReadFile, ShowTerminal, Speaker, StartTerminal, StopTerminal, TerminalInput, TerminalLook,
-    TerminalOutput, TerminalSize, TerminalStarted, Watching, WorkerPath,
+    Client, ListTerminals, MachinePath, Pipe, ReadFile, ShowTerminal, Speaker, StartTerminal, StopTerminal, StopWorker, TerminalInput,
+    TerminalLook, TerminalOutput, TerminalSize, TerminalStarted, Watching, WorkerPath,
 };
 use jolt_terminal::{CellSize, Colors, CursorLook, Key, KeyEvent, Matches, Modifiers, Query, Rgb, Shown, Size};
 use test_server::{TestServer, client, client_through, wait_until};
@@ -34,18 +37,21 @@ impl Drop for Started {
     }
 }
 
-fn start(test: &TestServer, client: &Client) -> Started {
+fn request(test: &TestServer) -> StartTerminal {
     let colors = Colors { foreground: Rgb(0, 0, 0), background: Rgb(255, 255, 255), ansi: [Rgb(1, 2, 3); 16], is_dark: false };
     let look = TerminalLook { colors, cursor: CursorLook::default() };
-    let request = StartTerminal { project: path(test), folder: path(test), size: size(80, 24), look, scrollback_bytes: 16 << 20 };
-    match block_on(client.ask(request)).unwrap() {
+    StartTerminal { project: path(test), folder: path(test), size: size(80, 24), look, scrollback_bytes: 16 << 20 }
+}
+
+fn start(test: &TestServer, client: &Client) -> Started {
+    match block_on(client.ask(request(test))).unwrap() {
         TerminalStarted::Started(id) => Started(id, client.clone()),
         TerminalStarted::Failed(error) => panic!("{error}"),
     }
 }
 
 fn list(test: &TestServer, client: &Client) -> Vec<String> {
-    let terminals = block_on(client.ask(ListTerminals { project: path(test) })).unwrap();
+    let terminals = block_on(client.ask(ListTerminals { project: Some(path(test)) })).unwrap();
     terminals.into_iter().map(|terminal| terminal.id).collect()
 }
 
@@ -222,6 +228,8 @@ fn the_shell_reports_its_commands() {
         terminal.speaker.say(TerminalInput::Resize(size(50, 24)));
         terminal.enter("sleep 100");
         terminal.wait_until(|terminal| terminal.shown.blocks.active().is_started && terminal.shown.state.runs_program);
+        let terminals = block_on(client.ask(ListTerminals { project: None })).unwrap();
+        assert_eq!(terminals[0].command, "sleep 100", "{shell:?}");
         terminal.press_ctrl_c();
         terminal.wait_until(is_ready);
         let blocks = terminal.shown.blocks.all();
@@ -264,7 +272,7 @@ fn a_terminal_outlives_the_worker() {
     // The first update is complete.
     terminal.wait_for("set");
     assert_eq!(terminal.shown.state.name, "build");
-    let terminals = block_on(client.ask(ListTerminals { project: path(&test) })).unwrap();
+    let terminals = block_on(client.ask(ListTerminals { project: Some(path(&test)) })).unwrap();
     assert_eq!(terminals[0].name, "build");
     assert_eq!(terminal.updates, 1);
     terminal.enter("echo again $kept");
@@ -343,7 +351,88 @@ fn stopping_ends_all_programs() {
     terminal.wait_until(|terminal| terminal.is_missing);
 }
 
-/// Run it with `--release --ignored --nocapture`.
+#[test]
+fn a_list_tells_what_runs() {
+    let test = TestServer::new("");
+    let (client, _) = client(&test);
+    let id = start(&test, &client);
+    let mut terminal = Terminal::show(&client, &id.0);
+    let info = || block_on(client.ask(ListTerminals { project: None })).unwrap().remove(0);
+    wait_until("the shell is ready", || !info().runs_program);
+    terminal.enter("sh -c 'printf \"\\033]0;title\\007started\"; cat'");
+    terminal.wait_for("started");
+    let running = info();
+    assert_eq!((running.runs_program, running.title.as_str(), running.limit_seconds), (true, "title", None));
+}
+
+#[test]
+fn a_stopped_worker_ends_its_terminals() {
+    let test = TestServer::new("");
+    let (client, _) = client(&test);
+    let id = start(&test, &client);
+    let mut terminal = Terminal::show(&client, &id.0);
+    terminal.enter("echo shell=$$");
+    terminal.wait_until(|terminal| terminal.lines().iter().any(|line| line.starts_with("shell=")));
+    let shell = terminal.lines().iter().find_map(|line| line.strip_prefix("shell=")).unwrap().to_owned();
+    block_on(client.ask(StopWorker {})).unwrap();
+    assert!(!is_running(&shell));
+    client.leave();
+    let log = test.installed().join("log");
+    wait_until("the worker ends", || std::fs::read_to_string(&log).unwrap().contains("a client has stopped the worker"));
+}
+
+/// The process of a terminal without a worker, and its socket.
+fn start_process(test: &TestServer, limit: Option<&str>) -> (Child, PathBuf) {
+    let sockets = test.folder.path().join("t");
+    std::fs::create_dir(&sockets).unwrap();
+    let mut process = Command::new(env!("CARGO_BIN_EXE_jolt-worker"))
+        .args(["--terminal-process".as_ref(), sockets.as_os_str(), "1".as_ref()])
+        .args(limit)
+        .env("HOME", test.folder.path())
+        .env("SHELL", "/bin/sh")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    process.stdin.take().unwrap().write_all(&request(test).encoded()).unwrap();
+    process.stdout.take().unwrap().read_to_end(&mut Vec::new()).unwrap();
+    (process, sockets.join("1"))
+}
+
+#[test]
+fn a_terminal_with_a_limit_ends_without_connections() {
+    let test = TestServer::new("");
+    let (mut process, socket) = start_process(&test, Some("1"));
+    let connection = UnixStream::connect(&socket).unwrap();
+    thread::sleep(Duration::from_millis(1500));
+    assert!(process.try_wait().unwrap().is_none());
+    drop(connection);
+    let dropped = Instant::now();
+    assert!(process.wait().unwrap().success());
+    assert!(dropped.elapsed() > Duration::from_millis(900), "{:?}", dropped.elapsed());
+    assert!(!socket.exists());
+}
+
+#[test]
+fn a_process_started_with_blocked_signals_ends_by_sigterm() {
+    let start = || {
+        // SAFETY: this only changes the mask of this thread.
+        unsafe {
+            let mut all = std::mem::zeroed();
+            libc::sigfillset(&mut all);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &all, std::ptr::null_mut());
+        }
+        start_process(&TestServer::new(""), None).0
+    };
+    let mut process = thread::spawn(start).join().unwrap();
+    assert!(Command::new("kill").arg(process.id().to_string()).status().unwrap().success());
+    let start = Instant::now();
+    while process.try_wait().unwrap().is_none() {
+        assert!(start.elapsed() < PATIENCE);
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 #[ignore = "a measurement"]
 fn throughput() {

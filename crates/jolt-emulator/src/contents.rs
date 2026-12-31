@@ -32,6 +32,7 @@ pub struct Contents {
     /// The commands of the shell. Without the shell integration, this stays a single block.
     blocks: Arc<Blocks>,
     folder: Option<String>,
+    command: Option<String>,
 }
 
 #[derive(Default)]
@@ -117,12 +118,18 @@ impl Contents {
             marks: Marks::default(),
             blocks: Arc::default(),
             folder: None,
+            command: None,
         }
     }
 
     /// The working directory of the shell after its last command.
     pub fn folder(&self) -> Option<&str> {
         self.folder.as_deref()
+    }
+
+    /// The command that runs, if the shell integration reports it.
+    pub fn command(&self) -> Option<&str> {
+        self.command.as_deref()
     }
 
     /// Processes program output and the marks of the shell in it.
@@ -142,9 +149,13 @@ impl Contents {
     fn follow_shell(&mut self, mark: Mark) {
         match mark {
             Mark::Initialized { folder } => self.folder = folder.or(self.folder.take()),
-            Mark::CommandStarted => Arc::make_mut(&mut self.blocks).active_mut().is_started = true,
+            Mark::CommandStarted { command } => {
+                self.command = command;
+                Arc::make_mut(&mut self.blocks).active_mut().is_started = true;
+            }
             Mark::CommandFinished { exit_code, folder } => {
                 self.folder = folder.or(self.folder.take());
+                self.command = None;
                 if self.blocks.active().is_started {
                     Arc::make_mut(&mut self.blocks).active_mut().exit_code = Some(exit_code);
                 }

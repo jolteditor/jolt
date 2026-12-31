@@ -11,7 +11,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, Global, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use jolt_ui::browse_field::{Browse, BrowseField};
-use jolt_ui::checkbox::CheckBox;
+use jolt_ui::checkbox::{CheckBox, RadioGroup};
 use jolt_ui::form::field_width;
 use jolt_ui::int_text_field::{self, IntTextField};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
@@ -41,11 +41,34 @@ pub struct GeneralOptions {
     pub sync_on_activation: bool,
     /// `backgroundSyncFiles`.
     pub sync_in_background: bool,
+    /// `processCloseConfirmation`.
+    pub process_closing: ProcessClosing,
+}
+
+/// `ProcessCloseConfirmation`: what to do with a running program when its tab or project is closed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProcessClosing {
+    #[default]
+    Ask,
+    Terminate,
+    /// Keeps the program running where that is possible, as in a terminal on a server.
+    Disconnect,
+}
+
+impl ProcessClosing {
+    const ALL: [(Self, &'static str); 3] = [(Self::Ask, "ASK"), (Self::Terminate, "TERMINATE"), (Self::Disconnect, "DISCONNECT")];
 }
 
 impl Default for GeneralOptions {
     fn default() -> Self {
-        Self { save_when_idle: false, idle_seconds: 15, save_on_deactivation: true, sync_on_activation: true, sync_in_background: true }
+        Self {
+            save_when_idle: false,
+            idle_seconds: 15,
+            save_on_deactivation: true,
+            sync_on_activation: true,
+            sync_in_background: true,
+            process_closing: ProcessClosing::Ask,
+        }
     }
 }
 
@@ -77,6 +100,10 @@ impl GeneralOptions {
             save_on_deactivation: flag("autoSaveFiles", default.save_on_deactivation),
             sync_on_activation: flag("autoSyncFiles", default.sync_on_activation),
             sync_in_background: flag("backgroundSyncFiles", default.sync_in_background),
+            process_closing: ProcessClosing::ALL
+                .into_iter()
+                .find(|(_, name)| value["processCloseConfirmation"] == *name)
+                .map_or(default.process_closing, |(closing, _)| closing),
         }
     }
 
@@ -87,6 +114,7 @@ impl GeneralOptions {
             "autoSaveFiles": self.save_on_deactivation,
             "autoSyncFiles": self.sync_on_activation,
             "backgroundSyncFiles": self.sync_in_background,
+            "processCloseConfirmation": ProcessClosing::ALL.into_iter().find(|(closing, _)| *closing == self.process_closing).map(|(_, name)| name),
         })
     }
 }
@@ -187,6 +215,20 @@ impl GeneralPage {
         });
         Cell::checkbox(check, width).searchable(text)
     }
+
+    fn process_radio(&self, key: &'static str, value: ProcessClosing, group: &RadioGroup, window: &Window, cx: &mut Context<Self>) -> Cell {
+        let text = message(IDE, key, cx);
+        let width = CheckBox::width(&text, window, cx);
+        let page = cx.weak_entity();
+        let radio = CheckBox::radio(key, text.clone(), self.options.process_closing == value).in_group(group).on_toggle(move |_, _, cx| {
+            page.update(cx, |page, cx| {
+                page.options.process_closing = value;
+                cx.notify();
+            })
+            .ok();
+        });
+        Cell::checkbox(radio, width).searchable(text)
+    }
 }
 
 /// A check box, or a radio button, of an option that Jolt doesn't have yet, as IntelliJ has it by default.
@@ -206,14 +248,15 @@ impl Render for GeneralPage {
         let directory = message(PROJECT, "settings.general.default.directory", cx);
         let directory_label = Cell::label(directory.clone(), window, cx).width;
         let autosave = Cell::comment(&message(IDE, "label.autosave.comment", cx), window, cx).unported();
+        let processes = RadioGroup::default();
         let rows = vec![
             Row::new(vec![unported(IDE, "checkbox.confirm.application.exit", false, true, window, cx)]),
             Row::labeled(
                 message(IDE, "group.settings.process.tab.close", cx),
                 vec![
-                    unported(IDE, "radio.process.close.terminate", true, false, window, cx),
-                    unported(IDE, "radio.process.close.disconnect", true, false, window, cx),
-                    unported(IDE, "radio.process.close.ask", true, true, window, cx),
+                    self.process_radio("radio.process.close.terminate", ProcessClosing::Terminate, &processes, window, cx),
+                    self.process_radio("radio.process.close.disconnect", ProcessClosing::Disconnect, &processes, window, cx),
+                    self.process_radio("radio.process.close.ask", ProcessClosing::Ask, &processes, window, cx),
                 ],
             )
             // The groups have label columns of their own.
@@ -300,6 +343,7 @@ mod tests {
             save_on_deactivation: false,
             sync_on_activation: false,
             sync_in_background: false,
+            process_closing: ProcessClosing::Disconnect,
         };
         assert_eq!(GeneralOptions::load(&options.json()), options);
         assert_eq!(GeneralOptions::load(&Value::Null), GeneralOptions::default());

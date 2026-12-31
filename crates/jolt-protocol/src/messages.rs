@@ -411,6 +411,7 @@ requests! {
     Machine = (MachineRequest in machine_request, MachineResponse in machine_response) {
         ReadMachineUsage = "read_machine_usage" -> MachineUsage;
         TrustFolders = "trust_folders" -> ();
+        StopWorker = "stop_worker" -> (), changes;
         DescribeMachine = "describe_machine" -> MachineDescription;
     }
     Git = (GitRequest in git_request, GitResponse in git_response) {
