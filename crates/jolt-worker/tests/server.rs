@@ -166,6 +166,8 @@ fn a_session_goes_on_after_its_connection_was_killed() {
         let last = test.connections().pop().unwrap();
         assert!(Command::new("kill").args(["-9", &last]).status().unwrap().success());
         assert_eq!(kinds_of(&client, &file), Some(1), "after {drops}");
+        // On a busy computer a killed process may still pass a message on.
+        wait_until("it connects again", || made.load(Ordering::Relaxed) == drops + 1);
     }
     assert_eq!((made.load(Ordering::Relaxed), is_new.load(Ordering::Relaxed)), (4, 0));
     let log = fs::read_to_string(test.installed().join("log")).unwrap();
@@ -188,10 +190,13 @@ fn what_is_wrong_is_told() {
     let quiet = TestServer::new("exit 1");
     assert_eq!(failure(&quiet, quiet.connector()), Failure::Refused("the connection was closed".into()));
 
-    let unknown = TestServer::new("uname() { echo Plan9; }; export -f uname 2>/dev/null; exec /bin/sh -c \"uname() { echo Plan9; }; $1\"");
+    // A program rather than a function of the shell, which not every shell passes on.
+    let unknown = TestServer::new(
+        "mkdir -p \"$HOME/bin\"; echo 'echo Plan9' > \"$HOME/bin/uname\"; chmod +x \"$HOME/bin/uname\"; PATH=\"$HOME/bin:$PATH\"; export PATH",
+    );
     let connector = Connector { worker: Box::new(|_, _| None), ..unknown.connector() };
     let failure_of_unknown = failure(&unknown, connector);
-    assert!(matches!(&failure_of_unknown, Failure::Unsupported { system, .. } if !system.is_empty()), "{failure_of_unknown:?}");
+    assert_eq!(failure_of_unknown, Failure::Unsupported { system: "Plan9".into(), processor: "Plan9".into() });
 
     // What arrives isn't a worker.
     let broken = TestServer::new("");
