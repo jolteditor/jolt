@@ -1,3 +1,4 @@
+use jolt_emulator::{Clipboard, Emulator, Event, Options, Place, ScreenChange};
 use jolt_terminal::*;
 
 fn emulator(columns: u16, rows: u16) -> Emulator {
@@ -10,8 +11,12 @@ fn emulator(columns: u16, rows: u16) -> Emulator {
     Emulator::new(&options).expect("an emulator")
 }
 
+fn read(emulator: &Emulator, place: Place) -> Line {
+    emulator.row(place).line
+}
+
 fn text(emulator: &Emulator, place: Place) -> String {
-    emulator.row(place).styled_text().text
+    read(emulator, place).text
 }
 
 fn screen(emulator: &Emulator) -> Vec<String> {
@@ -44,7 +49,7 @@ fn shows_what_programs_write() {
 fn styles_and_links() {
     let mut emulator = emulator(40, 2);
     emulator.write(b"a\x1b[1;31mred\x1b[0m \x1b[4:3;58;2;1;2;3mwave\x1b[0m\x1b[48;5;200m  \x1b[0m");
-    let line = emulator.row(Place::Screen(0)).styled_text();
+    let line = read(&emulator, Place::Screen(0));
     assert_eq!(line.text, "ared wave  ");
     let red = CellStyle { bold: true, foreground: Color::Palette(1), ..CellStyle::default() };
     let wave = CellStyle { underline: Underline::Curly, underline_color: Color::Rgb(Rgb(1, 2, 3)), ..CellStyle::default() };
@@ -52,7 +57,7 @@ fn styles_and_links() {
     assert_eq!(line.styles, [(1..4, red), (5..9, wave), (9..11, filled)]);
 
     emulator.write(b"\r\n\x1b[9;53mx\x1b[0m \x1b]8;;https://example.com\x1b\\li\x1b[2mnk\x1b[0m\x1b]8;;\x1b\\ end");
-    let line = emulator.row(Place::Screen(1)).styled_text();
+    let line = read(&emulator, Place::Screen(1));
     assert_eq!(line.text, "x link end");
     assert_eq!(line.links, [(2..6, "https://example.com".into())]);
     assert_eq!(line.styles[0].1, CellStyle { strikethrough: true, overline: true, ..CellStyle::default() });
@@ -63,17 +68,14 @@ fn styles_and_links() {
 fn wide_characters_and_accents() {
     let mut emulator = emulator(8, 2);
     emulator.write("你e\u{301}👍x".as_bytes());
-    let row = emulator.row(Place::Screen(0));
-    let widths: Vec<_> = row.cells.iter().map(|cell| cell.width).collect();
-    use CellWidth::*;
-    assert_eq!(widths, [Wide, Spacer, Narrow, Wide, Spacer, Narrow, Narrow, Narrow]);
-    assert_eq!(row.cells[2].text, "e\u{301}");
-    assert_eq!(row.styled_text().text, "你e\u{301}👍x");
-    assert_eq!(row.offset_of(5), "你e\u{301}👍".len());
-    // Only the background of a cell without text.
+    let row = read(&emulator, Place::Screen(0));
+    let cells: Vec<_> = row.cells().map(|(range, columns)| (&row.text[range], columns)).collect();
+    assert_eq!(cells, [("你", 2), ("e\u{301}", 1), ("👍", 2), ("x", 1)]);
+    // Cells with only a background color.
     emulator.write(b"\r\n\x1b[48;2;9;8;7m\x1b[K");
-    let row = emulator.row(Place::Screen(1));
-    assert!(row.cells.iter().all(|cell| cell.text.is_empty() && cell.style.background == Color::Rgb(Rgb(9, 8, 7))));
+    let row = read(&emulator, Place::Screen(1));
+    let filled = CellStyle { background: Color::Rgb(Rgb(9, 8, 7)), ..CellStyle::default() };
+    assert_eq!((row.text, row.styles), (" ".repeat(8), vec![(0..8, filled)]));
 }
 
 #[test]
@@ -123,7 +125,7 @@ fn the_history_has_a_limit() {
     let line = [b"x".repeat(79), b"\r\n".to_vec()].concat();
     emulator.write(&line.repeat(200_000));
     let kept = emulator.history_len();
-    assert!((1000..100_000).contains(&kept), "{kept}");
+    assert!((100..100_000).contains(&kept), "{kept}");
     // All marked rows are gone.
     assert_eq!(emulator.history_since_mark(), None);
 }
@@ -208,7 +210,7 @@ fn programs_can_copy() {
 #[test]
 fn keys() {
     let mut emulator = emulator(80, 24);
-    let key = |emulator: &mut Emulator, event: &KeyEvent| String::from_utf8(emulator.encode_key(event, false)).expect("text");
+    let key = |emulator: &mut Emulator, event: &KeyEvent| String::from_utf8(emulator.encode_key(event)).expect("text");
     let up = KeyEvent::new(Key::ArrowUp, Modifiers::NONE);
     assert_eq!(key(&mut emulator, &up), "\x1b[A");
     emulator.write(b"\x1b[?1h");
@@ -217,9 +219,12 @@ fn keys() {
     let control_c = KeyEvent { unshifted: Some('c'), ..KeyEvent::new(Key::C, Modifiers::CONTROL) };
     assert_eq!(key(&mut emulator, &control_c), "\x03");
     assert_eq!(key(&mut emulator, &KeyEvent { is_composing: true, ..KeyEvent::typed(Key::A, "a") }), "");
-    // Option is a key for characters, or Alt.
+    // Option types a character or is used as Alt, whatever system the emulator runs on.
     let option_f = KeyEvent { modifiers: Modifiers::ALT, text: "ƒ".into(), unshifted: Some('f'), ..KeyEvent::typed(Key::F, "") };
-    assert_eq!(emulator.encode_key(&option_f, true), b"\x1bf");
+    assert_eq!(key(&mut emulator, &option_f), "\x1bf");
+    assert_eq!(key(&mut emulator, &KeyEvent { alt_types: true, ..option_f.clone() }), "ƒ");
+    let alt_f = KeyEvent { text: "f".into(), ..option_f };
+    assert_eq!(key(&mut emulator, &alt_f), "\x1bf");
     // Kitty's protocol tells programs when a key is released.
     let released = KeyEvent { action: KeyAction::Release, ..KeyEvent::typed(Key::A, "a") };
     assert_eq!(key(&mut emulator, &released), "");

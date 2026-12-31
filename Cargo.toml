@@ -26,6 +26,7 @@ jolt-text = { path = "crates/jolt-text" }
 jolt-theme = { path = "crates/jolt-theme" }
 jolt-ui = { path = "crates/jolt-ui" }
 jolt-update = { path = "crates/jolt-update" }
+jolt-terminal = { path = "crates/jolt-terminal" }
 jolt-util = { path = "crates/jolt-util" }
 jolt-vcs-log = { path = "crates/jolt-vcs-log" }
 jolt-workbench = { path = "crates/jolt-workbench" }

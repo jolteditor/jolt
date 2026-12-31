@@ -1,9 +1,9 @@
-//! The part of libghostty-vt's C interface that Jolt uses (`include/ghostty/vt`). A test compares it with what the library says about
-//! its types.
+//! Bindings for the parts of libghostty-vt's C API that Jolt uses (`include/ghostty/vt`). The tests compare them with the type information
+//! from `ghostty_type_json`.
 
 use std::ffi::{c_char, c_int, c_void};
 
-/// Something of the library that is only passed back to it.
+/// An opaque handle.
 pub type Handle = *mut c_void;
 
 pub type WritePty = extern "C" fn(Handle, *mut c_void, *const u8, usize);
@@ -27,7 +27,7 @@ impl Text {
 
     /// # Safety
     ///
-    /// The library's value has to be valid still.
+    /// The string must still be valid.
     pub unsafe fn bytes<'a>(self) -> &'a [u8] {
         if self.start.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(self.start, self.len) } }
     }
@@ -82,14 +82,14 @@ pub struct Style {
 #[derive(Clone, Copy, Default)]
 pub struct StyleColor {
     pub tag: u8,
-    /// The number of a colour of the palette, or red, green and blue.
+    /// The palette index, or red, green and blue.
     pub value: [u8; 3],
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Mode {
-    /// The number of a DEC private mode.
+    /// The number of the DEC private mode.
     pub mode: u16,
     pub value: bool,
 }
@@ -105,7 +105,7 @@ pub struct SizeReport {
 #[repr(C)]
 pub struct ProgressReport {
     pub state: c_int,
-    /// -1 if the program named none.
+    /// -1 if there is no percentage.
     pub progress: i8,
 }
 
@@ -176,7 +176,7 @@ values! {
         CODEPOINT = 1, CONTENT_TAG = 2, WIDE = 3, STYLE_ID = 6, HAS_HYPERLINK = 7, COLOR_PALETTE = 10, COLOR_RGB = 11,
     }
     content of "GhosttyCellContentTag" { CODEPOINT_GRAPHEME = 1, BG_COLOR_PALETTE = 2, BG_COLOR_RGB = 3 }
-    wide of "GhosttyCellWide" { WIDE = 1, SPACER_TAIL = 2 }
+    wide of "GhosttyCellWide" { WIDE = 1, SPACER_TAIL = 2, SPACER_HEAD = 3 }
     row of "GhosttyRowData" { WRAP = 1 }
     color of "GhosttyStyleColorTag" { PALETTE = 1, RGB = 2 }
     state of "GhosttyRenderStateData" { DIRTY = 3, ROW_ITERATOR = 4, CURSOR_VISUAL_STYLE = 10, CURSOR_BLINKING = 12 }
@@ -190,11 +190,11 @@ values! {
     clipboard of "GhosttyClipboardLocation" { STANDARD = 0, SELECTION = 1, PRIMARY = 2 }
     clipboard_result of "GhosttyClipboardWriteResult" { SUCCESS = 0, DENIED = 1, UNSUPPORTED = 2, INVALID_DATA = 4 }
     key_option of "GhosttyKeyEncoderOption" { MACOS_OPTION_AS_ALT = 7 }
-    option_as_alt of "GhosttyOptionAsAlt" { FALSE = 0, TRUE = 1 }
+    option_as_alt of "GhosttyOptionAsAlt" { TRUE = 1 }
     mouse_option of "GhosttyMouseEncoderOption" { SIZE = 3, ANY_BUTTON_PRESSED = 4 }
 }
 
-/// Modes that programs set, by their numbers (`modes.h`).
+/// Numbers of DEC private modes (`modes.h`).
 pub mod mode {
     pub const MOUSE_X10: u16 = 9;
     pub const MOUSE_NORMAL: u16 = 1000;
@@ -291,10 +291,10 @@ mod tests {
     use std::ffi::CStr;
     use std::mem::offset_of;
 
+    use jolt_terminal::{Key, KeyAction, MouseAction, MouseButton};
     use serde_json::Value;
 
     use super::*;
-    use crate::input::{Key, KeyAction, MouseAction, MouseButton};
 
     fn types() -> Value {
         let text = unsafe { CStr::from_ptr(ghostty_type_json()) };

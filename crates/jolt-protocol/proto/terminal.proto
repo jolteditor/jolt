@@ -1,0 +1,112 @@
+// Input and output of terminals. Each terminal has its own process, which uses these messages too and can be older than the worker.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+import "shared.proto";
+import "terminal_lines.proto";
+
+message TerminalInput {
+  oneof kind {
+    TerminalKeyEvent key = 1;
+    TerminalMouseEvent mouse = 2;
+    // Pasted text.
+    string paste = 3;
+    // Whether the terminal has the focus.
+    bool focus = 4;
+    TerminalSize resize = 5;
+    TerminalLook look = 6;
+    // Requests lines of the scrollback.
+    TerminalLineRange want_lines = 7;
+    // The client has processed the last TerminalUpdate. The next one is only sent after this.
+    Nothing updated = 8;
+  }
+}
+
+message TerminalOutput {
+  oneof kind {
+    TerminalUpdate update = 1;
+    Nothing bell = 2;
+    TerminalCopy copy = 3;
+    // The shell has exited, with its exit code if it has one. This is the last message.
+    TerminalExit exited = 4;
+    // There is no such terminal. This is the last message.
+    Nothing missing = 5;
+  }
+}
+
+// The program sets the clipboard, or clears it if there is no text.
+message TerminalCopy {
+  TerminalClipboard clipboard = 1;
+  optional string text = 2;
+}
+
+enum TerminalClipboard {
+  TERMINAL_CLIPBOARD_UNSPECIFIED = 0;
+  TERMINAL_CLIPBOARD_STANDARD = 1;
+  // The primary selection on Linux.
+  TERMINAL_CLIPBOARD_PRIMARY = 2;
+}
+
+message TerminalExit {
+  optional int32 code = 1;
+}
+
+message TerminalKeyEvent {
+  // The W3C name of the physical key, such as "KeyA" or "ArrowUp". A name because new keys can be added.
+  string key = 1;
+  TerminalKeyAction action = 2;
+  // Bits: 1 Shift, 2 Ctrl, 4 Alt, 8 Super, 16 Caps Lock, 32 Num Lock.
+  uint32 modifiers = 3;
+  // The modifiers that the keyboard layout used to produce the text.
+  uint32 consumed_modifiers = 4;
+  string text = 5;
+  // The character that the key produces without modifiers.
+  optional uint32 unshifted = 6;
+  bool is_composing = 7;
+  // Alt was used to type the text, as with the Option key of macOS. Otherwise Alt adds an escape prefix.
+  bool alt_types = 8;
+}
+
+enum TerminalKeyAction {
+  TERMINAL_KEY_ACTION_UNSPECIFIED = 0;
+  TERMINAL_KEY_ACTION_PRESS = 1;
+  TERMINAL_KEY_ACTION_RELEASE = 2;
+  TERMINAL_KEY_ACTION_REPEAT = 3;
+}
+
+message TerminalMouseEvent {
+  TerminalMouseAction action = 1;
+  optional TerminalMouseButton button = 2;
+  uint32 column = 3;
+  uint32 row = 4;
+  uint32 modifiers = 5;
+}
+
+enum TerminalMouseAction {
+  TERMINAL_MOUSE_ACTION_UNSPECIFIED = 0;
+  TERMINAL_MOUSE_ACTION_PRESS = 1;
+  TERMINAL_MOUSE_ACTION_RELEASE = 2;
+  TERMINAL_MOUSE_ACTION_MOTION = 3;
+}
+
+enum TerminalMouseButton {
+  TERMINAL_MOUSE_BUTTON_UNSPECIFIED = 0;
+  TERMINAL_MOUSE_BUTTON_LEFT = 1;
+  TERMINAL_MOUSE_BUTTON_RIGHT = 2;
+  TERMINAL_MOUSE_BUTTON_MIDDLE = 3;
+  TERMINAL_MOUSE_BUTTON_WHEEL_UP = 4;
+  TERMINAL_MOUSE_BUTTON_WHEEL_DOWN = 5;
+}
+
+// Colors and cursor of the client, for programs that query them. Colors are 0xRRGGBB.
+message TerminalLook {
+  uint32 foreground = 1;
+  uint32 background = 2;
+  // The first 16 colors of the palette.
+  repeated uint32 ansi = 3;
+  bool is_dark = 4;
+  TerminalCursorShape cursor_shape = 5;
+  bool cursor_blinks = 6;
+}

@@ -77,7 +77,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/ghostty
-          key: ghostty-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/jolt-terminal/build.rs', 'crates/jolt-terminal/ghostty/build.zig*', 'packaging/zig-version') }}
+          key: ghostty-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/jolt-emulator/build.rs', 'crates/jolt-emulator/ghostty/build.zig*', 'packaging/zig-version') }}
       - name: Build
         run: cargo build --locked -p jolt
       - name: Test

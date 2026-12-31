@@ -2,7 +2,7 @@
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
 // - plugins/terminal/emulator/src/com/intellij/terminal/emulator/TerminalChangeTracking.kt
 // - plugins/terminal/emulator/src/com/intellij/terminal/emulator/TerminalEmulator.kt
-// - plugins/terminal/emulator/src/com/intellij/terminal/emulator/TerminalProgress.kt
+// - plugins/terminal/emulator/src/com/intellij/terminal/emulator/TerminalGrid.kt
 // - plugins/terminal/emulator/src/com/intellij/terminal/emulator/impl/ghostty/GhosttyClipboardWrite.kt
 // - plugins/terminal/emulator/src/com/intellij/terminal/emulator/impl/ghostty/GhosttyKittyGraphics.kt
 // - plugins/terminal/emulator/src/com/intellij/terminal/emulator/impl/ghostty/GhosttySizeHandler.kt
@@ -16,16 +16,18 @@ use std::mem::take;
 use std::ptr::{NonNull, null, null_mut};
 
 use crate::bindings::*;
-use crate::grid::{Cell, CellSize, CellStyle, CellWidth, Color, Cursor, Place, Rgb, Row, Size, Underline};
-use crate::input::{KeyEvent, MouseAction, MouseEvent, MouseTracking};
+use jolt_terminal::{
+    CellSize, CellStyle, Color, Colors, Cursor, CursorLook, CursorShape, KeyEvent, Line, Modifiers, MouseAction, MouseEvent, MouseTracking,
+    Progress, Rgb, Size, Underline,
+};
 
-/// What a program is told if it asks for the terminal's name (XTVERSION).
+/// The terminal name reported to programs (XTVERSION).
 const NAME: &str = "Jolt";
 
-/// How much a program may copy with Kitty's protocol (`MAX_KITTY_WRITE_BYTES`).
+/// The size limit for clipboard writes with the Kitty protocol (`MAX_KITTY_WRITE_BYTES`).
 const MAX_COPIED: usize = 8 * 1024 * 1024;
 
-/// A call into the library that failed.
+/// A failed library call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Error {
     call: &'static str,
@@ -44,7 +46,7 @@ fn check(call: &'static str, result: c_int) -> Result<(), Error> {
     if result == result::SUCCESS { Ok(()) } else { Err(Error { call, result }) }
 }
 
-/// For calls that only fail without memory or by a mistake here.
+/// Logs errors of calls that only fail for lack of memory or because of a bug.
 fn expect(call: &'static str, result: c_int) {
     if let Err(error) = check(call, result) {
         log::error!("{error}");
@@ -55,19 +57,19 @@ fn expect(call: &'static str, result: c_int) {
 pub struct Options {
     pub size: Size,
     pub cell: CellSize,
-    /// How much of the history is kept.
+    /// The size limit of the scrollback.
     pub history_bytes: usize,
-    /// The value of `TERM`.
+    /// The value of `TERM`, for programs that query it.
     pub term: String,
 }
 
-/// What a program has done besides writing on the screen, in its order.
+/// Side effects of program output, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// The emulator's answer to a question of the program, which the program reads as if it was typed.
+    /// A reply to a query of the program, to be written to the PTY.
     Answer(Vec<u8>),
     Bell,
-    /// The program copies a text, or clears the clipboard.
+    /// The program sets the clipboard, or clears it if there is no text.
     Copy {
         to: Clipboard,
         text: Option<String>,
@@ -77,55 +79,40 @@ pub enum Event {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Clipboard {
     Standard,
-    /// The one for the selected text, on Linux.
+    /// The primary selection on Linux.
     Primary,
 }
 
-/// How far a program is (OSC 9;4), in percent if it says so.
+/// A row of the terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Progress {
-    Normal(Option<u8>),
-    Error(Option<u8>),
-    Paused(Option<u8>),
-    Indeterminate,
+pub enum Place {
+    Screen(usize),
+    /// 0 is the oldest row.
+    History(usize),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Colors {
-    pub foreground: Rgb,
-    pub background: Rgb,
-    /// The first of the palette.
-    pub ansi: [Rgb; 16],
-    pub is_dark: bool,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Row {
+    pub line: Line,
+    /// Whether the line continues in the next row.
+    pub is_wrapped: bool,
+    /// The last column is unused because a wide character didn't fit.
+    pub has_gap: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CursorShape {
-    #[default]
-    Block,
-    Underline,
-    Bar,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CursorLook {
-    pub shape: CursorShape,
-    pub blinks: bool,
-}
-
-/// What the program has set that matters outside the emulator.
+/// Terminal modes that matter outside the emulator.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modes {
     pub mouse: MouseTracking,
-    /// On the alternate screen, the wheel moves the cursor.
+    /// On the alternate screen, the wheel sends arrow keys (mode 1007).
     pub wheel_is_arrows: bool,
     pub wants_focus: bool,
     pub brackets_paste: bool,
-    /// The program is drawing, and the screen isn't complete.
+    /// Synchronized output: the program is drawing, and the screen is incomplete (mode 2026).
     pub holds_screen: bool,
 }
 
-/// What has changed on the screen since the last time.
+/// Changed screen rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScreenChange {
     Nothing,
@@ -133,20 +120,24 @@ pub enum ScreenChange {
     Rows(Vec<usize>),
 }
 
-/// A terminal's emulator. It only does something while one of its functions is called.
+/// A terminal emulator. It has no threads and no timers.
 pub struct Emulator {
     terminal: Handle,
-    /// The library's own copy of the screen, which knows what has changed.
+    /// The library's render state, used for change tracking.
     state: Handle,
     state_rows: Handle,
     key_encoder: Handle,
     key_event: Handle,
     mouse_encoder: Handle,
     mouse_event: Handle,
-    /// The top of the screen when the history was marked, and the newest row above. They move with their rows.
-    marked_top: Handle,
-    marked_newest: Handle,
-    /// The library's callbacks write into it.
+    /// The newest scrollback row at the last `mark_history`, or the top of the screen if there was none. The library keeps the reference
+    /// up to date. IntelliJ also uses one to the top of the screen, but programs that insert rows there move it.
+    marked: Handle,
+    /// The oldest scrollback row at the last `mark_history`, to detect evictions.
+    marked_oldest: Handle,
+    /// The number of scrollback rows at the last `mark_history`.
+    marked_len: usize,
+    /// Written by the library's callbacks.
     heard: NonNull<Heard>,
 }
 
@@ -164,7 +155,7 @@ struct Heard {
 impl Emulator {
     pub fn new(options: &Options) -> Result<Self, Error> {
         let heard = Heard { events: Vec::new(), progress: None, is_dark: None, cell: options.cell, may_copy: true };
-        // Dropping it frees what was made until something failed, as the library takes null.
+        // If something fails, dropping this frees the rest. The library's free functions accept null.
         let mut this = Self {
             terminal: null_mut(),
             state: null_mut(),
@@ -173,8 +164,9 @@ impl Emulator {
             key_event: null_mut(),
             mouse_encoder: null_mut(),
             mouse_event: null_mut(),
-            marked_top: null_mut(),
-            marked_newest: null_mut(),
+            marked: null_mut(),
+            marked_oldest: null_mut(),
+            marked_len: 0,
             heard: NonNull::from(Box::leak(Box::new(heard))),
         };
         let Size { columns, rows } = options.size;
@@ -189,15 +181,15 @@ impl Emulator {
             check("mouse_event_new", ghostty_mouse_event_new(null(), &mut this.mouse_event))?;
         }
         this.listen()?;
-        // Jolt draws no images and no glyphs that a program sends. Without this, programs would be told that it does.
+        // Jolt doesn't draw images or glyphs sent by programs. Without this, the library reports support for both.
         this.set(option::KITTY_IMAGE_STORAGE_LIMIT, &0_u64)?;
         this.set(option::GLYPH_PROTOCOL, &false)?;
         this.set(option::CLIPBOARD_WRITE_MAX_BYTES, &MAX_COPIED)?;
         this.set(option::SCROLLBACK_MAX_BYTES, &options.history_bytes)?;
         this.set(option::TERMINFO_NAME, &Text::from(options.term.as_str()))?;
         this.resize(options.size, options.cell)?;
-        this.marked_top = this.track(Self::point(Place::Screen(0)))?;
-        this.marked_newest = this.track(this.newest())?;
+        this.marked = this.track(this.newest())?;
+        this.marked_oldest = this.track(this.newest())?;
         Ok(this)
     }
 
@@ -231,7 +223,7 @@ impl Emulator {
         check("terminal_set", unsafe { ghostty_terminal_set(self.terminal, option, (value as *const T).cast()) })
     }
 
-    /// A value of the terminal, or none if it has none.
+    /// Reads a value of the terminal, if it has one.
     fn get<T>(&self, data: c_int, empty: T) -> Option<T> {
         let mut value = empty;
         // SAFETY: the value has the type of the data.
@@ -243,18 +235,18 @@ impl Emulator {
         self.get(data::MODE, Mode { mode, value: false }).is_some_and(|mode| mode.value)
     }
 
-    /// Takes what the program has written.
+    /// Processes program output.
     pub fn write(&mut self, output: &[u8]) {
         // SAFETY: the library reads the bytes during the call.
         unsafe { ghostty_terminal_vt_write(self.terminal, output.as_ptr(), output.len()) }
     }
 
-    /// What the program has done since the last call.
+    /// Returns the events since the last call.
     pub fn take_events(&mut self) -> Vec<Event> {
         take(&mut self.heard_mut().events)
     }
 
-    /// Lines that are too long for the new width go on in the next row, and those that fit again don't.
+    /// Resizes the terminal and wraps its lines at the new width.
     pub fn resize(&mut self, size: Size, cell: CellSize) -> Result<(), Error> {
         self.heard_mut().cell = cell;
         // SAFETY: the terminal is there.
@@ -262,8 +254,7 @@ impl Emulator {
         check("terminal_resize", result)
     }
 
-    /// Whether a higher screen takes rows back from the history, as is usual. Windows' ConPTY doesn't know the history, and would then
-    /// have another idea of the screen.
+    /// Whether a taller screen takes rows back from the scrollback. Has to be off for ConPTY, which has no scrollback.
     pub fn take_rows_back(&mut self, takes: bool) {
         self.set(option::RESIZE_PULL_SCROLLBACK, &takes).unwrap_or_else(|error| log::error!("{error}"));
     }
@@ -272,12 +263,12 @@ impl Emulator {
         Size { columns: self.get(data::COLS, 0).unwrap_or(1), rows: self.get(data::ROWS, 0).unwrap_or(1) }
     }
 
-    /// Whether programs may copy to the clipboard. They are told if not.
+    /// Allows or denies clipboard writes by programs. The Kitty protocol reports a denial to the program.
     pub fn allow_copying(&mut self, may_copy: bool) {
         self.heard_mut().may_copy = may_copy;
     }
 
-    /// The colours of the theme. A program that asked to be told gets to know that it is dark or light now.
+    /// Sets the theme colors. Programs that enabled mode 2031 are notified when the theme changes between dark and light.
     pub fn set_colors(&mut self, colors: &Colors) {
         let rgb = |Rgb(red, green, blue): Rgb| [red, green, blue];
         // The library takes the whole palette.
@@ -304,7 +295,7 @@ impl Emulator {
         }
     }
 
-    /// The look of the cursor until a program chooses another.
+    /// Sets the default cursor, used until a program changes it.
     pub fn set_cursor_look(&mut self, look: CursorLook) {
         let shape = match look.shape {
             CursorShape::Block => cursor::BLOCK,
@@ -316,7 +307,7 @@ impl Emulator {
         }
     }
 
-    /// A colour of the palette, which programs can change.
+    /// The current palette, including changes by programs.
     pub fn palette(&self) -> Vec<Rgb> {
         let palette = self.get(data::COLOR_PALETTE, [[0_u8; 3]; 256]).unwrap_or([[0; 3]; 256]);
         palette.into_iter().map(|[red, green, blue]| Rgb(red, green, blue)).collect()
@@ -347,15 +338,15 @@ impl Emulator {
         }
     }
 
-    /// Whether the program shows the second screen, as vim and less do. It has no history.
+    /// Whether the alternate screen is active.
     pub fn is_alternate(&self) -> bool {
         self.get(data::ACTIVE_SCREEN, 0 as c_int).is_some_and(|screen| screen == 1)
     }
 
     pub fn cursor(&self) -> Cursor {
         Cursor {
-            column: self.get(data::CURSOR_X, 0_u16).unwrap_or_default().into(),
-            row: self.get(data::CURSOR_Y, 0_u16).unwrap_or_default().into(),
+            column: self.get(data::CURSOR_X, 0_u16).unwrap_or_default(),
+            row: self.get(data::CURSOR_Y, 0_u16).unwrap_or_default(),
             is_visible: self.get(data::CURSOR_VISIBLE, false).unwrap_or_default(),
         }
     }
@@ -371,7 +362,7 @@ impl Emulator {
         CursorLook { shape, blinks: self.of_state(state::CURSOR_BLINKING, false).unwrap_or_default() }
     }
 
-    /// Changes collect until `take_changes`.
+    /// Updates the render state. Changes accumulate until `take_changes`.
     fn update_state(&mut self) -> bool {
         // SAFETY: both are there.
         unsafe { ghostty_render_state_update(self.state, self.terminal) == result::SUCCESS }
@@ -384,7 +375,7 @@ impl Emulator {
         (result == result::SUCCESS).then_some(value)
     }
 
-    /// The rows of the screen that have changed since the last call.
+    /// Returns the screen rows changed since the last call.
     pub fn take_changes(&mut self) -> ScreenChange {
         if !self.update_state() {
             return ScreenChange::All;
@@ -427,28 +418,44 @@ impl Emulator {
         rows
     }
 
-    /// How many rows the history has.
+    /// The number of scrollback rows.
     pub fn history_len(&self) -> usize {
         self.get(data::SCROLLBACK_ROWS, 0).unwrap_or_default()
     }
 
-    /// Marks the end of the history, for `history_since_mark`. Not while the program shows the alternate screen.
+    /// Marks the end of the scrollback for `history_since_mark`. Must not be called on the alternate screen.
     pub fn mark_history(&mut self) {
-        for (tracked, point) in [(self.marked_top, Self::point(Place::Screen(0))), (self.marked_newest, self.newest())] {
-            // SAFETY: they are there.
+        self.marked_len = self.history_len();
+        let oldest = Self::point(if self.marked_len > 0 { Place::History(0) } else { Place::Screen(0) });
+        for (tracked, point) in [(self.marked, self.newest()), (self.marked_oldest, oldest)] {
+            // SAFETY: both are there.
             expect("tracked_grid_ref_set", unsafe { ghostty_tracked_grid_ref_set(tracked, self.terminal, point) });
         }
     }
 
-    /// How many rows have gone into the history since it was marked. Less than none if a larger screen took some back, and nothing if
-    /// the marked rows are gone: so many came since, or the program has cleared the history. Not on the alternate screen.
-    pub fn history_since_mark(&self) -> Option<isize> {
-        // The rows above can be cleared while the screen stays, which only this one shows.
-        self.row_of(self.marked_newest)?;
-        Some(self.history_len().cast_signed() - self.row_of(self.marked_top)?.cast_signed())
+    /// Whether scrollback rows were evicted or erased since the last mark.
+    pub fn has_evicted(&self) -> bool {
+        self.row_of(self.marked_oldest).is_none()
     }
 
-    /// The row where a mark is now, counted from the oldest of the history.
+    /// The current position of the row that was the newest of the scrollback at the last mark, counted from the oldest scrollback row.
+    /// `None` if there was no scrollback, or if the row was evicted or erased.
+    pub fn marked_row(&self) -> Option<usize> {
+        self.row_of(self.marked).filter(|_| self.marked_len > 0)
+    }
+
+    /// The number of rows moved to the scrollback since the last mark. Negative if a taller screen took rows back. `None` if the marked
+    /// row was evicted or erased. Must not be called on the alternate screen.
+    pub fn history_since_mark(&self) -> Option<isize> {
+        let (row, len) = (self.row_of(self.marked)?, self.history_len());
+        if self.marked_len > 0 && row < len {
+            return Some((len - 1 - row).cast_signed());
+        }
+        // The marked row is on the screen. A shrinking scrollback evicts nothing.
+        Some(len.cast_signed() - self.marked_len.cast_signed())
+    }
+
+    /// The current row of a tracked reference, counted from the oldest scrollback row.
     fn row_of(&self, tracked: Handle) -> Option<usize> {
         let mut at = Coordinate::default();
         // SAFETY: the mark is there.
@@ -463,7 +470,7 @@ impl Emulator {
         Ok(tracked)
     }
 
-    /// The newest row of the history, or without one the top of the screen.
+    /// The newest scrollback row, or the top of the screen if there is none.
     fn newest(&self) -> Point {
         Self::point(self.history_len().checked_sub(1).map_or(Place::Screen(0), Place::History))
     }
@@ -479,7 +486,7 @@ impl Emulator {
         Point { tag, value }
     }
 
-    /// Something on the screen, until the next change of the terminal. Nothing if the terminal has no such place.
+    /// A reference to a cell, valid until the terminal changes. `None` if out of bounds.
     fn at(&self, place: Place, column: u16) -> Option<GridRef> {
         let mut point = Self::point(place);
         point.value.coordinate.x = column;
@@ -488,7 +495,7 @@ impl Emulator {
         (unsafe { ghostty_terminal_grid_ref(self.terminal, point, &mut at) } == result::SUCCESS).then_some(at)
     }
 
-    /// Whether the line goes on in the next row.
+    /// Whether the row is soft-wrapped.
     pub fn is_wrapped(&self, place: Place) -> bool {
         let (mut row, mut is_wrapped) = (0, false);
         if let Some(at) = self.at(place, 0) {
@@ -501,53 +508,83 @@ impl Emulator {
         is_wrapped
     }
 
+    /// Reads a row. Trailing empty cells are dropped unless the row is soft-wrapped. Empty cells with a style become spaces, and written
+    /// spaces are kept (`TerminalRow.toStyledText`).
     pub fn row(&self, place: Place) -> Row {
+        let (mut line, is_wrapped, mut has_gap) = (Line::default(), self.is_wrapped(place), false);
         // The numbers of styles are only valid in a part of the terminal, but a row is never in two.
-        let mut styles = HashMap::new();
-        let cells = (0..self.size().columns).map(|column| self.cell(place, column, &mut styles).unwrap_or_default()).collect();
-        Row { cells, is_wrapped: self.is_wrapped(place) }
-    }
-
-    fn cell(&self, place: Place, column: u16, styles: &mut HashMap<u16, CellStyle>) -> Option<Cell> {
-        let at = self.at(place, column)?;
-        let mut raw = 0;
-        // SAFETY: the terminal hasn't changed since `at`.
-        expect("grid_ref_cell", unsafe { ghostty_grid_ref_cell(&at, &mut raw) });
-
-        let content = of_cell(raw, cell::CONTENT_TAG, 0 as c_int);
-        let mut text = String::new();
-        if content == content::CODEPOINT_GRAPHEME {
-            text = graphemes(&at);
-        } else if let Some(character) = char::from_u32(of_cell(raw, cell::CODEPOINT, 0_u32)).filter(|character| *character != '\0') {
-            text.push(character);
-        }
-        // A cell with only a background has it in place of a style.
-        let filled = |background| CellStyle { background, ..CellStyle::default() };
-        let style = match content {
-            content::BG_COLOR_PALETTE => filled(Color::Palette(of_cell(raw, cell::COLOR_PALETTE, 0))),
-            content::BG_COLOR_RGB => {
-                let [red, green, blue] = of_cell(raw, cell::COLOR_RGB, [0; 3]);
-                filled(Color::Rgb(Rgb(red, green, blue)))
+        let (mut styles, mut empty) = (HashMap::new(), 0);
+        let add_empty = |line: &mut Line, empty: &mut usize| {
+            (0..take(empty)).for_each(|_| line.push(" ", 1, &CellStyle::default(), None));
+        };
+        for column in 0..self.size().columns {
+            let Some(at) = self.at(place, column) else { break };
+            let mut raw = 0;
+            // SAFETY: the terminal hasn't changed since `at`.
+            expect("grid_ref_cell", unsafe { ghostty_grid_ref_cell(&at, &mut raw) });
+            // Most cells are nothing at all, which is zero.
+            if raw == 0 {
+                empty += 1;
+                continue;
             }
-            _ => match of_cell(raw, cell::STYLE_ID, 0_u16) {
-                0 => CellStyle::default(),
-                id => *styles.entry(id).or_insert_with(|| style(&at)),
-            },
-        };
-        let width = match of_cell(raw, cell::WIDE, 0 as c_int) {
-            wide::WIDE => CellWidth::Wide,
-            wide::SPACER_TAIL => CellWidth::Spacer,
-            // Also the last cell of a row where a wide character didn't fit.
-            _ => CellWidth::Narrow,
-        };
-        let link = of_cell(raw, cell::HAS_HYPERLINK, false).then(|| link(&at)).filter(|link| !link.is_empty());
-        Some(Cell { text, width, style, link })
+            let columns = match of_cell(raw, cell::WIDE, 0 as c_int) {
+                wide::SPACER_TAIL => continue,
+                wide::SPACER_HEAD => {
+                    has_gap = is_wrapped;
+                    continue;
+                }
+                wide::WIDE => 2,
+                _ => 1,
+            };
+            let content = of_cell(raw, cell::CONTENT_TAG, 0 as c_int);
+            // A cell with only a background has it in place of a style.
+            let filled = |background| CellStyle { background, ..CellStyle::default() };
+            let style = match content {
+                content::BG_COLOR_PALETTE => filled(Color::Palette(of_cell(raw, cell::COLOR_PALETTE, 0))),
+                content::BG_COLOR_RGB => {
+                    let [red, green, blue] = of_cell(raw, cell::COLOR_RGB, [0; 3]);
+                    filled(Color::Rgb(Rgb(red, green, blue)))
+                }
+                _ => match of_cell(raw, cell::STYLE_ID, 0_u16) {
+                    0 => CellStyle::default(),
+                    id => *styles.entry(id).or_insert_with(|| style(&at)),
+                },
+            };
+            let mut text = String::new();
+            if content == content::CODEPOINT_GRAPHEME {
+                text = graphemes(&at);
+            } else if let Some(character) = char::from_u32(of_cell(raw, cell::CODEPOINT, 0_u32)).filter(|character| *character != '\0') {
+                text.push(character);
+            }
+            if text.is_empty() && style == CellStyle::default() {
+                empty += 1;
+                continue;
+            }
+            add_empty(&mut line, &mut empty);
+            let link = of_cell(raw, cell::HAS_HYPERLINK, false).then(|| link(&at)).filter(|link| !link.is_empty());
+            line.push(if text.is_empty() { " " } else { &text }, columns, &style, link.as_deref());
+        }
+        if is_wrapped {
+            add_empty(&mut line, &mut empty);
+        }
+        Row { line, is_wrapped, has_gap }
     }
 
-    /// What the program reads for a key, which depends on the modes it has set. Nothing for some.
-    pub fn encode_key(&mut self, event: &KeyEvent, option_is_alt: bool) -> Vec<u8> {
+    /// Encodes a key event as program input, depending on the current modes. Can be empty.
+    pub fn encode_key(&mut self, event: &KeyEvent) -> Vec<u8> {
         let (encoder, to) = (self.key_encoder, self.key_event);
-        let option = if option_is_alt { option_as_alt::TRUE } else { option_as_alt::FALSE };
+        // The library treats Alt as the Option key if it was built for macOS. Here the client decides this with `alt_types`, because the
+        // keyboard can belong to another system. So the library gets the same event on all systems.
+        let option = option_as_alt::TRUE;
+        let mut event = event.clone();
+        if event.modifiers.contains(Modifiers::ALT) && !event.text.is_empty() {
+            if event.alt_types {
+                event.modifiers = event.modifiers.without(Modifiers::ALT);
+                event.consumed = event.consumed.without(Modifiers::ALT);
+            } else if let Some(unshifted) = event.unshifted.filter(|_| event.text.len() > 1) {
+                event.text = unshifted.into();
+            }
+        }
         // SAFETY: all are there, and the event borrows the text until the end of this function.
         unsafe {
             expect("key_event_set_action", ghostty_key_event_set_action(to, event.action as c_int));
@@ -568,7 +605,7 @@ impl Emulator {
         }
     }
 
-    /// What the program reads for the mouse. Nothing if it doesn't want to know.
+    /// Encodes a mouse event as program input. Empty if the program hasn't requested such events.
     pub fn encode_mouse(&mut self, event: &MouseEvent) -> Vec<u8> {
         let (encoder, to) = (self.mouse_encoder, self.mouse_event);
         let Size { columns, rows } = self.size();
@@ -605,7 +642,7 @@ impl Drop for Emulator {
     fn drop(&mut self) {
         // SAFETY: nothing is used afterwards. What the callbacks write into goes last.
         unsafe {
-            for tracked in [self.marked_top, self.marked_newest] {
+            for tracked in [self.marked, self.marked_oldest] {
                 if !tracked.is_null() {
                     ghostty_tracked_grid_ref_free(tracked);
                 }
@@ -679,7 +716,7 @@ fn encoded(call: &'static str, write: impl FnMut(*mut u8, usize, *mut usize) -> 
     filled(call, write)
 }
 
-/// What a function writes into a buffer. It says how much it needs if the first one is too small.
+/// Calls a function that writes into a buffer, again with a larger one if it returns OUT_OF_SPACE.
 fn filled<T: Clone + Default>(call: &'static str, mut write: impl FnMut(*mut T, usize, *mut usize) -> c_int) -> Vec<T> {
     let mut buffer = vec![T::default(); 128];
     let mut written = 0;
@@ -693,11 +730,11 @@ fn filled<T: Clone + Default>(call: &'static str, mut write: impl FnMut(*mut T, 
     buffer
 }
 
-// What the library calls while it reads the program's output. A panic would end the process, so they have nothing that can.
+// Callbacks of the library. They must not panic, because that would abort the process.
 
 /// # Safety
 ///
-/// Only for the callbacks: the value is what `listen` has given to the library, and nobody else has it during a call.
+/// Only for callbacks: `data` is the user data set in `listen`, and there is no other reference to it during a callback.
 unsafe fn heard<'a>(data: *mut c_void) -> &'a mut Heard {
     unsafe { &mut *data.cast() }
 }
@@ -716,7 +753,7 @@ extern "C" fn on_answer(_: Handle, data: *mut c_void, bytes: *const u8, len: usi
 extern "C" fn on_bell(_: Handle, data: *mut c_void) {
     // SAFETY: see `heard`.
     let events = unsafe { &mut heard(data).events };
-    // A file with many of them rings once.
+    // Consecutive bells are merged.
     if events.last() != Some(&Event::Bell) {
         events.push(Event::Bell);
     }
@@ -778,11 +815,11 @@ extern "C" fn on_copy(_: Handle, data: *mut c_void, write: *const ClipboardWrite
     }
 }
 
-/// Only plain text. If a program offers something else as well, it gets to know that this isn't supported, as all have to be copied or none.
+/// Accepts plain text only. Requests with other formats are rejected as a whole, because all formats would have to be copied together.
 ///
 /// # Safety
 ///
-/// The library has to lend the request still.
+/// The request must still be valid.
 unsafe fn copied(may_copy: bool, request: &ClipboardWrite) -> Result<Event, c_int> {
     if !may_copy {
         return Err(clipboard_result::DENIED);
@@ -808,10 +845,10 @@ unsafe fn copied(may_copy: bool, request: &ClipboardWrite) -> Result<Event, c_in
     Ok(Event::Copy { to, text: Some(text.into()) })
 }
 
-/// Names for plain text, as `plain_name` gives them (`PLAIN_TEXT_NAMES`).
+/// Names of plain text formats, normalized by `plain_name` (`PLAIN_TEXT_NAMES`).
 const PLAIN_TEXT: &[&str] = &["text/plain", "text/plain;charset=utf-8", "utf8_string", "text", "string"];
 
-/// In lower case, and without the spaces around `;` and `=` (`normalizeName`).
+/// Lower case, without spaces around `;` and `=` (`normalizeName`).
 fn plain_name(name: &[u8]) -> String {
     let name = String::from_utf8_lossy(name).to_lowercase();
     let without = |name: &str, separator: &str| name.split(separator).map(str::trim).collect::<Vec<_>>().join(separator);

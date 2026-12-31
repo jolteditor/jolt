@@ -38,6 +38,7 @@ mod git_tags;
 mod language_servers;
 mod machine;
 mod search;
+mod terminals;
 
 pub use file_browsing::*;
 pub use file_commands::*;
@@ -61,6 +62,7 @@ pub use git_tags::*;
 pub use language_servers::*;
 pub use machine::*;
 pub use search::*;
+pub use terminals::*;
 
 /// A request, with the type of its answer.
 pub trait Ask: Into<Request> + 'static {

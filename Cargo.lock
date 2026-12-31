@@ -3512,6 +3512,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "jolt-emulator"
+version = "0.1.0"
+dependencies = [
+ "jolt-protocol",
+ "jolt-terminal",
+ "log",
+ "serde_json",
+]
+
+[[package]]
 name = "jolt-env"
 version = "0.1.0"
 dependencies = [
@@ -3620,6 +3630,7 @@ dependencies = [
  "jolt-git",
  "jolt-lsp",
  "jolt-syntax",
+ "jolt-terminal",
  "jolt-text",
  "jolt-util",
  "jolt-vcs-log",
@@ -3704,10 +3715,6 @@ dependencies = [
 [[package]]
 name = "jolt-terminal"
 version = "0.1.0"
-dependencies = [
- "log",
- "serde_json",
-]
 
 [[package]]
 name = "jolt-text"

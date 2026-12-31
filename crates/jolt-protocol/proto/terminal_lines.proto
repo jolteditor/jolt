@@ -1,0 +1,143 @@
+// Incremental updates of a terminal's screen and scrollback. See "Terminals and runs" in docs/remote.md.
+
+syntax = "proto3";
+
+package jolt.worker;
+
+message TerminalSize {
+  uint32 columns = 1;
+  uint32 rows = 2;
+  // The size of a character cell in device pixels, or 0 if unknown. Only used from the client to the worker.
+  uint32 cell_width = 3;
+  uint32 cell_height = 4;
+}
+
+// The changes since the previous update. Missing fields are unchanged.
+message TerminalUpdate {
+  TerminalState state = 1;
+  TerminalExtent extent = 2;
+  TerminalCursor cursor = 3;
+  // Lines that were skipped because of too much output. The client discards its older versions of them.
+  TerminalLineRange skipped = 4;
+  // Applied before `changes`, all at once.
+  repeated TerminalLinesMoved moved = 5;
+  repeated TerminalLineChange changes = 6;
+}
+
+message TerminalState {
+  TerminalSize size = 1;
+  // The lines of the alternate screen are numbered from 0. The lines of the main screen are kept.
+  bool is_alternate = 2;
+  string title = 3;
+  TerminalProgress progress = 4;
+  TerminalCursorShape cursor_shape = 5;
+  bool cursor_blinks = 6;
+  TerminalMouseTracking mouse = 7;
+  // On the alternate screen, the wheel sends arrow keys.
+  bool wheel_is_arrows = 8;
+  // Echo is turned off, as for passwords.
+  bool hides_typing = 9;
+}
+
+enum TerminalCursorShape {
+  TERMINAL_CURSOR_SHAPE_UNSPECIFIED = 0;
+  TERMINAL_CURSOR_SHAPE_BLOCK = 1;
+  TERMINAL_CURSOR_SHAPE_UNDERLINE = 2;
+  TERMINAL_CURSOR_SHAPE_BAR = 3;
+}
+
+// The mouse events that the program requested.
+enum TerminalMouseTracking {
+  TERMINAL_MOUSE_TRACKING_UNSPECIFIED = 0;
+  TERMINAL_MOUSE_TRACKING_NONE = 1;
+  TERMINAL_MOUSE_TRACKING_PRESSES = 2;
+  TERMINAL_MOUSE_TRACKING_BUTTONS = 3;
+  TERMINAL_MOUSE_TRACKING_DRAGS = 4;
+  TERMINAL_MOUSE_TRACKING_MOTION = 5;
+}
+
+message TerminalProgress {
+  TerminalProgressState state = 1;
+  optional uint32 percent = 2;
+}
+
+enum TerminalProgressState {
+  TERMINAL_PROGRESS_STATE_UNSPECIFIED = 0;
+  TERMINAL_PROGRESS_STATE_NORMAL = 1;
+  TERMINAL_PROGRESS_STATE_ERROR = 2;
+  TERMINAL_PROGRESS_STATE_PAUSED = 3;
+  TERMINAL_PROGRESS_STATE_INDETERMINATE = 4;
+}
+
+// Line numbers of the scrollback and the screen. Numbers are not reused, except on the alternate screen.
+message TerminalExtent {
+  // The oldest line.
+  uint64 first = 1;
+  // The line at the top of the screen.
+  uint64 top = 2;
+  // The number of rows of the top line that are above the screen.
+  uint32 rows_above = 3;
+  // One after the last line.
+  uint64 end = 4;
+}
+
+// Relative to the top left of the screen.
+message TerminalCursor {
+  uint32 column = 1;
+  uint32 row = 2;
+  bool is_visible = 3;
+}
+
+message TerminalLineRange {
+  uint64 start = 1;
+  uint64 end = 2;
+}
+
+// Copies lines, with their contents before the update.
+message TerminalLinesMoved {
+  uint64 from = 1;
+  uint64 to = 2;
+  uint64 count = 3;
+}
+
+// Replaces a line, or the part between an unchanged prefix and suffix. All positions and lengths are in bytes of UTF-8.
+message TerminalLineChange {
+  uint64 number = 1;
+  // The lengths of the unchanged prefix and suffix.
+  uint32 prefix = 2;
+  uint32 suffix = 3;
+  string text = 4;
+  // Ranges in `text`, in order. Text outside these ranges has the default style.
+  repeated TerminalStyleRange styles = 5;
+  repeated TerminalLinkRange links = 6;
+  // Cells that are not a single character of width 1.
+  repeated TerminalCellRange cells = 7;
+  // The line was split because of its length and continues in the next one.
+  bool goes_on = 8;
+}
+
+// Colors are 0 for the default, 1 to 256 for index + 1 in the palette, and 0x1RRGGBB for RGB.
+message TerminalStyleRange {
+  // The distance to the end of the previous range.
+  uint32 skip = 1;
+  uint32 length = 2;
+  uint32 foreground = 3;
+  uint32 background = 4;
+  uint32 underline_color = 5;
+  // Bits: 1 bold, 2 faint, 4 italic, 8 blink, 16 inverse, 32 hidden, 64 strikethrough, 128 overline. The bits from 256 on are the kind
+  // of underline: 1 single, 2 double, 3 curly, 4 dotted, 5 dashed.
+  uint32 attributes = 6;
+}
+
+message TerminalLinkRange {
+  uint32 skip = 1;
+  uint32 length = 2;
+  string url = 3;
+}
+
+message TerminalCellRange {
+  uint32 skip = 1;
+  uint32 length = 2;
+  // 0 if each character is a cell of width 2. Otherwise all characters form one cell of this width.
+  uint32 cluster_columns = 3;
+}

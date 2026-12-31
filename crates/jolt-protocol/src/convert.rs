@@ -281,6 +281,7 @@ mod git_tags;
 mod language_servers;
 mod machine;
 mod search;
+mod terminals;
 
 messages! {
     Greeting = Greeting { version, oldest, requests }

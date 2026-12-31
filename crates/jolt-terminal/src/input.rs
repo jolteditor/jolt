@@ -5,20 +5,35 @@
 // - plugins/terminal/emulator/src/com/intellij/terminal/emulator/TerminalMouseEvents.kt
 // - plugins/terminal/emulator/src/com/intellij/terminal/emulator/TerminalMouseModes.kt
 
-//! What the user does in a terminal, for [`crate::Emulator`] to turn into what the program reads.
+//! Key and mouse events. `jolt-emulator` encodes them as input for the program.
 
 use std::ops::BitOr;
 
 macro_rules! keys {
     ($($key:ident),* $(,)?) => {
-        /// A key by its place on the keyboard, as in the W3C's `code` values (<https://www.w3.org/TR/uievents-code>). What it types in
-        /// the user's layout is in [`KeyEvent::text`]. The numbers are the library's.
+        /// A physical key, independent of the keyboard layout. The names are the W3C's `code` values
+        /// (<https://www.w3.org/TR/uievents-code>), and the values are those of `GhosttyKey`.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[repr(i32)]
         pub enum Key { $($key),* }
 
         impl Key {
             pub const ALL: &[Self] = &[$(Self::$key),*];
+
+            /// The W3C's name, such as `KeyA` or `ArrowUp`.
+            pub fn name(self) -> String {
+                let name = format!("{self:?}");
+                if name.len() == 1 { format!("Key{name}") } else { name }
+            }
+
+            /// `Unidentified` for unknown names.
+            pub fn named(name: &str) -> Self {
+                let name = name.strip_prefix("Key").filter(|letter| letter.len() == 1).unwrap_or(name);
+                match name {
+                    $(stringify!($key) => Self::$key,)*
+                    _ => Self::Unidentified,
+                }
+            }
         }
     };
 }
@@ -44,14 +59,14 @@ keys! {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(i32)]
 pub enum KeyAction {
-    /// Only programs that ask for it get to know (Kitty's keyboard protocol).
+    /// Only reported to programs that enable the Kitty keyboard protocol.
     Release = 0,
     #[default]
     Press = 1,
     Repeat = 2,
 }
 
-/// The keys held down, and the locks.
+/// Held modifier keys and active locks, as in `GhosttyMods`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers(u16);
 
@@ -68,7 +83,15 @@ impl Modifiers {
         self.0
     }
 
-    /// Those that this version knows.
+    pub fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    /// Unknown bits are ignored.
     pub fn from_bits(bits: u16) -> Self {
         Self(bits & 0b11_1111)
     }
@@ -87,13 +110,15 @@ pub struct KeyEvent {
     pub key: Key,
     pub action: KeyAction,
     pub modifiers: Modifiers,
-    /// Those that the layout has used for the text, as Shift for the "@" of Shift+2.
+    /// Modifiers used by the keyboard layout to produce `text`, such as Shift in Shift+2 for "@".
     pub consumed: Modifiers,
-    /// What the key types in the user's layout. Nothing for arrows, or for Ctrl with a letter.
+    /// The text produced in the current keyboard layout. Empty for keys such as arrows and for Ctrl+letter.
     pub text: String,
-    /// What it types without modifiers.
+    /// The character produced without modifiers.
     pub unshifted: Option<char>,
-    /// Whether an input method is in the middle of something. The program then gets nothing.
+    /// Alt was used to type `text`, as with the Option key of macOS. Otherwise Alt adds an escape prefix.
+    pub alt_types: bool,
+    /// An input method is composing text. Such events are not sent to the program.
     pub is_composing: bool,
 }
 
@@ -106,6 +131,7 @@ impl KeyEvent {
             consumed: Modifiers::NONE,
             text: String::new(),
             unshifted: None,
+            alt_types: false,
             is_composing: false,
         }
     }
@@ -123,7 +149,7 @@ pub enum MouseAction {
     Motion = 2,
 }
 
-/// The wheel is two buttons. Each step is a press.
+/// A wheel step is a press of `WheelUp` or `WheelDown`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
 pub enum MouseButton {
@@ -137,24 +163,24 @@ pub enum MouseButton {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MouseEvent {
     pub action: MouseAction,
-    /// The one that is pressed or held.
+    /// The pressed or held button.
     pub button: Option<MouseButton>,
     pub column: u16,
     pub row: u16,
     pub modifiers: Modifiers,
 }
 
-/// What a program wants to know about the mouse. With anything but `None`, clicks are the program's.
+/// Mouse events requested by the program. Unless `None`, clicks go to the program and don't select text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MouseTracking {
     #[default]
     None,
-    /// Presses (mode 9).
+    /// Button presses (mode 9).
     Presses,
-    /// Presses and releases (mode 1000).
+    /// Button presses and releases (mode 1000).
     Buttons,
-    /// Also the motion while a button is held (mode 1002).
+    /// Buttons, and motion while a button is held (mode 1002).
     Drags,
-    /// All motion (mode 1003).
+    /// Buttons and all motion (mode 1003).
     Motion,
 }

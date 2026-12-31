@@ -56,7 +56,7 @@ a Cargo dependency of crates/jolt-ui.
 Copyright 2015 Google Inc. All rights reserved.
 It is licensed under the MIT License.
 
-The terminal uses libghostty-vt from Ghostty (https://github.com/ghostty-org/ghostty), which crates/jolt-terminal/build.rs builds
+The terminal uses libghostty-vt from Ghostty (https://github.com/ghostty-org/ghostty), which crates/jolt-emulator/build.rs builds
 from its source.
 Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors
-It is licensed under the MIT License. crates/jolt-terminal/ghostty/LICENSES.txt has this license and those of the libraries in it.
+It is licensed under the MIT License. crates/jolt-emulator/ghostty/LICENSES.txt has this license and those of the libraries in it.

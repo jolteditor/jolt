@@ -1,0 +1,16 @@
+[package]
+name = "jolt-emulator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Terminal emulator based on libghostty-vt"
+links = "ghostty-vt"
+
+[dependencies]
+jolt-terminal.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+jolt-protocol.workspace = true
+serde_json.workspace = true

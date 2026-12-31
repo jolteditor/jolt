@@ -4,11 +4,4 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "The emulator of Jolt's terminals: libghostty-vt and a wrapper around it"
-links = "ghostty-vt"
-
-[dependencies]
-log.workspace = true
-
-[dev-dependencies]
-serde_json.workspace = true
+description = "Terminal types shared by the client and the worker: lines, styles, key and mouse events, screen updates"

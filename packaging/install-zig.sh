@@ -23,7 +23,8 @@ else
   echo "$hash  $file" | sha256sum --check
 fi
 if [ "$RUNNER_OS" = Windows ]; then
-  unzip -q "$file"
+  # The tar of Windows, not that of Git, reads ZIP files.
+  "$SYSTEMROOT/System32/tar.exe" -xf "$file"
   cygpath --windows "$PWD/$folder" >>"$GITHUB_PATH"
 else
   tar -xf "$file"

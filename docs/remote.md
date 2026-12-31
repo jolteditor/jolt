@@ -432,13 +432,16 @@ is. For Jolt they have these advantages:
 
 - **A line is what a program ended with a line break.** Jolt wraps it at the terminal's width (`TerminalEmulatorOutputProjector`), so
   lines that Jolt has stay valid when the size changes.
-- **Lines have numbers** from the start of the terminal. They keep them when the oldest are dropped. After `clear` or a program that
-  removes the older lines, counting starts again under a new number of the terminal's *era*, so an old number can't mean a new line.
-- **The alternate screen**, which vim and less use, has lines apart from the others, and no older ones.
+- **Lines are numbered** from the start of the terminal, and a number is never used again. If the oldest lines are dropped, or a program
+  clears the scrollback, the first number increases.
+- **Very long lines are split** after 100 rows of the scrollback, and marked as continued.
+- **The alternate screen**, which vim and less use, has its own numbers from 0 and no scrollback.
 - **A change is sent as small as possible:**
   - The holder remembers what each window has, and compares. Of a line it sends the part that differs, so a typed letter costs a few
     bytes.
   - If lines moved, as when scrolling in vim, it sends by how much, and the new lines.
+  - With much output, lines that have already left the screen are skipped. The update has their numbers, and Jolt requests them when
+    they are to be shown.
 - **An update goes out at once if none went out in the last 20 ms**, which is IntelliJ's interval, and otherwise after that time. The
   next one waits until Jolt has taken the one before.
 - **Programs can hold back the screen** while they draw (mode 2026). The holder waits for the end, up to a second.
@@ -480,14 +483,16 @@ Jolt sends keys, not their escape sequences. The sequence for a key depends on m
 
 ### Emulator
 
-`libghostty-vt`, the emulator of Ghostty without its window (MIT), is what IntelliJ's terminal uses. The crate `jolt-terminal` has it and
-a wrapper, ported from IntelliJ's (`plugins/terminal/emulator`). Only the holder needs it.
+`libghostty-vt`, the emulator of Ghostty without its window (MIT), is what IntelliJ's terminal uses. The crate `jolt-emulator` is a
+wrapper around it, ported from IntelliJ's (`plugins/terminal/emulator`). Only the holder needs it.
 
-- **Zig builds it from source** in the version that `crates/jolt-terminal/ghostty/build.zig.zon` names, with its hash. Zig keeps the
+- **Zig builds it from source** in the version that `crates/jolt-emulator/ghostty/build.zig.zon` names, with its hash. Zig keeps the
   source and what it built, so this takes a minute once. Building Jolt needs the Zig that `packaging/zig-version` names.
 - **The bindings are small and written by hand.** A test compares sizes, positions and values with what the library says about its
   types (`ghostty_type_json`).
 - **The library isn't used outside the crate**, so another emulator, or one for tests, can take its place.
+- **It gets the same key events on all systems.** Built for macOS, it treats Alt as the Option key. The keyboard belongs to Jolt's
+  computer, not to the server, so Jolt says whether Alt typed the character.
 
 ### What it costs
 
@@ -496,10 +501,22 @@ a wrapper, ported from IntelliJ's (`plugins/terminal/emulator`). Only the holder
 | Each feature of terminals needs messages | They are added one at a time. An older holder lacks the newer ones |
 | The holder compares lines for each window | It does so at most 50 times a second, and only for changed lines |
 | Older lines can't be read while disconnected, unless Jolt has them | Nothing |
-| Local terminals pack and unpack lines | To be measured |
+| Local terminals pack and unpack lines | Comparing and packing a full screen takes under 1 ms. Unpacking wasn't measured |
 
-To be measured with a delay of 200 ms, before the tool window is built: the bytes for typing, scrolling in vim, a build and endless
-output, next to the bytes of the output itself; and the time until a letter shows, also while a file is copied.
+Bytes sent for recorded output, on a screen of 120 × 40 (`crates/jolt-emulator/examples/update_sizes.rs`):
+
+| | Output | Updates, no delay | Updates, 200 ms delay |
+|---|---:|---:|---:|
+| Typing 21 letters at a prompt | 211 | 495 | 228 |
+| Scrolling 100 lines in vim | 20,225 | 13,674 | 11,105 |
+| Scrolling 15 pages in vim | 48,601 | 43,968 | 43,041 |
+| `cargo check` | 6,268 | 5,606 | 3,182 |
+| `cat` of two source files | 206,383 | 60,563 | 60,563 |
+| `yes` for 2 seconds | 203,663,115 | 48,104 | |
+
+Skipped lines aren't included, as they are only sent on request.
+
+Still to be measured with a delay of 200 ms, before the tool window is built: the time until a letter shows, also while a file is copied.
 
 ## Language servers
 
