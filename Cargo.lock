@@ -3702,6 +3702,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "jolt-terminal"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde_json",
+]
+
+[[package]]
 name = "jolt-text"
 version = "0.1.0"
 dependencies = [

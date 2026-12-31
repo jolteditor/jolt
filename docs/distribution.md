@@ -97,6 +97,7 @@ but the install script chooses the arm64 one there.
 |---|---|
 | `macos.sh`, `windows.ps1`, `linux.sh` | Make the packages from a release build. The version is the one the program tells, and with `-canary` in it the package is Jolt Canary |
 | `licenses.sh` | Collects the licenses that come with Jolt. It stops at a crate whose license `about.toml` doesn't accept |
+| `install-zig.sh` | Installs the version of Zig that `zig-version` names on a computer of GitHub's |
 | `worker.sh` | Builds the worker for servers, which is in every Jolt, see `docs/remote.md`. Needs Zig in the version that `zig-version` names. `try-worker.sh` starts it |
 | `test_update.py` | Installs a version with the script from [jolteditor/updates](https://github.com/jolteditor/updates), lets it update itself, and offers it one that doesn't start. Only for CI |
 | `icon/make.swift` | Draws the icons and writes the files in `icon`: `jolt`, lines of code that form a bolt, and `jolt-canary`, the same bolt with a border and a bird. Sizes up to 64 px are fitted to whole pixels, and 16 and 20 px have a wider bolt. The same files are in [jolteditor/brand](https://github.com/jolteditor/brand) |

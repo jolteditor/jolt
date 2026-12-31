@@ -62,6 +62,7 @@ IntelliJ's unscaled pixels map one to one to gpui's logical pixels: gpui applies
 | `jolt-protocol` | What Jolt and the worker of a project say to each other, defined in Protobuf. No gpui dependency. `docs/remote.md` has the plan | None |
 | `jolt-remote` | Connects to servers through `ssh`, and brings them the worker. `docs/remote.md` has the plan. No gpui dependency | None |
 | `jolt-worker` | Has a project's files and runs its programs, for local projects within Jolt. It is also a program for servers. `docs/remote.md` lists what it does so far. No gpui dependency | `git4idea`: `GitChangeProvider.java`, `GitStageTracker.kt` |
+| `jolt-terminal` | The emulator of terminals: a wrapper around libghostty-vt, which `build.rs` builds with Zig. `docs/remote.md` has the plan. No gpui dependency | `plugins/terminal/emulator` |
 | `jolt-text` | Texts of files, their encodings, search and replacement in them, and which files a text leads to, for the worker and the editor. No gpui dependency | `CharsetToolkit.java`, `FindManagerImpl.java`, `LoadTextUtil.java`, `FileReferenceCompletionImpl.java` |
 | `jolt-vcs-log` | The commits of the Git log: their graph, sorting, filters, collapsed branches, labels and users. No gpui dependency | `platform/vcs-log/graph`, `platform/vcs-log/impl` |
 | `jolt-util` | What both Jolt and the worker need: comparing and shortening texts, and the paths of files on this computer and on servers (`machine_path`). No gpui dependency | `StringUtil.java`, `NaturalComparator.java` |

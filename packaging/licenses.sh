@@ -1,6 +1,6 @@
 #!/bin/sh
-# Collects into a folder what has to come with Jolt: its own license and notice, those of the fonts, and those of the
-# Rust crates in the executable and in its plugins.
+# Collects into a folder what has to come with Jolt: its own license and notice, those of the fonts and of
+# the emulator of its terminal, and those of the Rust crates in the executable and in its plugins.
 #
 #   packaging/licenses.sh TARGET OUT
 #
@@ -14,6 +14,7 @@ cp crates/jolt-ui/fonts/inter/OFL.txt "$out/Inter-OFL.txt"
 cp crates/jolt-ui/fonts/jetbrains-mono/OFL.txt "$out/JetBrainsMono-OFL.txt"
 cp crates/jolt-ui/microba/LICENSE "$out/Microba-LICENSE.txt"
 cp packaging/musl-COPYRIGHT.txt "$out/musl-COPYRIGHT.txt"
+cp crates/jolt-terminal/ghostty/LICENSES.txt "$out/Ghostty-LICENSES.txt"
 about() {
     cargo about generate --locked --fail -c packaging/about.toml "$@" packaging/licenses.hbs
 }

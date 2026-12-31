@@ -27,7 +27,8 @@ TODO
 
 ## Building and running
 
-Jolt needs a recent stable Rust toolchain (edition 2024) and `git` on the `PATH`.
+Jolt needs a recent stable Rust toolchain (edition 2024), `git` on the `PATH`, and [Zig](https://ziglang.org/download) in the version
+that `packaging/zig-version` names, which builds the emulator of the terminal.
 
 ```sh
 rustup target add wasm32-unknown-unknown  # once: the plugins are built for WebAssembly

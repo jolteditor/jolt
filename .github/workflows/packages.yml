@@ -62,15 +62,7 @@ jobs:
           ref: ${{ inputs.commit }}
           persist-credentials: false
       - name: Install Zig
-        env:
-          SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
-        run: |
-          version=$(cat packaging/zig-version)
-          file=zig-x86_64-linux-$version.tar.xz
-          curl --fail --silent --show-error --location --retry 5 --output "$RUNNER_TEMP/$file" "https://ziglang.org/download/$version/$file"
-          echo "$SHA256  $RUNNER_TEMP/$file" | sha256sum --check
-          tar --extract --file "$RUNNER_TEMP/$file" --directory "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/zig-x86_64-linux-$version" >> "$GITHUB_PATH"
+        run: packaging/install-zig.sh
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal \
