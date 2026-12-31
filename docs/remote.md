@@ -402,17 +402,104 @@ code from a second factor has to be entered each time.
 
 ## Terminals and runs
 
-- **A holder has the terminal's shell**, follows what is on the screen, and draws it for a client that attaches. Sending
-  old output again would make the terminal answer questions in it a second time.
-- **Output is passed on untouched**, so that images, links and keyboard protocols work.
-- **Several windows can show one terminal.** It has the size of the one last typed in.
-- **A run is started by its settings:** command, folder, environment. It belongs to the server, and has output, an exit code
-  and can be stopped. If it ends while Jolt is away, Jolt says so at the next connection.
-- **Some servers end all programs of a user who logs out** (`KillUserProcesses` of systemd). Where systemd is available,
-  holders run as a service of the user. Where programs would still end, Jolt says so when the first terminal opens.
+A holder has the terminal's shell and its emulator, which follows the output and knows what is on the screen. Jolt gets the lines that
+changed and draws them. It has no emulator.
+
+```text
+Jolt                      worker             holder
+keys, mouse, size  ────►  passes on  ────►   shell ──► emulator (libghostty-vt)
+draws the lines    ◄────  finds links ◄────  changed lines, cursor, title, progress
+```
+
+| | Sent by the server | Emulator |
+|---|---|---|
+| IntelliJ, VS Code | The program's output, after a snapshot | On both sides |
+| mosh | What changed on the screen, no older lines | On both sides |
+| WezTerm's server | The numbers of the changed lines, and lines on request | On the server |
+| **Jolt** | Changed lines, and older lines on request | On the server |
+
+IntelliJ considered lines too, and decided against them: its client already had an emulator, and lines cost more the larger the screen
+is. For Jolt they have these advantages:
+
+- **A holder can be older than Jolt.** A snapshot can only be read by the same build of the emulator. Lines are messages, see
+  [Encoding and versions](#encoding-and-versions).
+- **Several windows can show one terminal.** With IntelliJ, the newest takes it from the others.
+- **Much output doesn't hold anything up.** Jolt gets the latest screen, and what was on it in between is left out. The program never
+  waits for a slow connection, and Ctrl+C shows its effect after one round trip.
+- **Programs get answers while nobody is connected.** Some ask the terminal for its size or colours, and wait.
+
+### Lines
+
+- **A line is what a program ended with a line break.** Jolt wraps it at the terminal's width (`TerminalEmulatorOutputProjector`), so
+  lines that Jolt has stay valid when the size changes.
+- **Lines have numbers** from the start of the terminal. They keep them when the oldest are dropped. After `clear` or a program that
+  removes the older lines, counting starts again under a new number of the terminal's *era*, so an old number can't mean a new line.
+- **The alternate screen**, which vim and less use, has lines apart from the others, and no older ones.
+- **A change is sent as small as possible:**
+  - The holder remembers what each window has, and compares. Of a line it sends the part that differs, so a typed letter costs a few
+    bytes.
+  - If lines moved, as when scrolling in vim, it sends by how much, and the new lines.
+- **An update goes out at once if none went out in the last 20 ms**, which is IntelliJ's interval, and otherwise after that time. The
+  next one waits until Jolt has taken the one before.
+- **Programs can hold back the screen** while they draw (mode 2026). The holder waits for the end, up to a second.
+
+### Older lines
+
+- Jolt gets the screen and the 1,000 lines above. It asks for more when the user scrolls towards them, and keeps what it has.
+- The scroll bar has the right size from the start, as each update has the numbers of the first and the last line.
+- While the user reads older lines, the view stays in place.
+- The holder searches, and gives the text for copying, as Jolt may not have all lines. A selection is kept as numbers of lines and
+  positions in them.
+- How much is kept is a setting, with IntelliJ's default of 10 MB for each terminal.
+
+### Typing
+
+On a slow connection, Jolt shows a letter before the server answers. IntelliJ does the same (`TerminalTypeAhead`), and compares what it
+assumed with the lines that come.
+
+- **Only above 30 ms**, the value of VS Code. Below, nobody notices the delay.
+- **The letters are fainter** until the server has confirmed them.
+- **Only at a prompt**, where a letter nearly always appears as typed. On the alternate screen Jolt waits for the server, and also if
+  there is text after the cursor, such as a suggestion of the shell.
+- **Not for passwords.** The holder sees that the program has turned off the echo, and tells Jolt.
+- **Keys go first**, before files and search results on the same connection, and so do the lines that answer them.
+
+Jolt sends keys, not their escape sequences. The sequence for a key depends on modes that the program has set, which the holder knows.
+
+### Holders
+
+- **One terminal, one process**, so that a fault ends one terminal and an update of the worker ends none. The worker passes messages on.
+- **The size is that of the window last typed in**, also its colours and the size of a character, for programs that ask.
+- **The clipboard:** what a program copies (OSC 52) goes to the Jolt last typed in. Programs can't read the clipboard, as in IntelliJ.
+- **Images** are off at first, as in IntelliJ.
+- **A run is started by its settings:** command, folder, environment. It belongs to the server, and has output, an exit code and can be
+  stopped. If it ends while Jolt is away, Jolt says so at the next connection.
+- **Some servers end all programs of a user who logs out** (`KillUserProcesses` of systemd). Where systemd is available, holders run as
+  a service of the user. Where programs would still end, Jolt says so when the first terminal opens.
 - **Local terminals and runs use holders too.**
 
-Jolt has no Terminal tool window yet. It is built for this from the start.
+### Emulator
+
+`libghostty-vt`, the emulator of Ghostty without its window (MIT), is what IntelliJ's terminal uses. The crate `jolt-terminal` has it and
+a wrapper, ported from IntelliJ's (`plugins/terminal/emulator`). Only the holder needs it.
+
+- **Zig builds it from source** in the version that `crates/jolt-terminal/ghostty/build.zig.zon` names, with its hash. Zig keeps the
+  source and what it built, so this takes a minute once. Building Jolt needs the Zig that `packaging/zig-version` names.
+- **The bindings are small and written by hand.** A test compares sizes, positions and values with what the library says about its
+  types (`ghostty_type_json`).
+- **The library isn't used outside the crate**, so another emulator, or one for tests, can take its place.
+
+### What it costs
+
+| Drawback | What Jolt does |
+|---|---|
+| Each feature of terminals needs messages | They are added one at a time. An older holder lacks the newer ones |
+| The holder compares lines for each window | It does so at most 50 times a second, and only for changed lines |
+| Older lines can't be read while disconnected, unless Jolt has them | Nothing |
+| Local terminals pack and unpack lines | To be measured |
+
+To be measured with a delay of 200 ms, before the tool window is built: the bytes for typing, scrolling in vim, a build and endless
+output, next to the bytes of the output itself; and the time until a letter shows, also while a file is copied.
 
 ## Language servers
 
@@ -543,7 +630,11 @@ Each step, and each feature in the second, is merged once it works.
 4. **SSH.** The workers for Linux in each package, `plugin.toml` and sending plugins, connecting, questions in dialogs, Add Server, choosing a folder, and the
    states of a server in the list, as designed. Done when a project on the Ubuntu VM can be edited, searched and committed,
    and sleep and a change of network go unnoticed.
-5. **Terminal tool window**, local and remote. Done when a terminal survives a drop, a restart of Jolt and an update.
+5. **Terminal tool window**, local and remote. Done when a terminal survives a drop, a restart of Jolt and an update. In parts:
+   1. The emulator and its wrapper.
+   2. Lines, their messages and holders, with the measurements.
+   3. The tool window: drawing, keys, mouse, tabs, scrolling, selection, search.
+   4. Typing on slow connections, links, and what the shell reports about commands.
 6. **Runs and forwarded ports.**
 
 Afterwards: macOS as a server, language servers that outlive Jolt and are shared, Hangar, WSL and Docker, Windows as a server.
