@@ -16,7 +16,7 @@ use jolt_ui::list_popup::{CustomRow, ListEntry, ListItem, ListPopup, PopupWindow
 use jolt_ui::popup_menu::{ActionGroups, MenuEntry};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::{ActiveTheme, FontMetrics, icon};
-use jolt_util::machine_path::{MachinePath, MachinePathBuf};
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 
 use crate::main_toolbar::{ToolbarSubject, ToolbarWidget};
 use crate::project_sidebar;
@@ -172,9 +172,13 @@ fn project_entries(open: &[MachinePathBuf], window: &Window, cx: &mut App) -> Ve
     entries
 }
 
-/// The user's home on the machine of a path, where `~` stands for it (`FileUtil.getLocationRelativeToUserHome`): not in Windows.
+/// The user's home on the machine of a path, where `~` stands for it (`FileUtil.getLocationRelativeToUserHome`): in Windows only for
+/// those who have set `HOME`, as `~` means nothing to its programs.
 pub(crate) fn shown_home(path: &MachinePath) -> Option<MachinePathBuf> {
-    jolt_util::home::on(&path.machine()).filter(|home| home.display().to_string().starts_with('/'))
+    match path.machine() {
+        Machine::Local => std::env::var_os("HOME").map(Into::into),
+        server => jolt_util::home::on(&server).filter(|home| home.display().to_string().starts_with('/')),
+    }
 }
 
 /// `FileUtil.getLocationRelativeToUserHome`: the path with the home folder as `~`.
