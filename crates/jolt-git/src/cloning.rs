@@ -62,9 +62,9 @@ pub fn clone_url(text: &str) -> &str {
     text.strip_prefix("git clone ").unwrap_or(text).trim()
 }
 
-/// `checkRepositoryURL`: whether git may find a repository at `url`, by its look, or in a folder of this computer. One with a
-/// scheme needs a path as well, where IntelliJ takes the server alone.
-pub fn is_clone_url(url: &str) -> bool {
+/// `checkRepositoryURL`: whether git may find a repository at `url`, by its look, or because it `is_folder`. One with a scheme
+/// needs a path as well, where IntelliJ takes the server alone.
+pub fn is_clone_url(url: &str, is_folder: bool) -> bool {
     static WITH_SCHEME: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^(?i:file:///?|[a-z][a-z0-9+.-]*://[^/\s]+/)[^/\s]\S*$").expect("a pattern"));
     // `SSH_URL_PATTERN`: `[user@]host:path`.
@@ -76,7 +76,7 @@ pub fn is_clone_url(url: &str) -> bool {
     if url.is_empty() || url.starts_with('-') {
         return false;
     }
-    if url.contains("://") { WITH_SCHEME.is_match(url) } else { Path::new(url).is_dir() || SSH.is_match(url) }
+    if url.contains("://") { WITH_SCHEME.is_match(url) } else { is_folder || SSH.is_match(url) }
 }
 
 /// `relativeDirectoryPathForVcsUrl`: the name that the clone's folder gets from its address, none if that has no name.
@@ -158,13 +158,12 @@ mod tests {
             "host:b",
             "file:///srv/b",
         ] {
-            assert!(is_clone_url(url), "{url}");
+            assert!(is_clone_url(url, false), "{url}");
         }
         for url in ["", "https:", "https://", "https://github.com", "https://github.com/", "jolt", "--upload-pack=x", "https://a.org/b c"] {
-            assert!(!is_clone_url(url), "{url}");
+            assert!(!is_clone_url(url, false), "{url}");
         }
-        let folder = tempfile::tempdir().unwrap();
-        assert!(is_clone_url(&folder.path().display().to_string()));
+        assert!(is_clone_url("/srv/b", true) && !is_clone_url("/srv/b", false));
     }
 
     #[test]

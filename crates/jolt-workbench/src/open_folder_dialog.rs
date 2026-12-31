@@ -9,7 +9,8 @@ use gpui::{
     SharedString, Styled as _, Window, div, px, size,
 };
 use jolt_git::Progress;
-use jolt_protocol::{BrowseFolders, BrowsedFolder, DescribeMachine, FindRepositoryFolders, FolderInside, MachineDescription, MakeFolder};
+use jolt_protocol::{BrowseFolders, BrowsedFolder, FindRepositoryFolders, FolderInside, MachineDescription, MakeFolder};
+use jolt_ui::browse_field;
 use jolt_ui::current_theme::window as window_theme;
 use jolt_ui::dialog::{self, DialogButton, DialogOptions, DialogResult, DialogWrapper, INSET_X};
 use jolt_ui::form::{BorderedField, Outline};
@@ -19,7 +20,7 @@ use jolt_ui::link_label::LinkLabel;
 use jolt_ui::segmented_button::{Segment, SegmentedButton};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::{ActiveTheme as _, icon};
-use jolt_util::machine_path::{Machine, WorkerPath};
+use jolt_util::machine_path::{Machine, MachinePathBuf, WorkerPath};
 
 use crate::no_project::connection_text;
 use crate::project_sidebar::{BRANCH, error_foreground, machine_name};
@@ -77,6 +78,8 @@ struct OpenFolderDialog {
     new_folder: Option<Entity<TextField>>,
     error: Option<SharedString>,
     is_done: bool,
+    /// Where it starts, if not in the user's own folder.
+    start: Option<WorkerPath>,
 }
 
 /// Asks for a folder of a server, and opens it.
@@ -86,18 +89,42 @@ pub(crate) fn show(machine: Option<&Machine>, window: &mut Window, cx: &mut App)
     }
     let machines = servers::machines();
     let Some(machine) = machine.or(machines.first()).cloned() else { return };
-    let height = AREA + FIELD_ROW + if machines.len() > 1 { HEAD } else { 0. };
     let title =
         if machines.len() > 1 { "Open Folder on a Machine".to_owned() } else { format!("Open Folder on {}", machine_name(&machine)) };
-    let content = cx.new(|cx| OpenFolderDialog::new(machines, machine, window, cx));
+    let content = cx.new(|cx| OpenFolderDialog::new(machines, machine, None, window, cx));
+    show_dialog(title, "Open", content, window, cx, |chosen, _, cx| {
+        if let Some(root) = chosen.into_iter().next() {
+            crate::open_project(root, projects_window::Showing::Active, |_, _, _| {}, cx);
+        }
+    });
+}
+
+/// Asks for a folder on the server of `start`, at first that one, for a field of a dialog ([`browse_field::ServerChooser`]).
+pub(crate) fn choose(start: MachinePathBuf, window: &mut Window, cx: &mut App, chosen: browse_field::Chosen) {
+    let machine = start.machine();
+    let title = format!("Select Folder on {}", machine_name(&machine));
+    let content = cx.new(|cx| OpenFolderDialog::new(vec![machine.clone()], machine, Some(workers::folder(&start)), window, cx));
+    show_dialog(title, "Select", content, window, cx, chosen);
+}
+
+fn show_dialog(
+    title: String,
+    opens: &'static str,
+    content: Entity<OpenFolderDialog>,
+    window: &mut Window,
+    cx: &mut App,
+    chosen: impl FnOnce(Vec<MachinePathBuf>, &mut Window, &mut App) + 'static,
+) {
+    let height = AREA + FIELD_ROW + if content.read(cx).machines.len() > 1 { HEAD } else { 0. };
+    let (result, asker) = (content.clone(), window.window_handle());
     let (enabled, named, text, closes) = (content.downgrade(), content.downgrade(), content.downgrade(), content.clone());
     let options = DialogOptions {
         buttons: vec![
             DialogButton::new("Cancel"),
-            DialogButton::default("Open")
+            DialogButton::default(opens)
                 .label_when(move |cx| {
                     let is_new = text.upgrade().is_some_and(|dialog| dialog.read(cx).new_folder.is_some());
-                    if is_new { "Create".into() } else { "Open".into() }
+                    if is_new { "Create".into() } else { opens.into() }
                 })
                 .enabled_when(move |cx| enabled.upgrade().is_some_and(|dialog| dialog.read(cx).goes_on(cx))),
         ],
@@ -122,7 +149,13 @@ pub(crate) fn show(machine: Option<&Machine>, window: &mut Window, cx: &mut App)
         })),
         ..DialogOptions::new(title, content, size(INNER, height))
     };
-    DialogWrapper::open(options, window, |_, _| {}, cx);
+    let answered = move |closed: DialogResult, cx: &mut App| {
+        let dialog = result.read(cx);
+        let folder = dialog.chosen.as_ref().filter(|_| closed == DialogResult::Button(OPEN)).map(|folder| dialog.machine.path(folder));
+        // What asked may be gone.
+        asker.update(cx, |_, window, cx| chosen(folder.into_iter().collect(), window, cx)).ok();
+    };
+    DialogWrapper::open(options, window, answered, cx);
 }
 
 /// The text that all of `names` begin with.
@@ -162,7 +195,7 @@ fn shown_path(path: &WorkerPath, home: &WorkerPath) -> String {
 }
 
 impl OpenFolderDialog {
-    fn new(machines: Vec<Machine>, machine: Machine, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(machines: Vec<Machine>, machine: Machine, start: Option<WorkerPath>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let path = cx.new(TextField::new);
         cx.subscribe_in(&path, window, |this, _, _: &TextFieldEvent, window, cx| this.path_typed(window, cx)).detach();
         cx.observe_global_in::<servers::Servers>(window, |this, window, cx| {
@@ -185,6 +218,7 @@ impl OpenFolderDialog {
             new_folder: None,
             error: None,
             is_done: false,
+            start,
         };
         this.set_machine(machine, window, cx);
         this
@@ -207,33 +241,26 @@ impl OpenFolderDialog {
             return;
         }
         let machine = self.machine.clone();
-        let description = workers::ask_on(&machine, DescribeMachine {}, cx);
+        let Some(MachineDescription { home, roots, .. }) = servers::description(&machine, cx).cloned() else { return };
+        let Some(home) = home.or_else(|| roots.first().cloned()) else { return };
+        self.description = Some(Places { home: home.clone(), roots });
+        self.show_places(window, cx);
+        match self.start.take() {
+            // Its columns show as if it were typed.
+            Some(start) => self.path.update(cx, |path, cx| path.set_text(&shown_path(&start, &home), cx)),
+            None => self.start_at(home, window, cx),
+        }
+        // Looking for repositories takes longer.
         let repositories = workers::ask_on(&machine, FindRepositoryFolders {}, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let Some(description) = description.await else { return };
-            let is_new = this.update_in(cx, |this, window, cx| {
-                let is_new = this.description.is_none() && this.machine == machine;
-                if is_new {
-                    let MachineDescription { home, roots, .. } = description;
-                    let Some(home) = home.or_else(|| roots.first().cloned()) else { return false };
-                    this.description = Some(Places { home: home.clone(), roots });
+            let Some(repositories) = repositories.await else { return };
+            this.update_in(cx, |this, window, cx| {
+                if this.machine == machine {
+                    this.repositories = repositories;
                     this.show_places(window, cx);
-                    this.start_at(home, window, cx);
                 }
-                is_new
-            });
-            // Looking for repositories takes longer.
-            if is_new.unwrap_or_default()
-                && let Some(repositories) = repositories.await
-            {
-                this.update_in(cx, |this, window, cx| {
-                    if this.machine == machine {
-                        this.repositories = repositories;
-                        this.show_places(window, cx);
-                    }
-                })
-                .ok();
-            }
+            })
+            .ok();
         })
         .detach();
     }
@@ -568,10 +595,7 @@ impl OpenFolderDialog {
             }
             return;
         }
-        let Some(chosen) = &self.chosen else { return };
-        let root = self.machine.path(chosen);
-        self.is_done = true;
-        cx.defer(move |cx| crate::open_project(root, projects_window::Showing::Active, |_, _, _| {}, cx));
+        self.is_done = self.chosen.is_some();
     }
 
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {

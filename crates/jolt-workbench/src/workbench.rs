@@ -160,6 +160,8 @@ pub struct Workbench {
     held_changes: crate::file_watcher::Changes,
     /// Whether there was a connection to the project's computer since it was opened.
     was_connected: bool,
+    /// Whether the user's own folder on the project's machine is known.
+    knows_home: bool,
     /// Counts the seconds until Jolt tries to connect again, while nothing else shows.
     waiting: Option<Task<()>>,
     toolbar: MainToolbarModel,
@@ -758,6 +760,7 @@ impl Workbench {
             can_paste_files: false,
             clipboard_check: Task::ready(()),
             sidebar,
+            knows_home: jolt_util::home::on(&root.machine()).is_some(),
             was_connected: crate::workers::servers::is_connected(&root.machine(), cx),
             waiting: None,
             toolbar: MainToolbarModel {
@@ -3367,13 +3370,14 @@ impl Workbench {
             this.project_view.update(cx, |view, cx| view.refresh(cx));
             this.commit_view.update(cx, |view, cx| view.refresh(cx));
             if let Err((path, error)) = deleted {
-                let reveal = context_menus::reveal_text();
+                let reveal = path.as_local().map(|_| context_menus::reveal_text());
                 let answered = move |choice, cx: &mut App| {
                     if choice == Some(0) {
                         context_menus::reveal(&path, cx);
                     }
                 };
-                crate::dialogs::show_error("Error", error, &[&reveal, "Close"], window, answered, cx);
+                let buttons: Vec<&str> = reveal.iter().map(String::as_str).chain(["Close"]).collect();
+                crate::dialogs::show_error("Error", error, &buttons, window, answered, cx);
             }
         };
         let done = crate::editor_area::back_in(window, cx, done);

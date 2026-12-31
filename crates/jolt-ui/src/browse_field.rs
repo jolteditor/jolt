@@ -10,6 +10,7 @@
 use std::path::Path;
 
 use gpui::{App, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, RenderOnce, SharedString, Window, div};
+use jolt_util::home;
 use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::field_extensions::Extension;
@@ -29,8 +30,16 @@ pub enum Browse {
     Any,
 }
 
+pub type Chosen = Box<dyn FnOnce(Vec<MachinePathBuf>, &mut Window, &mut App)>;
+
+/// Chooses a folder of a server, at first the one given. The system's chooser only has this computer's.
+#[derive(Clone, Copy)]
+pub struct ServerChooser(pub fn(MachinePathBuf, &mut Window, &mut App, Chosen));
+
+impl gpui::Global for ServerChooser {}
+
 /// Opens the system's chooser for one path, or for `several`, in `directory` or else in the folder that the system chooses;
-/// `chosen` gets them, unless it is cancelled.
+/// `chosen` gets them, or none if it is cancelled. For a directory on a server it is [`ServerChooser`], which has folders only.
 pub fn choose_paths(
     what: Browse,
     several: bool,
@@ -40,14 +49,19 @@ pub fn choose_paths(
     cx: &mut App,
     chosen: impl FnOnce(Vec<MachinePathBuf>, &mut Window, &mut App) + 'static,
 ) {
+    if let Some(directory) = directory.as_ref().filter(|directory| directory.as_local().is_none()) {
+        if let Some(chooser) = cx.try_global::<ServerChooser>().copied() {
+            chooser.0(directory.clone(), window, cx, Box::new(chosen));
+        }
+        return;
+    }
     let folder = what == Browse::Folder || what == Browse::Any && cx.can_select_mixed_files_and_dirs();
-    // The system's chooser only has this computer's files.
     let directory = directory.and_then(|directory| directory.as_local().map(Into::into));
     let options = gpui::PathPromptOptions { files: what != Browse::Folder, directories: folder, multiple: several, prompt, directory };
     let paths = cx.prompt_for_paths(options);
     window
         .spawn(cx, async move |cx| {
-            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let paths = paths.await.ok().and_then(Result::ok).flatten().unwrap_or_default();
             cx.update(|window, cx| chosen(paths.into_iter().map(Into::into).collect(), window, cx)).ok();
         })
         .detach();
@@ -56,9 +70,17 @@ pub fn choose_paths(
 /// Opens the system's chooser for a file to save as (`FileSaverDialog`), at first the one in `field`, else in `folder`, and puts
 /// the path chosen into the field.
 pub fn choose_new_path(field: &Entity<TextField>, folder: &MachinePath, window: &mut Window, cx: &mut App) {
-    let path = MachinePathBuf::from(expand_user_home(field.read(cx).text().trim()));
+    let path = home::typed(field.read(cx).text().trim(), folder);
     let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(folder);
     let name = path.file_name().map(|name| name.to_string_lossy());
+    if folder.as_local().is_none() {
+        let (name, field) = (name.map(String::from).unwrap_or_default(), field.clone());
+        let chosen = move |folders: Vec<MachinePathBuf>, _: &mut Window, cx: &mut App| {
+            let Some(folder) = folders.first() else { return };
+            field.update(cx, |field, cx| field.set_text(&folder.join(&name).display().to_string(), cx));
+        };
+        return choose_paths(Browse::Folder, false, None, Some(folder.to_owned()), window, cx, chosen);
+    }
     let chosen = cx.prompt_for_new_path(folder.as_local().unwrap_or(Path::new("")), name.as_deref());
     let field = field.downgrade();
     window
@@ -79,17 +101,19 @@ pub fn initial_folder(path: &MachinePath, cx: &App) -> Option<MachinePathBuf> {
     around.closest_folder().map(MachinePath::to_owned)
 }
 
-/// `BrowseFolderRunnable`: opens the system's chooser, with `prompt` on its button, and puts the path chosen into `field`; `then`
-/// runs after that.
+/// `BrowseFolderRunnable`: opens the chooser for the machine of `near`, with `prompt` on its button, and puts the path chosen into
+/// `field`; `then` runs after that.
 pub fn browse(
     field: &Entity<TextField>,
     what: Browse,
     prompt: Option<SharedString>,
+    near: &MachinePath,
     window: &mut Window,
     cx: &mut App,
     then: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
-    let directory = initial_folder(expand_user_home(field.read(cx).text().trim()).as_ref(), cx);
+    let directory = initial_folder(&home::typed(field.read(cx).text().trim(), near), cx);
+    let directory = directory.or_else(|| near.as_local().is_none().then(|| near.to_owned()));
     let field = field.clone();
     let chosen = move |paths: Vec<MachinePathBuf>, window: &mut Window, cx: &mut App| {
         let Some(path) = paths.into_iter().next() else { return };
@@ -134,16 +158,23 @@ pub struct BrowseField {
     what: Browse,
     choose: Option<Chooser>,
     outline: Option<Outline>,
+    near: MachinePathBuf,
 }
 
 impl BrowseField {
     pub fn new(field: Entity<TextField>, width: f32, what: Browse) -> Self {
-        Self { field, width, what, choose: None, outline: None }
+        Self { field, width, what, choose: None, outline: None, near: MachinePathBuf::default() }
     }
 
     /// What the button does (`addActionListener`) instead of opening a chooser of what there is.
     pub fn on_browse(mut self, choose: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.choose = Some(std::rc::Rc::new(choose));
+        self
+    }
+
+    /// The paths are on the machine of this one, instead of this computer.
+    pub fn near(mut self, near: &MachinePath) -> Self {
+        self.near = near.to_owned();
         self
     }
 
@@ -158,13 +189,13 @@ impl RenderOnce for BrowseField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         // `installPathCompletion`, which lasts as long as the field shows.
         let (field, id) = (self.field.clone(), ("path-completion", self.field.entity_id()));
-        window.use_keyed_state(id, cx, |window, cx| PathCompletion::new(field, self.what, true, window, cx));
+        window.use_keyed_state(id, cx, |window, cx| PathCompletion::new(field, self.what, true, self.near.clone(), window, cx));
         let enabled = self.field.read(cx).is_enabled();
         let (field, what) = (self.field.clone(), self.what);
-        let own = self.choose;
+        let (own, near) = (self.choose, self.near);
         let choose = move |window: &mut Window, cx: &mut App| match &own {
             Some(choose) => choose(window, cx),
-            None => browse(&field, what, None, window, cx, |_, _| {}),
+            None => browse(&field, what, None, &near, window, cx, |_, _| {}),
         };
         let button = button(enabled.then(|| choose.clone()), cx);
         let field = BorderedField::new(self.field, self.width).outline(self.outline).with_extension(button);

@@ -56,10 +56,7 @@ pub(crate) fn is_trusted(path: &MachinePath) -> bool {
     jolt_settings::trusted_projects::is_trusted(path) && !crate::scratches::is_scratch(path)
 }
 
-/// The own folder of the repository that the project in `folder` is another worktree of. It is looked for on this computer only.
-pub(crate) fn main_of(folder: &MachinePath) -> Option<MachinePathBuf> {
-    folder.as_local().and_then(jolt_git::LinkedWorktree::main_of).map(Into::into)
-}
+pub(crate) use jolt_settings::worktrees::main_of;
 
 /// A path as the repository's machine has it, which is how git's requests and answers have them.
 pub(crate) fn plain(path: &MachinePath) -> std::path::PathBuf {

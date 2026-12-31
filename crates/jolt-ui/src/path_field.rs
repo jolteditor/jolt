@@ -12,6 +12,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement,
     Render, SharedString, Styled, Subscription, Window, div, px,
 };
+use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::ActiveTheme;
 use crate::browse_field::{self, Browse};
@@ -33,6 +34,8 @@ pub struct PathField {
     field: Entity<TextField>,
     /// Hidden folders are suggested too.
     hidden: bool,
+    /// Its machine is that of the paths.
+    near: MachinePathBuf,
     /// Made when the field shows in the window whose keys complete it.
     completion: Option<Entity<PathCompletion>>,
     /// `setTextFieldPreferredWidth`: how many characters it has room for.
@@ -70,7 +73,23 @@ impl PathField {
         let field = combo.read(cx).editor().cloned().expect("an editable combo box has an editor");
         field.update(cx, |field, cx| field.move_to_end(cx));
         let changes = cx.subscribe(&field, |_, _, _: &TextFieldEvent, cx| cx.emit(PathChanged));
-        Self { combo, field, hidden, completion: None, characters, width: None, prompt: prompt.into(), _changes: changes }
+        Self {
+            combo,
+            field,
+            hidden,
+            near: MachinePathBuf::default(),
+            completion: None,
+            characters,
+            width: None,
+            prompt: prompt.into(),
+            _changes: changes,
+        }
+    }
+
+    /// The paths are on the machine of this one, instead of this computer.
+    pub fn near(mut self, near: &MachinePath) -> Self {
+        self.near = near.to_owned();
+        self
     }
 
     /// The path typed.
@@ -119,14 +138,15 @@ impl PathField {
     fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.field.focus_handle(cx);
         let prompt = Some(self.prompt.clone());
-        browse_field::browse(&self.field, Browse::Folder, prompt, window, cx, move |window, cx| window.focus(&focus, cx));
+        browse_field::browse(&self.field, Browse::Folder, prompt, &self.near, window, cx, move |window, cx| window.focus(&focus, cx));
     }
 }
 
 impl Render for PathField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.completion.is_none() {
-            let completion = cx.new(|cx| PathCompletion::new(self.field.clone(), Browse::Folder, self.hidden, window, cx));
+            let completion =
+                cx.new(|cx| PathCompletion::new(self.field.clone(), Browse::Folder, self.hidden, self.near.clone(), window, cx));
             // An open completion leaves the history closed (IDEA-68711).
             let opened = completion.downgrade();
             self.combo.update(cx, |combo, _| {

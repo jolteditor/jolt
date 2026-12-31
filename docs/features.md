@@ -2093,30 +2093,37 @@ says how it works below that. The servers are Linux on x64 and arm64.
   - The list has the servers below this computer, each with its projects and groups. Beside the name is "SSH", "Not connected",
     "Connecting…", "No connection" or "Cannot connect". In trouble a line says when Jolt tries again, with Try Now, or what is wrong, with
     Details, and the projects are gray. The folded list has a dot at the server's icon.
-  - A server's menu: Open Folder…, New Group, Connect or Disconnect, Edit Connection…, Remove from the List…. Disconnect saves and closes
+  - A server's menu: Open Folder…, Clone Repository…, New Group, Connect or Disconnect, Edit Connection…, Remove from the List…. Disconnect saves and closes
     its projects. Removing deletes nothing on the server.
-  - A click on a server opens its home: user, host and system, or what is wrong with the connection, and the table of its projects.
+  - A click on a server opens its home: user, host and system, or what is wrong with the connection, and the table of its projects. It has buttons
+    to clone a repository and to open a folder.
   - Open Folder on a Machine… shows the folders in columns, with an icon for repositories. Left and Right go between the columns, a
     double click or Enter opens. The path can be typed, Tab completes it, and one that doesn't exist has a red outline. New Folder…
     makes a folder in the selected one.
+  - Clone Repository clones on the server, with the Git credentials there. Fields for folders, here and in New Worktree, Find in Files, Move
+    and Copy, take paths of the project's machine, complete them and choose from its folders in the same columns.
+  - Commits, the log, search and worktrees work as on this computer. The worktrees of a server are listed below their project, which is
+    remembered for the next start.
+  - The trust question names the server.
+  - Actions that need a file of this computer are hidden: Reveal in Finder, Open In and the path popup. In Select In the entry is disabled.
   - A dropped connection is taken up again without a restart. Files can be edited for 30 seconds, then they are read-only, with a banner
     over the editor and the lock in the status bar. Unsaved text stays and is saved after that. The toolbar has the server's name in the
     color of the trouble; a click tries again or shows the details.
   - Before the first connection a page in place of the tool windows and editors says that Jolt connects, or why it can't, with Try Again
     and Edit Connection….
 - **Missing:**
-  - Reveal in Finder, Open In and dropping files. They do nothing for a server's files.
-  - Cloning to a server, and typed paths in Clone Repository, Find in Files, Move and Copy: they are taken as paths of this computer.
+  - Dropping files on a server's project from Finder, and dragging its files out.
+  - Path completion in Jolt on Windows uses `\` for a server's paths too.
   - Scratch files of a server, and moving projects between groups of different machines.
   - Renaming a server, as its name is part of the paths of its projects.
   - The table's "Last used elsewhere" on the page without a connection, and the bars for memory and disk on a server's home.
   - The branch and the last change of a repository in the folder dialog.
   - Clicking the lock in the status bar without a connection does nothing, and its tooltip doesn't say why.
   - Projects on Windows and macOS servers.
-- **Checked on screen:** all of the above in dark, with an Ubuntu 26.04 server on arm64 over SSH with a key, and with connections that
+- **Checked on screen:** all of the above in dark, and the list, the banner and the folder dialog in light, with an Ubuntu 26.04 server on arm64 over SSH with a key, and with connections that
   `ssh` refuses or that drop.
-- **Not checked:** passwords and codes with a real server, the light theme, the UI on Windows and Linux, and on a server: commits, search,
-  worktrees and other language servers than rust-analyzer.
+- **Not checked:** passwords and codes with a real server, the UI on Windows and Linux, and other language servers than
+  rust-analyzer on a server.
 
 #### Clone Repository
 

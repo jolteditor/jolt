@@ -26,6 +26,7 @@ use jolt_ui::form_layout::{COMPONENT_GAP, Cell, MEDIUM_ROW_GAP, Padding, Row, la
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::text_metrics::java_string_width;
 use jolt_ui::validation_popup::ValidationTooltip;
+use jolt_util::home;
 use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 
 use crate::branches_popup::{RefsState, ref_icon};
@@ -249,7 +250,7 @@ impl NewWorktreeDialog {
 
     fn inspect(&mut self, cx: &mut Context<Self>) {
         let folders = self.folders(cx).into_iter().filter(|folder| folder.is_absolute()).collect();
-        Inspected::ask(self, folders, |this| &mut this.inspected, cx);
+        Inspected::ask(self, folders, |this| &mut this.inspected, |_, _| {}, cx);
     }
 
     /// Whether the worker has told what there is at the location.
@@ -282,7 +283,7 @@ impl NewWorktreeDialog {
     }
 
     fn location_path(&self, cx: &App) -> MachinePathBuf {
-        self.shared.on_same_machine(browse_field::path(&self.location, cx).trim())
+        home::typed(self.location.read(cx).text().trim(), &self.shared)
     }
 
     /// Whether what the worktree has is the user's own, for what it starts from. A branch that is there already can be anyone's.
@@ -383,7 +384,7 @@ impl NewWorktreeDialog {
     /// Opens the system's chooser for the folder that the worktree is put into.
     fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // UIBundle: `file.chooser.default.title`'s button is the system's own.
-        browse_field::browse(&self.location, Browse::Folder, None, window, cx, |_, _| {});
+        browse_field::browse(&self.location, Browse::Folder, None, &self.shared, window, cx, |_, _| {});
     }
 
     /// `updateExistingRefComment`.
@@ -443,6 +444,7 @@ impl NewWorktreeDialog {
         let name = with(name.into_any_element(), over(Field::Name, cx).into_any_element());
         let this = cx.weak_entity();
         let location = BrowseField::new(self.location.clone(), field, Browse::Folder)
+            .near(&self.shared)
             .outline(outline(location_error))
             .on_browse(move |window, cx| _ = this.update(cx, |this, cx| this.browse(window, cx)));
         let location = with(location.into_any_element(), over(Field::Location, cx).into_any_element());

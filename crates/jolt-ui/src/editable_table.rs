@@ -19,6 +19,7 @@ use gpui::{
     KeystrokeEvent, MouseButton, ParentElement as _, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, div, px, size,
 };
+use jolt_util::machine_path::MachinePath;
 
 use crate::browse_field::{Browse, browse};
 use crate::combo_box::ComboBox;
@@ -919,7 +920,7 @@ impl EditableTable {
         self.edit(row, column, None, window, cx);
         let editing = self.editing.borrow();
         if let Some(CellEditor::Path(field, what)) = editing.as_ref().map(|editing| &editing.editor) {
-            browse(field, *what, None, window, cx, |_, _| {});
+            browse(field, *what, None, MachinePath::new(""), window, cx, |_, _| {});
         }
     }
 
@@ -968,7 +969,7 @@ fn render_editor(
         CellEditor::Text(field) => render_field(field, icon.into_iter().collect(), outline, area, window, cx),
         CellEditor::Path(field, what) => {
             let (chosen, what) = (field.clone(), *what);
-            let choose = move |window: &mut Window, cx: &mut App| browse(&chosen, what, None, window, cx, |_, _| {});
+            let choose = move |window: &mut Window, cx: &mut App| browse(&chosen, what, None, MachinePath::new(""), window, cx, |_, _| {});
             let button = crate::browse_field::button(Some(choose.clone()), cx);
             let field = render_field(field, std::iter::once(button).chain(icon).collect(), outline, area, window, cx);
             div()

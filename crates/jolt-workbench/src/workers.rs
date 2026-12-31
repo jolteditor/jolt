@@ -170,6 +170,7 @@ fn client(machine: &Machine, cx: &mut App) -> Client {
     if !cx.has_global::<Workers>() {
         cx.set_global(Workers::default());
         jolt_ui::files::set(Arc::new(crate::files::OfWorkers), cx);
+        cx.set_global(jolt_ui::browse_field::ServerChooser(crate::open_folder_dialog::choose));
         cx.observe_global::<TrustChanged>(|cx| {
             for (machine, worker) in &cx.global::<Workers>().0 {
                 worker.client.tell_first(trusted(machine));

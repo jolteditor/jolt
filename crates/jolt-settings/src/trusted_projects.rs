@@ -13,8 +13,8 @@ use std::collections::BTreeSet;
 use std::sync::RwLock;
 
 use gpui::{App, BorrowAppContext as _};
-use jolt_git::LinkedWorktree;
 use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
+use jolt_util::trusted_folders::SharedFolder;
 use jolt_util::trusted_folders::TrustedFolders;
 use serde_json::{Value, json};
 
@@ -63,17 +63,16 @@ impl TrustedPaths {
 
     /// `getProjectTrustedState`.
     fn state(&self, path: &MachinePath) -> TrustedState {
-        let worktree = |folder: &MachinePath| crate::linked_worktree(folder).map(|worktree| worktree.shared.map(Into::into));
-        match self.folders.state(path, worktree) {
+        match self.folders.state(path, crate::worktrees::shared_by) {
             Some(true) => TrustedState::Yes,
             Some(false) => TrustedState::No,
             None => TrustedState::Unsure,
         }
     }
 
-    /// Whether every worktree of its repository is trusted.
-    fn is_one_of_all(&self, worktree: &LinkedWorktree) -> bool {
-        self.folders.has_worktrees_of(worktree.shared.as_ref().map(MachinePath::new))
+    /// Whether every worktree of the repository whose worktrees share the folder is trusted.
+    fn is_one_of_all(&self, shared: &SharedFolder) -> bool {
+        self.folders.has_worktrees_of(shared.as_deref())
     }
 }
 
@@ -156,11 +155,16 @@ pub fn set_trusted(path: &MachinePath, trusted: bool, cx: &mut App) {
     });
 }
 
+/// What a server told of its worktrees may change which are trusted.
+pub fn worktrees_told(cx: &mut App) {
+    cx.update_default_global::<TrustChanged, _>(|_, _| {});
+}
+
 /// The project at `path` opens: one in a trusted folder stays trusted without that (`confirmOpeningOrLinkingUntrustedProject`). A
 /// worktree that is trusted as all of its repository are is so only as long as those.
 pub fn opened(path: &MachinePath, cx: &mut App) {
     let is_one_of_all = |paths: &TrustedPaths| {
-        !paths.folders.projects.contains_key(path) && crate::linked_worktree(path).is_some_and(|worktree| paths.is_one_of_all(&worktree))
+        !paths.folders.projects.contains_key(path) && crate::worktrees::shared_by(path).is_some_and(|shared| paths.is_one_of_all(&shared))
     };
     let is_one_of_all = PATHS.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(is_one_of_all);
     if is_trusted(path) && !is_one_of_all && !is_scratch(path) {

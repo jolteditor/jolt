@@ -252,7 +252,7 @@ impl FileState {
                 item.visible = item.enabled;
             }
             crate::file_path_popup::ACTION => {
-                item.enabled = count == 1;
+                item.enabled = count == 1 && self.paths.iter().all(|path| path.as_local().is_some());
                 item.visible = item.enabled;
             }
             // `SelectFileActionServiceImpl.update`.

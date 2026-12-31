@@ -172,9 +172,14 @@ fn project_entries(open: &[MachinePathBuf], window: &Window, cx: &mut App) -> Ve
     entries
 }
 
+/// The user's home on the machine of a path, where `~` stands for it (`FileUtil.getLocationRelativeToUserHome`): not in Windows.
+pub(crate) fn shown_home(path: &MachinePath) -> Option<MachinePathBuf> {
+    jolt_util::home::on(&path.machine()).filter(|home| home.display().to_string().starts_with('/'))
+}
+
 /// `FileUtil.getLocationRelativeToUserHome`: the path with the home folder as `~`.
 pub(crate) fn path_to_display(path: &MachinePath) -> String {
-    let home = std::env::var_os("HOME").map(MachinePathBuf::from);
+    let home = shown_home(path);
     match home.as_deref().and_then(|home| path.strip_prefix(home).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
         Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),

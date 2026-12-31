@@ -19,7 +19,6 @@ use gpui::{
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, img, px, size,
 };
-use jolt_protocol::MachineDescription;
 use jolt_ui::application_activation::ApplicationActivation;
 use jolt_ui::button::{self, Button};
 use jolt_ui::current_theme::{islands, window as window_theme};
@@ -87,8 +86,6 @@ pub(crate) struct NoProject {
     /// Where the window's buttons are for: they are placed again as the header's height changes.
     header_height: Pixels,
     content: Content,
-    /// What a server is, once it has said that.
-    description: Option<(Machine, MachineDescription)>,
     table: table::Table,
     changes: changes::Changes,
     usage: usage::Usage,
@@ -158,7 +155,6 @@ impl NoProject {
             popup_of: None,
             header_height: px(0.),
             content: Content::Home(Machine::Local),
-            description: None,
             table: table::Table::default(),
             changes: changes::Changes::default(),
             usage: usage::Usage::new(cx),
@@ -167,11 +163,7 @@ impl NoProject {
             scrollbar: scrollbar::for_handle(&scroll, cx),
             scroll,
         };
-        cx.observe_global::<crate::workers::servers::Servers>(|this, cx| {
-            this.describe_server(cx);
-            cx.notify();
-        })
-        .detach();
+        cx.observe_global::<crate::workers::servers::Servers>(|_, cx| cx.notify()).detach();
         // Others may have worked on the projects in the meantime.
         cx.observe_global::<ApplicationActivation>(|this, cx| {
             if ApplicationActivation::is_active(cx) {
@@ -271,7 +263,6 @@ impl NoProject {
     /// Shows a computer's home. Something else has to be `ended` before that looks for repositories.
     pub fn show_home(&mut self, machine: Machine, ended: Task<()>, window: &mut Window, cx: &mut Context<Self>) {
         self.show(Content::Home(machine), ended, window, cx);
-        self.describe_server(cx);
     }
 
     fn show(&mut self, content: Content, ended: Task<()>, window: &mut Window, cx: &mut Context<Self>) {

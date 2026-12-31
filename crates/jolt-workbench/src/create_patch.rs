@@ -26,9 +26,9 @@ use jolt_ui::checkbox::{CheckBox, RadioGroup};
 use jolt_ui::combo_box::{self, ComboBox};
 use jolt_ui::form::{self, FIELD_INSETS, Outline};
 use jolt_ui::form_layout::{Cell, Row, SMALL_ROW_GAP, layout_dialog};
-use jolt_ui::path_completion::expand_user_home;
 use jolt_ui::text_field::{TextField, TextFieldEvent};
 use jolt_ui::validation_popup::ValidationTooltip;
+use jolt_util::home;
 use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::change_diff::{ChangeRequest, Revision};
@@ -370,12 +370,12 @@ impl PatchSettings {
     }
 
     /// `getFileName` and `getBaseDirName`.
-    fn path(field: &Entity<TextField>, cx: &App) -> String {
-        expand_user_home(field.read(cx).text().trim())
+    fn path(field: &Entity<TextField>, project: &MachinePath, cx: &App) -> String {
+        home::typed(field.read(cx).text().trim(), project).display().to_string()
     }
 
     fn validate(&mut self, cx: &mut Context<Self>) {
-        let (file, base) = (Self::path(&self.file, cx), Self::path(&self.base, cx));
+        let (file, base) = (Self::path(&self.file, &self.project, cx), Self::path(&self.base, &self.project, cx));
         let paths = [&file, &base].map(|path| self.project.join(path));
         let kinds = Kinds::read(&self.project, paths.to_vec(), cx);
         let number = self.checks.next();
@@ -396,8 +396,8 @@ impl PatchSettings {
     pub fn target(&self, cx: &App) -> PatchTarget {
         let charset = Charset::named(&self.charset.read(cx).item(cx)).unwrap_or(Charset::UTF_8);
         PatchTarget {
-            file: (!self.to_clipboard).then(|| Self::path(&self.file, cx).into()),
-            base: Self::path(&self.base, cx).into(),
+            file: (!self.to_clipboard).then(|| Self::path(&self.file, &self.project, cx).into()),
+            base: Self::path(&self.base, &self.project, cx).into(),
             reverse: self.reverse,
             charset,
         }
@@ -430,7 +430,7 @@ impl PatchSettings {
             // An error's popup is over that component too, which has no insets.
             let inset = if warns { FIELD_INSETS } else { 0. };
             let tooltip = self.tooltips[index].over(problem.filter(|_| enabled), field.focus_handle(cx), field.read(cx).text(), inset);
-            (BrowseField::new(field.clone(), field_width, browse).outline(outline), tooltip)
+            (BrowseField::new(field.clone(), field_width, browse).near(&self.project).outline(outline), tooltip)
         };
         let cell = |(field, tooltip)| Cell::field(div().relative().child(field).child(tooltip), field_width);
         // `TextFieldWithBrowseButton` completes any path before it gets a chooser of its own.

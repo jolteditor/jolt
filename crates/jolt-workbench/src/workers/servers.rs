@@ -6,11 +6,14 @@ use std::time::{Duration, Instant, SystemTime};
 
 use futures::channel::mpsc;
 use gpui::{App, Global, SharedString};
+use jolt_protocol::{DescribeMachine, MachineDescription};
 use jolt_remote::{Connector, Failure, Link, Listener, Question, Server, State, Step};
 use jolt_settings::servers::{self, KeptServer};
 use jolt_util::machine_path::Machine;
+use jolt_util::machine_path::MachinePathBuf;
 
 use super::WorkerClock;
+use crate::OpenProjects;
 
 /// A connection that is back this soon was never gone for the user.
 const UNNOTICED: Duration = Duration::from_secs(2);
@@ -20,6 +23,7 @@ const EDITABLE: Duration = Duration::from_secs(30);
 /// How the connections stand to the servers that Jolt has connected to, and what `ssh` asks the user.
 #[derive(Default)]
 pub(crate) struct Servers {
+    descriptions: HashMap<Arc<str>, MachineDescription>,
     connections: HashMap<Arc<str>, Connection>,
     /// In the order in which they are to be answered.
     questions: Vec<(Arc<str>, Question)>,
@@ -109,6 +113,26 @@ impl Connection {
     }
 }
 
+/// What a server has said of itself since Jolt started.
+pub(crate) fn description<'a>(machine: &Machine, cx: &'a App) -> Option<&'a MachineDescription> {
+    let Machine::Server(name) = machine else { return None };
+    cx.try_global::<Servers>()?.descriptions.get(name)
+}
+
+/// Asks a server what it is.
+fn describe(name: Arc<str>, cx: &mut App) {
+    let machine = Machine::Server(name.clone());
+    let asked = super::ask_on(&machine, DescribeMachine {}, cx);
+    cx.spawn(async move |cx| {
+        let Some(description) = asked.await else { return };
+        cx.update(|cx| {
+            description.home.iter().for_each(|home| jolt_util::home::keep(machine.path(home)));
+            cx.default_global::<Servers>().descriptions.insert(name, description);
+        });
+    })
+    .detach();
+}
+
 /// Whether files on a computer can be changed.
 pub(crate) fn takes_changes(machine: &Machine, cx: &App) -> bool {
     let Machine::Server(name) = machine else { return true };
@@ -158,6 +182,7 @@ pub(crate) fn stop_trying(cx: &mut App) {
 pub(crate) fn change_server(server: KeptServer, cx: &mut App) {
     let (name, to) = (server.name.clone(), address(&server));
     servers::keep(server);
+    cx.default_global::<Servers>().descriptions.remove(name.as_str());
     if let Some(link) = super::link(&Machine::Server(name.into()), cx) {
         link.set_server(to);
         link.connect_now();
@@ -242,6 +267,19 @@ pub(super) fn take(name: &Arc<str>, event: Event, cx: &mut App) {
                 (_, Some(before)) => before.lost,
             };
             let is_lost = lost.is_some_and(|(at, _)| at == now);
+            if state == State::Connected && !servers.descriptions.contains_key(name) {
+                let name = name.clone();
+                cx.defer(|cx| describe(name, cx));
+            }
+            if state == State::Connected {
+                let machine = Machine::Server(name.clone());
+                cx.defer(move |cx| {
+                    let there = |root: &MachinePathBuf| root.machine() == machine;
+                    let roots: Vec<_> = crate::open_project_folders(cx).into_iter().filter(there).collect();
+                    roots.into_iter().for_each(|root| OpenProjects::ask_about_worktree(root, cx));
+                });
+            }
+            let servers = cx.default_global::<Servers>();
             let is_kept = state == State::Connected && servers.trying.as_ref().is_some_and(|server| server.name == **name);
             servers.connections.insert(name.clone(), Connection { state, changed: now, told, lost });
             if is_kept && let Some(server) = servers.trying.take() {

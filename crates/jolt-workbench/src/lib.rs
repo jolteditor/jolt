@@ -422,12 +422,13 @@ pub fn open_project(
 ) {
     let on_its_way = Opening::one(cx);
     jolt_settings::trusted_projects::opened(&root, cx);
-    let placed = place(root, showing, cx);
+    let placed = place(root.clone(), showing, cx);
     cx.spawn(async move |cx| {
         let result =
             placed.await.and_then(|(window, workbench)| window.update(cx, |this, window, cx| this.run(&workbench, window, cx, opened)));
         drop(on_its_way);
         cx.update(|cx| {
+            OpenProjects::ask_about_worktree(root, cx);
             if let Err(error) = result {
                 log::error!("cannot open the project: {error:#}");
                 show_window(false, cx);

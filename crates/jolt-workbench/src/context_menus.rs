@@ -324,6 +324,7 @@ fn present_project_view(item: &mut MenuItem, context: &FileContext, new_group: &
     let file = context.is_file();
     let extension = context.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     match item.id.as_ref() {
+        id if is_for_this_computer(id, &context.path) => return false,
         // `WeighingNewActionGroup`: the "New" group's actions.
         "WeighingNewGroup" => {
             item.text = "New".into();
@@ -489,7 +490,7 @@ pub(crate) fn nav_bar_menu(context: &FileContext, is_symbol: bool, cx: &App) -> 
             true
         }
         _ if is_symbol => present_symbol(item, context, &git_group, cx),
-        "ShowFilePath" => {
+        "ShowFilePath" if context.path.as_local().is_some() => {
             present_open_in(item, false);
             true
         }
@@ -667,6 +668,7 @@ pub(crate) fn editor_menu(
     let entries = present(ActionGroups::entries_at("EditorPopupMenu", "EditorPopup", cx), &|item| {
         match item.id.as_ref() {
             id if file.is_some_and(|file| file.is_revision) && needs_local_file(id) => false,
+            id if file.is_some_and(|file| is_for_this_computer(id, &file.path)) => false,
             "CollapseSelection" => {
                 item.set_enabled(can_fold);
                 true
@@ -825,6 +827,17 @@ fn needs_local_file(id: &str) -> bool {
     matches!(id, "RenameFile" | "OverrideFileTypeAction" | "LocalHistory" | "RevealIn" | "OpenInAssociatedApplication")
 }
 
+/// Whether an action opens a file in another application, and `path` is on a server, where none of this computer finds it
+/// (`RevealFileAction.findLocalFile`, `ShowFilePathAction.getFile`).
+fn is_for_this_computer(id: &str, path: &MachinePath) -> bool {
+    path.as_local().is_none() && matches!(id, "RevealIn" | "OpenInAssociatedApplication" | "ShowFilePath")
+}
+
+/// The entry that shows a folder in the system's file manager ([`reveal`]), unless it is on a server.
+pub(crate) fn reveal_entry(path: &MachinePath) -> Option<MenuEntry> {
+    path.as_local().map(|_| MenuEntry::Item(MenuItem::new("RevealIn", reveal_text())))
+}
+
 fn present_editor_tab(item: &mut MenuItem, context: &TabContext, git_group: &[MenuEntry], cx: &App) -> bool {
     if let Some(enabled) = context.tabs.enabled(&item.id) {
         let enabled = enabled
@@ -844,6 +857,7 @@ fn present_editor_tab(item: &mut MenuItem, context: &TabContext, git_group: &[Me
     }
     match item.id.as_ref() {
         id if context.file.is_revision && needs_local_file(id) => return false,
+        id if is_for_this_computer(id, &context.file.path) => return false,
         // Its actions are for local files (`contextBookmark`), and a group without any is disabled.
         id if context.file.is_revision && (id == "popup@ExpandableBookmarkContextMenu" || crate::bookmarks::is_action(id)) => {
             item.set_enabled(false);

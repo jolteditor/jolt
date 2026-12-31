@@ -308,7 +308,7 @@ fn text_row(hit: &Hit, selected: bool, window: &Window, cx: &App) -> Cell {
 
 /// `FileUtil.getLocationRelativeToUserHome`.
 pub(crate) fn user_home_relative(path: &MachinePath) -> String {
-    match std::env::home_dir().as_deref().and_then(|home| path.strip_prefix(home).ok()) {
+    match jolt_util::home::on(&path.machine()).as_deref().and_then(|home| path.strip_prefix(home).ok()) {
         Some(rest) if !rest.as_os_str().is_empty() => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
         _ => path.display().to_string(),
     }

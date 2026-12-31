@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::time::SystemTime;
 
 use gpui::{Context, Pixels, Point, SharedString, Window};
+use jolt_protocol::GitWorktreeOf;
 use jolt_protocol::ReadGitRepositories;
 use jolt_settings::AppProperties;
 use jolt_ui::popup_menu::{ContextMenu, MenuEntry, MenuItem};
@@ -12,6 +13,7 @@ use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 
 use super::ProjectSidebar;
 use super::listing::{Item, Row, name_of};
+use crate::OpenProjects;
 use crate::{context_menus, projects_window, workers, worktree_operations};
 
 /// How many worktrees show below a project, the open ones first and then those that were used last.
@@ -132,6 +134,11 @@ impl ProjectSidebar {
                 let read = projects.into_iter().zip(read).filter_map(|(root, read)| Some((Repository::of(&root, read?)?, root)));
                 let read: HashMap<_, _> = read.map(|(repository, root)| (root, repository)).collect();
                 this.update(cx, |this, cx| {
+                    for (main, repository) in &read {
+                        let of = GitWorktreeOf { shared: Some(workers::folder(&repository.shared)), main: Some(workers::folder(main)) };
+                        let told = |worktree: &Worktree| OpenProjects::worktree_told(&worktree.root, Some(of.clone()), cx);
+                        repository.worktrees.iter().for_each(told);
+                    }
                     let others = this.repositories.iter().filter(|(root, _)| root.machine() != machine);
                     let repositories = others.map(|(root, repository)| (root.clone(), repository.clone())).chain(read).collect();
                     if this.repositories != repositories {
@@ -306,14 +313,13 @@ impl ProjectSidebar {
         let main = self.main_of_worktree(&root).map(MachinePath::to_owned);
         let mut delete = MenuItem::new("delete", "Delete Worktree\u{2026}");
         delete.set_enabled(main.as_deref().is_some_and(|main| self.can_have_worktrees(main)));
-        let entries = vec![
+        let mut entries = vec![
             if self.row(&root).is_some() { item("close", "Close") } else { item("open", "Open") },
             MenuEntry::Separator,
             item("CopyAbsolutePath", "Copy Path"),
-            MenuEntry::Item(MenuItem::new("RevealIn", context_menus::reveal_text())),
-            MenuEntry::Separator,
-            MenuEntry::Item(delete),
         ];
+        entries.extend(context_menus::reveal_entry(&root));
+        entries.extend([MenuEntry::Separator, MenuEntry::Item(delete)]);
         let chosen = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| match id.as_ref() {
             "open" => this.open_item(&Item::Worktree(root.clone()), window, cx),
             "close" => projects_window::close_projects(vec![root.clone()], cx),

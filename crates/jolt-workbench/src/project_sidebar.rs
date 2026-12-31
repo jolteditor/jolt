@@ -322,6 +322,14 @@ pub(crate) fn machine_name(machine: &Machine) -> SharedString {
 }
 
 /// The same within a sentence.
+/// A machine in a sentence.
+pub(crate) fn machine_in_text(machine: &Machine) -> SharedString {
+    match machine {
+        Machine::Local => this_computer_in_text().into(),
+        Machine::Server(_) => machine_name(machine),
+    }
+}
+
 pub(crate) fn this_computer_in_text() -> &'static str {
     match std::env::consts::OS {
         "macos" => "this Mac",
@@ -526,6 +534,8 @@ impl ProjectSidebar {
     /// Reads the projects again.
     fn update(&mut self, cx: &mut Context<Self>) {
         let projects = cx.try_global::<OpenProjects>().map(|projects| projects.0.clone()).unwrap_or_default();
+        // What a server told may have changed, and is quick to find.
+        self.mains.retain(|root, _| root.as_local().is_some());
         self.watched.retain(|id, _| projects.iter().any(|project| project.workbench.entity_id() == *id));
         for workbench in projects.iter().filter_map(|project| project.workbench.upgrade()) {
             self.watched.entry(workbench.entity_id()).or_insert_with(|| cx.observe(&workbench, |this, _, cx| this.update_rows(cx)));
@@ -1250,11 +1260,8 @@ impl ProjectSidebar {
             vec![MenuEntry::Item(MenuItem::new("CloseProject", text("CloseProject", "Close Project"))), MenuEntry::Item(others)];
         entries.extend(self.place_entries(&root));
         entries.extend(self.worktree_entries(&root));
-        entries.extend([
-            MenuEntry::Separator,
-            MenuEntry::Item(MenuItem::new("CopyAbsolutePath", "Copy Path")),
-            MenuEntry::Item(MenuItem::new("RevealIn", context_menus::reveal_text())),
-        ]);
+        entries.extend([MenuEntry::Separator, MenuEntry::Item(MenuItem::new("CopyAbsolutePath", "Copy Path"))]);
+        entries.extend(context_menus::reveal_entry(&root));
         let chosen = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| match id.as_ref() {
             "CloseProject" => projects_window::close_projects(vec![root.clone()], cx),
             "CloseOtherProjects" => {
@@ -1317,11 +1324,8 @@ impl ProjectSidebar {
         entries.extend(self.place_entries(&root));
         entries.extend(self.can_close(&Item::Project(root.clone())).then(|| item("remove", REMOVE_TEXT)));
         entries.extend(self.worktree_entries(&root));
-        entries.extend([
-            MenuEntry::Separator,
-            item("CopyAbsolutePath", "Copy Path"),
-            MenuEntry::Item(MenuItem::new("RevealIn", context_menus::reveal_text())),
-        ]);
+        entries.extend([MenuEntry::Separator, item("CopyAbsolutePath", "Copy Path")]);
+        entries.extend(context_menus::reveal_entry(&root));
         let chosen = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| match id.as_ref() {
             "open" => this.open_item(&Item::Project(root.clone()), window, cx),
             "remove" => this.forget(&root, cx),

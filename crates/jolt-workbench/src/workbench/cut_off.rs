@@ -25,8 +25,14 @@ impl Workbench {
     }
 
     /// Whether anything of the project could be read so far.
-    pub(super) fn note_connection(&mut self, cx: &App) {
-        self.was_connected = self.was_connected || workers::servers::is_connected(&self.root.machine(), cx);
+    pub(super) fn note_connection(&mut self, cx: &mut Context<Self>) {
+        let machine = self.root.machine();
+        self.was_connected = self.was_connected || workers::servers::is_connected(&machine, cx);
+        // Paths show from the user's own folder once that is known.
+        let knows_home = jolt_util::home::on(&machine).is_some();
+        if !std::mem::replace(&mut self.knows_home, knows_home) && knows_home {
+            self.project_view.update(cx, |view, cx| view.refresh(cx));
+        }
     }
 
     /// The page in place of a project that nothing is known of yet.

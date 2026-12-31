@@ -102,7 +102,7 @@ impl Workbench {
             ListItem::new(NAV_BAR, message("navigation.bar", cx)).enabled(navigation_bar::is_shown(cx)),
             self.with_tool_window_icon(commit, COMMIT),
             ListItem::new(BROWSER, message("browser.select.in.default.name", cx)).enabled(is_file && !is_plain),
-            ListItem::new(FILE_MANAGER, context_menus::reveal_text()),
+            ListItem::new(FILE_MANAGER, context_menus::reveal_text()).enabled(path.as_local().is_some()),
             self.with_tool_window_icon(terminal.enabled(false).unported(), TERMINAL),
         ]
         .map(ListEntry::Item)

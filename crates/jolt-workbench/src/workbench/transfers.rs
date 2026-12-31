@@ -163,9 +163,9 @@ fn check_not_into_itself(paths: &[MachinePathBuf], target: &MachinePath, kinds: 
     }
 }
 
-/// The path that a text names, without what makes no difference.
-fn path_named(text: &str) -> MachinePathBuf {
-    MachinePath::new(text).tidy()
+/// The path that a text names on the machine of the project, without what makes no difference.
+fn path_named(text: &str, root: &MachinePath) -> MachinePathBuf {
+    root.on_same_machine(text).tidy()
 }
 
 /// Whether a path is a folder or one can be made there (`DirectoryUtil.mkdirs`): something above it is a folder. `kinds` has all
@@ -264,7 +264,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = path_named(directory);
+        let target = path_named(directory, &self.root);
         let asked = target.ancestors().map(MachinePath::to_owned).chain(paths.iter().cloned()).collect();
         let kinds = Kinds::read(&self.root, asked, cx);
         let waiting = workers::then_in(kinds, self, window, cx, move |this, kinds, window, cx| {
@@ -424,7 +424,7 @@ impl Workbench {
                 jolt_settings::recents::register(&root, MOVE_RECENT, &directory);
                 jolt_settings::AppProperties::set(SEARCH_FOR_REFERENCES, references.into());
                 let dialog = window.window_handle();
-                let (paths, target) = (paths.clone(), path_named(&directory));
+                let (paths, target) = (paths.clone(), path_named(&directory, &root));
                 let request = Move { paths, target, references, open: opens.clone(), cut, error: error.clone() };
                 let started = owner.update(cx, |_, window, cx| {
                     workbench.update(cx, |this, cx| this.move_into(request, dialog, window, cx)).ok();
@@ -748,7 +748,7 @@ mod tests {
         assert_eq!(initial_target(&[path("a/x"), path("a/y")], crate::test_support::is_folder), Some(path("a")));
         assert_eq!(initial_target(&[path("a"), path("c/b")], crate::test_support::is_folder), Some(path("a")));
         assert_eq!(initial_target(&[path("a/x"), path("c/b")], crate::test_support::is_folder), Some(path("a")));
-        let named = |name: &str| path_named(&path(name).display().to_string());
+        let named = |name: &str| path_named(&path(name).display().to_string(), MachinePath::new(""));
         let (new, in_file) = (named("new/one/"), named("x/new"));
         let asked = [&new, &in_file, &path("a")].into_iter().flat_map(|path| path.ancestors()).map(MachinePath::to_owned).collect();
         let kinds = cx.update(|cx| Kinds::read(MachinePath::new(dir.path()), asked, cx));

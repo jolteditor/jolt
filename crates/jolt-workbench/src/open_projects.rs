@@ -2,6 +2,8 @@
 //! the others go on in the background.
 
 use gpui::{AnyWindowHandle, App, Context, Entity, EntityId, SharedString, WeakEntity, Window, WindowId};
+use jolt_protocol::{GitWorktreeOf, ReadGitOrigin};
+use jolt_settings::worktrees::{self, WorktreeOf};
 use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::Workbench;
@@ -65,6 +67,39 @@ pub(crate) struct Parts {
 }
 
 impl OpenProjects {
+    /// The own folder of the repository that the open project at `root` is another worktree of.
+    pub(crate) fn main_of(root: &MachinePath, cx: &App) -> Option<MachinePathBuf> {
+        cx.try_global::<Self>()?.0.iter().find(|project| project.root == root)?.main.clone()
+    }
+
+    /// Asks the worker of a server whether the project at `root` is a worktree of another folder's repository. On this computer the
+    /// folder tells.
+    pub(crate) fn ask_about_worktree(root: MachinePathBuf, cx: &mut App) {
+        if root.as_local().is_some() {
+            return;
+        }
+        let origin = crate::workers::ask(&root, |folder| ReadGitOrigin { folder }, cx);
+        cx.spawn(async move |cx| {
+            let Some(origin) = origin.await else { return };
+            cx.update(|cx| Self::worktree_told(&root, origin.worktree_of, cx));
+        })
+        .detach();
+    }
+
+    /// Takes in what a server's worker tells of a folder there: the repository, if the folder is a worktree of another's.
+    pub(crate) fn worktree_told(root: &MachinePath, of: Option<GitWorktreeOf>, cx: &mut App) {
+        let machine = root.machine();
+        let folder = |folder: Option<jolt_util::machine_path::WorkerPath>| folder.map(|folder| machine.path(&folder));
+        let of = of.map(|of| WorktreeOf { shared: folder(of.shared), main: folder(of.main) });
+        if !worktrees::told(root, of) {
+            return;
+        }
+        for project in cx.default_global::<Self>().0.iter_mut().filter(|project| project.root == root) {
+            project.main = worktrees::main_of(root);
+        }
+        jolt_settings::trusted_projects::worktrees_told(cx);
+    }
+
     /// The project that `window` shows, or the first one open.
     pub fn find(window: Option<WindowId>, cx: &App) -> Option<OpenProject> {
         let loaded = || cx.try_global::<Self>().into_iter().flat_map(|projects| &projects.0).filter(|project| !project.is_waiting);

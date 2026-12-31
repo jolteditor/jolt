@@ -21,7 +21,7 @@ use jolt_ui::strings::shorten_text_with_symbol;
 use jolt_ui::text_metrics::{TextSource, java_advances_width, java_text_width};
 use jolt_ui::wrapped_text::{self, Run, WrappedText};
 use jolt_ui::{ActiveTheme as _, popup_window};
-use jolt_util::machine_path::{MachinePath, MachinePathBuf};
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 
 use crate::project_widget::path_to_display;
 
@@ -200,6 +200,9 @@ impl TrustPopup {
         let branch = origin.branch.filter(|_| is_worktree);
         let remote = origin.remote.and_then(|remote| shown_remote(&remote));
         let mut facts: Vec<(_, SharedString)> = branch.map(|branch| ("Branch", branch.into())).into_iter().collect();
+        if let Machine::Server(name) = root.machine() {
+            facts.push(("Server", name.to_string().into()));
+        }
         facts.push(("Folder", path_to_display(&root).into()));
         facts.extend(remote.map(|remote| ("Git remote", remote.into())));
         Self {

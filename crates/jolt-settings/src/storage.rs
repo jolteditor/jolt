@@ -701,9 +701,8 @@ pub struct ProjectProperties;
 impl ProjectProperties {
     /// The file that a repository's worktrees have in common, those of a bare one too.
     fn path(root: &MachinePath) -> Option<PathBuf> {
-        let worktree = crate::linked_worktree(root);
-        let shared = worktree.and_then(|worktree| worktree.main_folder().or(worktree.shared));
-        shared.map_or_else(|| Self::own_path(root), |shared| Self::own_path(MachinePath::new(&shared)))
+        let shared = crate::worktrees::main_of(root).or_else(|| crate::worktrees::shared_by(root).flatten());
+        Self::own_path(shared.as_deref().unwrap_or(root))
     }
 
     fn own_path(root: &MachinePath) -> Option<PathBuf> {

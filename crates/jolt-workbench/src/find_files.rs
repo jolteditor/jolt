@@ -15,6 +15,8 @@ use jolt_editor::{
     search::{Search, SearchContext},
 };
 use jolt_protocol::{ConfigurationFiles, ContentHash, MatchRows, PlannedReplacements, SearchPattern, SearchedFiles};
+use jolt_ui::browse_field::{Browse, choose_paths};
+use jolt_ui::files::FileKind;
 use jolt_ui::focus_order::FocusOrder;
 use jolt_ui::keymap_text::shortcut_text;
 use jolt_ui::list_selection::{self, ListSelection};
@@ -992,8 +994,10 @@ impl FindFiles {
         if self.scope != Scope::Directory {
             return Some(self.root.clone());
         }
-        let path = MachinePathBuf::from(self.directory.read(cx).selected_text(cx).as_ref());
-        crate::files::is_folder(&path, cx).then_some(path)
+        let path = self.root.on_same_machine(self.directory.read(cx).selected_text(cx).as_ref());
+        // Without an answer in time the worker looks there, and finds nothing if it isn't a folder.
+        let may_be = matches!(crate::files::known(&path, cx), None | Some(FileKind::Folder));
+        (path.is_absolute() && may_be).then_some(path)
     }
 
     /// Which files under the scope's folder are searched.
@@ -1018,23 +1022,22 @@ impl FindFiles {
     /// under; then the combo box takes the focus, and the folder if one was chosen.
     fn choose_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.choosing = true;
-        let options = gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: None, directory: None };
-        let paths = cx.prompt_for_paths(options);
-        cx.spawn_in(window, async move |this, cx| {
-            let chosen = paths.await.ok().and_then(Result::ok).flatten().and_then(|paths| paths.into_iter().next());
-            this.update_in(cx, |this, window, cx| {
+        let this = cx.weak_entity();
+        let chosen = move |folders: Vec<MachinePathBuf>, window: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| {
                 this.choosing = false;
                 let Some(editor) = this.directory.read(cx).editor().cloned() else { return };
                 TextField::focus(&editor, window, cx);
-                if let Some(path) = chosen {
+                if let Some(folder) = folders.first() {
                     // The field tells its change, which searches.
-                    editor.update(cx, |field, cx| field.set_text(&path.display().to_string(), cx));
+                    editor.update(cx, |field, cx| field.set_text(&folder.display().to_string(), cx));
                     this.search(cx);
                 }
             })
             .ok();
-        })
-        .detach();
+        };
+        let start = self.root.as_local().is_none().then(|| self.root.clone());
+        choose_paths(Browse::Folder, false, None, start, window, cx, chosen);
     }
 
     /// The file mask, when its check box is on (`FindModel.getFileFilter`).

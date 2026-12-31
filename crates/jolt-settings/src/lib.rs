@@ -55,6 +55,7 @@ pub mod vcs_configuration;
 pub mod view_modes;
 pub mod window_layouts;
 pub mod window_state;
+pub mod worktrees;
 
 use gpui::{App, AppContext as _, Bounds, Global, SharedString, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, size};
 use jolt_util::machine_path::MachinePathBuf;
@@ -331,9 +332,3 @@ fn open_dialog_now(project: Option<(SharedString, MachinePathBuf)>, filter: &'st
     .detach();
 }
 pub use pages::{NextTab, TabOptions};
-
-/// The worktree that the folder at `path` is, if it is one of another folder's. It is looked for on this computer only: a worktree on a
-/// server counts as a project of its own here.
-pub(crate) fn linked_worktree(path: &jolt_util::machine_path::MachinePath) -> Option<jolt_git::LinkedWorktree> {
-    path.as_local().and_then(jolt_git::LinkedWorktree::at)
-}

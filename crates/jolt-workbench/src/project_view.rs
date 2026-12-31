@@ -910,7 +910,7 @@ fn location(path: &MachinePath) -> gpui::SharedString {
 
 /// `~/Projects/jolt` style location for the root node.
 fn display_location(path: &MachinePath) -> String {
-    let home = std::env::var_os("HOME").map(MachinePathBuf::from);
+    let home = crate::project_widget::shown_home(path);
     match home.as_deref().and_then(|home| path.strip_prefix(home).ok()) {
         Some(relative) => format!("~/{}", relative.display()),
         None => path.display().to_string(),

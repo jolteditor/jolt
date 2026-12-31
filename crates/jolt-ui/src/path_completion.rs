@@ -15,6 +15,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement, Pixels, Point, Render, SharedString, Styled,
     Subscription, Window, div, point, px, size,
 };
+use jolt_util::home;
 use jolt_util::machine_path::{MachinePath, MachinePathBuf};
 
 use crate::browse_field::Browse;
@@ -94,19 +95,19 @@ fn name(path: &MachinePath) -> String {
 }
 
 /// `LocalFsFinder.normalize`: an absolute path, one that isn't from the user's home.
-fn normalize(path: &str) -> MachinePathBuf {
-    let home = MachinePathBuf::from(std::env::home_dir().unwrap_or_default());
+fn normalize(path: &str, near: &MachinePath) -> MachinePathBuf {
+    let home = home::on(&near.machine()).unwrap_or_default();
     match path.strip_prefix('~') {
         Some("") => home,
         Some(rest) if rest.starts_with(SEPARATOR) => home.join(rest.trim_start_matches(SEPARATOR)),
         // Without the separators at its end and doubled ones.
-        _ => home.join(path).tidy(),
+        _ => home.join(near.on_same_machine(path)).tidy(),
     }
 }
 
 /// `getClosestParent`.
-fn closest_parent(typed: &str, around: &Surroundings) -> Option<MachinePathBuf> {
-    let is_there = around.closest == normalize(typed).normalized();
+fn closest_parent(typed: &str, near: &MachinePath, around: &Surroundings) -> Option<MachinePathBuf> {
+    let is_there = around.closest == normalize(typed, near).normalized();
     if !typed.is_empty() && is_there && !typed.ends_with(SEPARATOR) {
         return around.closest.parent().map(MachinePath::to_owned);
     }
@@ -129,9 +130,15 @@ fn matching_children(
 }
 
 /// `processCompletion`, without path variables.
-fn suggest(typed: &str, previous: Option<&MachinePath>, around: &Surroundings, accepts: &dyn Fn(&Child) -> bool) -> Suggestions {
-    let text = normalize(typed).display().to_string();
-    let Some(current) = closest_parent(typed, around) else { return Suggestions::default() };
+fn suggest(
+    typed: &str,
+    near: &MachinePath,
+    previous: Option<&MachinePath>,
+    around: &Surroundings,
+    accepts: &dyn Fn(&Child) -> bool,
+) -> Suggestions {
+    let text = normalize(typed, near).display().to_string();
+    let Some(current) = closest_parent(typed, near, around) else { return Suggestions::default() };
     let parent_text = current.display().to_string();
     let same = |a: &str, b: &str| if IGNORES_CASE { a.to_lowercase() == b.to_lowercase() } else { a == b };
     let is_parent = same(&text, &parent_text);
@@ -229,6 +236,8 @@ pub struct PathCompletion {
     /// What to list, and whether hidden files too.
     what: Browse,
     hidden: bool,
+    /// Its machine is that of the paths.
+    near: MachinePathBuf,
     shown: Option<Shown>,
     suggestions: Suggestions,
     /// Typing lists the files too (`myAutopopup`).
@@ -242,8 +251,15 @@ pub struct PathCompletion {
 
 impl PathCompletion {
     /// Completes paths in `field`, which shows in `window` (`FileChooserFactory.installFileCompletion`), to those that a chooser
-    /// of `what` shows, with the `hidden` ones or without.
-    pub fn new(field: Entity<TextField>, what: Browse, hidden: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// of `what` shows, with the `hidden` ones or without. The paths are on the machine of `near`.
+    pub fn new(
+        field: Entity<TextField>,
+        what: Browse,
+        hidden: bool,
+        near: MachinePathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let changes = cx.subscribe_in(&field, window, |this, _, _: &TextFieldEvent, window, cx| {
             // `processTextChanged`: what shows goes at once.
             if this.automatic {
@@ -267,6 +283,7 @@ impl PathCompletion {
             field,
             what,
             hidden,
+            near,
             shown: None,
             suggestions: Suggestions::default(),
             automatic: false,
@@ -359,7 +376,7 @@ impl PathCompletion {
         self.automatic |= explicit;
         self.request += 1;
         let (request, what, hidden, types) = (self.request, self.what, self.hidden, FileTypes::get(cx));
-        let files = files::get(cx);
+        let (files, near) = (files::get(cx), self.near.clone());
         let selected = match &self.shown {
             Some(Shown::List { popup, .. }) => popup.read(cx).selected_id().and_then(|id| id.parse::<usize>().ok()),
             _ => None,
@@ -368,14 +385,14 @@ impl PathCompletion {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(DELAY).await;
             let Ok(Some(base)) = this.read_with(cx, |this, cx| (this.request == request).then(|| this.base(cx))) else { return };
-            let path = normalize(&base).normalized();
+            let path = normalize(&base, &near).normalized();
             let around = files.around(path.clone()).await;
             // A complete path already (IDEA-78996).
             if around.closest == path && !around.is_folder {
                 return;
             }
             let found = cx.background_spawn(async move {
-                let suggestions = suggest(&base, previous.as_deref(), &around, &|child| is_visible(child, what, hidden, types));
+                let suggestions = suggest(&base, &near, previous.as_deref(), &around, &|child| is_visible(child, what, hidden, types));
                 (suggestions, base)
             });
             let (mut suggestions, base) = found.await;
@@ -524,8 +541,8 @@ mod tests {
     }
 
     fn listed(typed: &str) -> (Vec<String>, Option<usize>) {
-        let around = Surroundings::of(normalize(typed).normalized().as_local().unwrap());
-        let found = suggest(typed, None, &around, &|child| child.is_folder);
+        let around = Surroundings::of(normalize(typed, MachinePath::new("")).normalized().as_local().unwrap());
+        let found = suggest(typed, MachinePath::new(""), None, &around, &|child| child.is_folder);
         (found.variants.iter().map(|path| found.text(path)).collect(), found.preselected)
     }
 

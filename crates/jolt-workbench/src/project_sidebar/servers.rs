@@ -19,6 +19,7 @@ use jolt_util::machine_path::Machine;
 use super::lines::{buttons, line, line_end};
 use super::listing::Item;
 use super::{ADD_TEXT, LAPTOP, ProjectSidebar, machine_name};
+use crate::clone_dialog;
 use crate::main_toolbar::ToolbarWidget;
 use crate::workers::servers::{self, Problem, Standing};
 use crate::{connect_dialog, connection_popup, open_folder_dialog, projects_window, workers};
@@ -143,6 +144,10 @@ impl ProjectSidebar {
         let item = |id: &'static str, text: &'static str| MenuEntry::Item(MenuItem::new(id, text));
         let entries = vec![
             item("open", "Open Folder\u{2026}"),
+            MenuEntry::Item(MenuItem {
+                enabled: servers::description(&machine, cx).is_some(),
+                ..MenuItem::new("clone", "Clone Repository\u{2026}")
+            }),
             item("group", super::grouping::NEW_GROUP_TEXT),
             MenuEntry::Separator,
             if is_used { item("disconnect", "Disconnect") } else { item("connect", "Connect") },
@@ -151,6 +156,7 @@ impl ProjectSidebar {
         ];
         let chosen = move |this: &mut Self, id: SharedString, window: &mut Window, cx: &mut Context<Self>| match id.as_ref() {
             "open" => open_folder_dialog::show(Some(&machine), window, cx),
+            "clone" => clone_dialog::show(&machine, None, window, cx),
             "group" => this.new_group(None, None, &machine, window, cx),
             "connect" => workers::connect(&machine, cx),
             "disconnect" => this.close_all_on(&machine, cx, |machine, cx| workers::disconnect(&machine, cx)),

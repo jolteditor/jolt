@@ -20,11 +20,12 @@ use jolt_ui::dialog::{DialogButton, DialogOptions, DialogResult, DialogWrapper, 
 use jolt_ui::form::{BorderedField, Outline};
 use jolt_ui::form_layout::{Cell, Padding, Row, layout, layout_dialog};
 use jolt_ui::text_field::{TextField, TextFieldEvent};
-use jolt_util::machine_path::{MachinePath, MachinePathBuf};
+use jolt_util::home;
+use jolt_util::machine_path::{Machine, MachinePath, MachinePathBuf};
 
 use crate::cloning::CloneRequest;
 use crate::files::{self, Inspected};
-use crate::project_sidebar::this_computer_in_text;
+use crate::project_sidebar::machine_in_text;
 use crate::project_widget::path_to_display;
 use crate::projects_window;
 
@@ -60,13 +61,17 @@ enum Problem {
     Unknown,
 }
 
-/// Asks what to clone, and clones it. It is filled in with the request of the clone that is `edited`, if one is, which the new
+/// Asks what to clone to a `machine`, and clones it. It is filled in with the request of the clone that is `edited`, if one is, which the new
 /// one replaces.
-pub(crate) fn show(edited: Option<(EntityId, CloneRequest)>, window: &mut Window, cx: &mut App) {
+pub(crate) fn show(machine: &Machine, edited: Option<(EntityId, CloneRequest)>, window: &mut Window, cx: &mut App) {
     let (edited, request) = edited.unzip();
-    let dialog = cx.new(|cx| CloneDialog::new(request, usual_parent(cx), cx));
+    let dialog = cx.new(|cx| CloneDialog::new(request, usual_parent(machine, cx), cx));
     let (enabled, result) = (dialog.downgrade(), dialog.clone());
     let (_, height) = dialog.update(cx, |dialog, cx| dialog.form(WIDTH, window, cx));
+    let title = match machine {
+        Machine::Local => "Clone Repository".to_owned(),
+        Machine::Server(name) => format!("Clone Repository on {name}"),
+    };
     let options = DialogOptions {
         content_min_size: Some(size(LEAST_WIDTH, height)),
         buttons: vec![
@@ -75,7 +80,7 @@ pub(crate) fn show(edited: Option<(EntityId, CloneRequest)>, window: &mut Window
                 .enabled_when(move |cx| enabled.upgrade().is_some_and(|dialog| dialog.read(cx).request(cx).is_ok())),
         ],
         focus: Some(dialog.read(cx).url.focus_handle(cx)),
-        ..DialogOptions::new("Clone Repository", dialog.clone(), size(WIDTH - 2. * INSET_X, height))
+        ..DialogOptions::new(title, dialog.clone(), size(WIDTH - 2. * INSET_X, height))
     };
     let answered = move |closed: DialogResult, cx: &mut App| {
         if closed != DialogResult::Button(1) {
@@ -97,11 +102,12 @@ pub(crate) fn show(edited: Option<(EntityId, CloneRequest)>, window: &mut Window
 
 /// `ClonePathProvider.defaultParentDirectoryPath`: where the last clone went, else beside the project used last
 /// (`ProjectUtil.getBaseDir`).
-fn usual_parent(cx: &App) -> MachinePathBuf {
+fn usual_parent(machine: &Machine, cx: &App) -> MachinePathBuf {
     let last = AppProperties::get(PARENT).and_then(|parent| Some(MachinePathBuf::from(parent.as_str()?)));
-    let project = || Some(jolt_settings::recent_projects::recent_projects().first()?.path.parent()?.to_owned());
-    let there = |folder: &MachinePathBuf| files::exists(folder, cx);
-    let home = || MachinePathBuf::from(std::env::home_dir().unwrap_or_default()).join("Projects");
+    let is_there = |project: &jolt_settings::recent_projects::RecentProject| project.path.machine() == *machine;
+    let project = || Some(jolt_settings::recent_projects::recent_projects().into_iter().find(is_there)?.path.parent()?.to_owned());
+    let there = |folder: &MachinePathBuf| folder.machine() == *machine && files::exists(folder, cx);
+    let home = || home::on(machine).unwrap_or_default().join("Projects");
     last.filter(there).or_else(|| project().filter(there)).unwrap_or_else(home)
 }
 
@@ -116,7 +122,10 @@ impl CloneDialog {
             .detach();
             field
         };
-        let url = field(cx, |this, cx| this.fill_in_folder(cx));
+        let url = field(cx, |this, cx| {
+            this.fill_in_folder(cx);
+            this.inspect(cx);
+        });
         let folder = field(cx, |this, cx| this.inspect(cx));
         url.update(cx, |url, _| url.set_placeholder("https://\u{2026} or git@\u{2026}"));
         let mut this = Self { url, folder, parent, filled_in: String::new(), inspected: Inspected::default() };
@@ -138,11 +147,23 @@ impl CloneDialog {
     }
 
     fn typed_folder(&self, cx: &App) -> MachinePathBuf {
-        MachinePathBuf::from(browse_field::path(&self.folder, cx).trim())
+        home::typed(self.folder.read(cx).text().trim(), &self.parent)
     }
 
     fn inspect(&mut self, cx: &mut Context<Self>) {
-        Inspected::ask(self, vec![self.typed_folder(cx)], |this| &mut this.inspected, cx);
+        // The address may be a folder there too.
+        let folders = std::iter::once(self.typed_folder(cx)).chain(self.typed_repository(cx)).collect();
+        Inspected::ask(self, folders, |this| &mut this.inspected, Self::fill_in_folder, cx);
+    }
+
+    /// The path that is typed for the address, if it is one.
+    fn typed_repository(&self, cx: &App) -> Option<MachinePathBuf> {
+        Some(self.parent.on_same_machine(self.url(cx))).filter(|path| path.is_absolute())
+    }
+
+    fn is_url(&self, cx: &App) -> bool {
+        let state = self.typed_repository(cx).and_then(|path| Some(self.inspected.get(&path)?.state));
+        jolt_git::is_clone_url(self.url(cx), matches!(state, Some(FolderState::Empty | FolderState::NotEmpty)))
     }
 
     fn url<'a>(&self, cx: &'a App) -> &'a str {
@@ -156,9 +177,12 @@ impl CloneDialog {
         }
         let url = self.url(cx);
         // An address that is still being typed names the server.
-        let name = jolt_git::is_clone_url(url).then(|| jolt_git::clone_name(url)).flatten().unwrap_or_default();
+        let name = self.is_url(cx).then(|| jolt_git::clone_name(url)).flatten().unwrap_or_default();
         self.filled_in = path_to_display(&self.parent.join(name));
         let text = self.filled_in.clone();
+        if self.folder.read(cx).text() == text {
+            return;
+        }
         self.folder.update(cx, |folder, cx| {
             folder.set_text(&text, cx);
             folder.move_to_end(cx);
@@ -171,7 +195,7 @@ impl CloneDialog {
         if url.is_empty() {
             return Err(Problem::NoUrl);
         }
-        if !jolt_git::is_clone_url(url) || jolt_git::clone_name(url).is_none() {
+        if !self.is_url(cx) || jolt_git::clone_name(url).is_none() {
             return Err(Problem::Url);
         }
         let folder = self.typed_folder(cx);
@@ -212,11 +236,12 @@ impl CloneDialog {
         let (note, color): (SharedString, _) = match &problem {
             Some(Problem::Url) => ("Invalid repository URL".into(), muted),
             Some(Problem::Folder(problem)) => (problem.clone().into(), theme.color_or("Label.errorForeground", 0xF0717A)),
-            _ => (format!("Uses the Git credentials on {}", this_computer_in_text()).into(), muted),
+            _ => (format!("Uses the Git credentials on {}", machine_in_text(&self.parent.machine())).into(), muted),
         };
         let url = BorderedField::new(self.url.clone(), field).outline((problem == Some(Problem::Url)).then_some(Outline::Warning));
         let this = cx.weak_entity();
         let folder = BrowseField::new(self.folder.clone(), field, Browse::Folder)
+            .near(&self.parent)
             .outline(matches!(problem, Some(Problem::Folder(_))).then_some(Outline::Error))
             .on_browse(move |window, cx| _ = this.update(cx, |this, cx| this.browse(window, cx)));
         // As wide as the fields look.
@@ -307,6 +332,14 @@ mod tests {
         set(&field, &one.join("mine/").display().to_string(), &mut cx);
         set(&url, "https://a.org/lamp", &mut cx);
         assert_eq!(request(&mut cx), of("https://a.org/lamp", one.join("mine").into()));
+        set(&url, &two.display().to_string(), &mut cx);
+        assert_eq!(request(&mut cx), Err(Problem::Url), "nothing is there");
+        std::fs::create_dir_all(&two).unwrap();
+        set(&url, "", &mut cx);
+        set(&field, "", &mut cx);
+        dialog.update(&mut cx, |dialog, _| dialog.filled_in.clear());
+        set(&url, &two.display().to_string(), &mut cx);
+        assert_eq!(request(&mut cx), of(&two.display().to_string(), two.join("two").into()));
         set(&field, "mine", &mut cx);
         assert!(matches!(request(&mut cx), Err(Problem::Folder(_))));
     }

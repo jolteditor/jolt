@@ -138,6 +138,13 @@ impl ProjectsWindow {
             branches: Task::ready(()),
         };
         this.read_branches(cx);
+        // A server may have told that one is a worktree.
+        cx.observe_global::<OpenProjects>(|this, cx| {
+            for project in &mut this.projects {
+                project.main = OpenProjects::main_of(&project.root, cx);
+            }
+        })
+        .detach();
         // Someone may have changed them in the meantime.
         cx.observe_global::<ApplicationActivation>(|this, cx| {
             if ApplicationActivation::is_active(cx) {
@@ -617,7 +624,7 @@ pub(crate) fn with_window(cx: &mut App, run: impl FnOnce(&mut ProjectsWindow, &m
 pub fn clone_repository(cx: &mut App) {
     with_window(cx, |_, window, cx| {
         if !jolt_ui::dialog::has_modal(cx) {
-            crate::clone_dialog::show(None, window, cx);
+            crate::clone_dialog::show(&Machine::Local, None, window, cx);
         }
     });
 }
@@ -679,7 +686,7 @@ pub(crate) fn edit_clone(cloning: &Entity<Cloning>, cx: &mut App) {
     let (id, request) = (cloning.entity_id(), cloning.read(cx).request().clone());
     with_window(cx, move |_, window, cx| {
         if !jolt_ui::dialog::has_modal(cx) {
-            crate::clone_dialog::show(Some((id, request)), window, cx);
+            crate::clone_dialog::show(&request.folder.machine(), Some((id, request)), window, cx);
         }
     });
 }

@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Context, Entity, Global, Window};
 use jolt_git::{Error, Progress, RefKind};
+use jolt_protocol::ReadGitOrigin;
 use jolt_protocol::{
     AddGitWorktree, AddedGitWorktree, DeleteGitWorktree, GitBranchInUse, GitRefs, GitRepository, GitWorktreeLoss, ReadGitRefs,
     ReadGitWorktreeLoss,
@@ -106,10 +107,10 @@ fn show_dialog(
 /// Where the last worktree was put, or else beside the project (`computeInitialParentPath`).
 fn usual_location(root: &MachinePath, repository: &MachinePath) -> MachinePathBuf {
     if let Some(last) = ProjectProperties::get(root, LAST_LOCATION).as_ref().and_then(|last| last.as_str()) {
-        return MachinePathBuf::from(last);
+        return root.on_same_machine(last);
     }
     let above = repository.ancestors().skip(1).find(|folder| !folder.starts_with(root));
-    above.map_or_else(|| std::env::home_dir().unwrap_or_default().join("Projects").into(), MachinePath::to_owned)
+    above.map_or_else(|| jolt_util::home::on(&root.machine()).unwrap_or_default().join("Projects"), MachinePath::to_owned)
 }
 
 /// Who shows what goes on in the project in `root`: itself, or if it is closed, the one in front.
@@ -134,6 +135,14 @@ fn create(root: MachinePathBuf, chosen: Chosen, shares_branch: bool, cx: &mut Ap
     let added = workers::change(&root, add, &progress, cx);
     cx.spawn(async move |cx| {
         let added = added.await.unwrap_or_else(AddedGitWorktree::Failed);
+        // What it is a worktree of, before it opens.
+        let origin = match &added {
+            AddedGitWorktree::Made(made) => {
+                let folder = made.clone();
+                cx.update(|cx| workers::ask_on(&root.machine(), ReadGitOrigin { folder }, cx)).await
+            }
+            _ => None,
+        };
         cx.update(|cx| {
             if let Some((processes, id)) = process {
                 processes.update(cx, |processes, cx| processes.finish(id, cx));
@@ -144,6 +153,9 @@ fn create(root: MachinePathBuf, chosen: Chosen, shares_branch: bool, cx: &mut Ap
                 AddedGitWorktree::Cancelled => {}
                 AddedGitWorktree::Made(made) => {
                     let folder = root.machine().path(&made);
+                    if let Some(origin) = origin {
+                        OpenProjects::worktree_told(&folder, origin.worktree_of, cx);
+                    }
                     trusted_projects::worktree_made(&folder, chosen.is_own, cx);
                     crate::open_or_activate(folder, cx);
                 }

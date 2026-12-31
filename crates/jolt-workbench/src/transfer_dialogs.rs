@@ -106,7 +106,7 @@ fn directory_field<V: 'static>(
 ) -> Entity<PathField> {
     let history = jolt_settings::recents::entries(root, recent).into_iter().map(SharedString::from).collect();
     let target = target.map(|path| path.display().to_string()).unwrap_or_default();
-    let field = cx.new(|cx| PathField::new(history, &target, MAX_PATH_LENGTH, "Open", hidden, cx));
+    let field = cx.new(|cx| PathField::new(history, &target, MAX_PATH_LENGTH, "Open", hidden, cx).near(root));
     cx.subscribe(&field, |_, _, _: &PathChanged, cx| cx.notify()).detach();
     field
 }

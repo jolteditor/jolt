@@ -143,8 +143,14 @@ impl Inspected {
         self.folders.get(folder)
     }
 
-    /// Has folders of one computer looked at in the place of those before.
-    pub fn ask<T: 'static>(this: &mut T, folders: Vec<MachinePathBuf>, inspected: fn(&mut T) -> &mut Self, cx: &mut Context<T>) {
+    /// Has folders of one computer looked at in the place of those before. `then` runs once they are.
+    pub fn ask<T: 'static>(
+        this: &mut T,
+        folders: Vec<MachinePathBuf>,
+        inspected: fn(&mut T) -> &mut Self,
+        then: fn(&mut T, &mut Context<T>),
+        cx: &mut Context<T>,
+    ) {
         let number = inspected(this).order.next();
         let machine = folders.first().map(|folder| folder.machine()).unwrap_or_default();
         let answer = workers::ask_on(&machine, InspectFolders { folders: workers::folders(&folders) }, cx);
@@ -152,6 +158,7 @@ impl Inspected {
             let inspected = inspected(this);
             if let Some(answer) = answer.filter(|_| inspected.order.is_current(number)) {
                 inspected.folders = folders.into_iter().zip(answer).collect();
+                then(this, cx);
                 cx.notify();
             }
         }));
