@@ -199,6 +199,18 @@ fn a_session_goes_on_after_its_connection_was_killed() {
 }
 
 #[test]
+fn a_session_ends_with_who_leaves() {
+    let test = TestServer::new("");
+    let (client, _) = client(&test);
+    assert_eq!(kinds_of(&client, &std::env::current_exe().unwrap()), Some(1));
+    let also = client.clone();
+    client.leave();
+    assert_eq!(kinds_of(&also, Path::new("/")), None);
+    // It would wait for another connection for hours.
+    wait_until("the worker ends", || !test.installed().join("socket").exists());
+}
+
+#[test]
 fn it_trusts_what_it_was_told() {
     let test = TestServer::new("");
     let folder = fs::canonicalize(test.folder.path()).unwrap().join("project");

@@ -169,6 +169,12 @@ async fn read_answers(incoming: Receiver<Message>, connection: &Weak<Mutex<Conne
 }
 
 impl Client {
+    /// Nothing is asked any more, not by its clones either. The worker hears it and ends the session, where it would wait for another
+    /// connection otherwise.
+    pub fn leave(&self) {
+        lock(&self.connection).outgoing.close();
+    }
+
     /// Asks through `pipe`, and if that ends through the next one of `later`, whose worker has forgotten what it was asked before. Gives
     /// also the task that reads the answers, which has to run for as long as there is a client.
     pub fn new(pipe: Pipe, later: Receiver<Pipe>) -> (Self, impl Future<Output = ()> + Send + 'static) {

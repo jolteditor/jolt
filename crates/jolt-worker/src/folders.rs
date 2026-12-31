@@ -10,7 +10,7 @@ use jolt_protocol::{
     RefreshFolders, Updates, WatchDiskChanges, WatchFolders, WorkerPath,
 };
 
-use crate::disk_changes::{self, Watching};
+use crate::disk_changes::{self, LeftOut, Watching};
 use crate::exclusions::{self, Exclusions};
 use crate::{module_files, path_buf, path_bufs};
 
@@ -84,6 +84,7 @@ impl Projects {
     pub fn watch_folders(&self, request: WatchFolders, updates: Updates<Vec<FolderListing>>) {
         let WatchFolders { project, folders, options } = request;
         self.watch(&path_buf(&project), |project, watches, watching| {
+            watching.show(path_bufs(&folders));
             updates.on_end(move || watching.look_who_watches());
             let listings: Vec<_> = path_bufs(&folders).iter().map(|folder| project.read(folder, &options)).collect();
             let folders = path_bufs(&folders).into_iter().zip(listings.iter().map(|listing| listing.version)).collect();
@@ -119,7 +120,14 @@ impl Projects {
             let start = || {
                 let (project, projects) = (project.clone(), self.open.clone());
                 match self.changes_on_disk {
-                    ChangesOnDisk::Told => disk_changes::watch(root.to_owned(), move |changes| project.tell(changes, &projects)),
+                    ChangesOnDisk::Told => {
+                        let of = project.clone();
+                        disk_changes::watch(
+                            root.to_owned(),
+                            move |is_changed| of.left_out(is_changed),
+                            move |changes| project.tell(changes, &projects),
+                        )
+                    }
                     ChangesOnDisk::Ignored => Watching::nothing(),
                 }
             };
@@ -173,6 +181,22 @@ impl Project {
         let exclusions = Arc::new(read_exclusions(&self.root, defaults.to_vec()));
         known.insert(defaults.to_vec(), exclusions.clone());
         exclusions
+    }
+
+    /// What needs no watches ([`disk_changes::watch`]): what everybody who watches takes for excluded.
+    fn left_out(&self, is_changed: bool) -> LeftOut {
+        // Who starts to watch says what is excluded before this goes on.
+        let watches = lock(&self.watches);
+        if is_changed {
+            lock(&self.exclusions).clear();
+        }
+        let of_folders = watches.of_folders.iter().map(|watch| &watch.options.default_exclusions);
+        let defaults: HashSet<_> = of_folders.chain(watches.of_changes.iter().map(|(defaults, _)| defaults)).collect();
+        let all: Vec<_> = defaults.into_iter().map(|defaults| self.exclusions(defaults)).collect();
+        Box::new(move |folder| {
+            let is_left_out = |exclusions: &Arc<Exclusions>| exclusions.is_in_worktree(folder) || exclusions.is_excluded(folder, true);
+            !all.is_empty() && all.iter().all(is_left_out)
+        })
     }
 
     /// Reads a folder. Its version stays if it has what it had.
@@ -240,6 +264,11 @@ impl Project {
     }
 }
 
+/// Whether the file says what the project at `root` excludes.
+pub fn is_rule(path: &Path, root: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == exclusions::FILE_NAME) || module_files::is_one(path, root)
+}
+
 /// Which folders have to be read again after changes.
 struct Changed {
     /// Whether the project may exclude something else.
@@ -255,9 +284,7 @@ struct Changed {
 impl Changed {
     fn of(changes: &DiskChanges, root: &Path) -> Self {
         let paths: HashSet<_> = changes.files.iter().map(|file| path_buf(&file.path)).collect();
-        let is_rule =
-            |path: &PathBuf| path.file_name().is_some_and(|name| name == exclusions::FILE_NAME) || module_files::is_one(path, root);
-        let exclusions = changes.git_worktrees || paths.iter().any(is_rule);
+        let exclusions = changes.git_worktrees || paths.iter().any(|path| is_rule(path, root));
         // The system has lost some changes.
         let is_lost = |file: &DiskChange| file.kind == DiskChangeKind::Changed && path_buf(&file.path) == root;
         let everything = exclusions || changes.files.iter().any(is_lost);

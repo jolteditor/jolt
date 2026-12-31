@@ -14,6 +14,8 @@ use jolt_protocol::{DiskChange, DiskChangeKind, DiskChanges, WorkerPath};
 use notify::event::{EventKind, ModifyKind};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
 
+use crate::watched_folders::WatchedFolders;
+
 /// The refresh requests' `debounce`: how long nothing must change before what did is told.
 const QUIET: Duration = Duration::from_millis(300);
 /// The longest wait while files keep changing.
@@ -24,6 +26,8 @@ enum Event {
     Seen(PathBuf, bool),
     /// Somebody doesn't want to know any more.
     LookWhoWatches,
+    /// Folders are shown, which may be left out otherwise.
+    Shown(Vec<PathBuf>),
 }
 
 /// Has the thread that watches a folder look whether anybody still does.
@@ -39,30 +43,106 @@ impl Watching {
         // It may have ended.
         drop(self.0.send(Event::LookWhoWatches));
     }
+
+    /// Tells changes in these folders too, if they are excluded.
+    pub fn show(&self, folders: Vec<PathBuf>) {
+        drop(self.0.send(Event::Shown(folders)));
+    }
+}
+
+/// Which folders of a project aren't watched where each folder takes a watch, unless they are shown.
+pub type LeftOut = Box<dyn Fn(&Path) -> bool>;
+
+/// What watches a project.
+enum Watched {
+    /// The system watches whole trees. The watches end with this.
+    Trees {
+        _watcher: Option<RecommendedWatcher>,
+    },
+    Folders(WatchedFolders),
 }
 
 /// Watches the project at `root`. `tell` gets what changed, or nothing after [`Watching::look_who_watches`], and says whether
-/// anybody still watches. This ends once nobody does.
-pub fn watch(root: PathBuf, tell: impl Fn(Option<DiskChanges>) -> bool + Send + 'static) -> Watching {
+/// anybody still watches. This ends once nobody does. `left_out` gets whether what is excluded may have changed.
+pub fn watch(
+    root: PathBuf,
+    left_out: impl Fn(bool) -> LeftOut + Send + 'static,
+    tell: impl Fn(Option<DiskChanges>) -> bool + Send + 'static,
+) -> Watching {
     let (sender, events) = channel();
     let seen = sender.clone();
     let run = move || {
         // The events have the folder's real path.
         let real = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
         let git = GitFolders::of(&real);
-        // Starting takes a while on Linux, which watches each folder.
+        let in_project = |path: &Path| path.strip_prefix(&real).map_or(path.to_owned(), |inside| root.join(inside));
+        let without = |left_out: LeftOut| {
+            let (git, in_project) = (git.clone(), &in_project);
+            move |folder: &Path| match in_git(folder, git.as_ref()) {
+                Some((inside, _)) => is_noisy(inside),
+                None => left_out(&in_project(folder)),
+            }
+        };
+        let everything = |watched: &mut WatchedFolders| {
+            // Starting takes a while, as each folder has a watch.
+            let is_left_out = without(left_out(false));
+            for tree in std::iter::once(real.as_path()).chain(git.iter().flat_map(|git| git.outside(&real))) {
+                watched.add_tree(tree, &is_left_out, &mut |_| {});
+            }
+        };
         let watcher = watcher(&real, git.clone(), seen);
-        if let Err(error) = &watcher {
-            log::warn!("cannot watch the project's files: {error}");
-        }
-        while let Ok(event) = events.recv() {
-            let changes = match event {
-                Event::Seen(path, is_new) => changes(batch(path, is_new, &events), &root, &real, git.as_ref()),
-                Event::LookWhoWatches => DiskChanges::default(),
+        let mut watched = if cfg!(target_os = "linux") {
+            let mut watched = WatchedFolders::new(&real, watcher.map(|watcher| Box::new(watcher) as _));
+            everything(&mut watched);
+            Watched::Folders(watched)
+        } else {
+            let watcher = watcher.and_then(|watcher| trees(watcher, &real, git.as_ref()));
+            if let Err(error) = &watcher {
+                log::warn!("cannot watch the project's files: {error}");
+            }
+            Watched::Trees { _watcher: watcher.ok() }
+        };
+        loop {
+            let next_look = if let Watched::Folders(folders) = &watched { folders.next_look() } else { None };
+            let event = match next_look {
+                None => events.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(at) => events.recv_timeout(at.saturating_duration_since(Instant::now())),
             };
+            let mut shown = Vec::new();
+            let mut seen = match event {
+                Ok(Event::Seen(path, is_new)) => batch(path, is_new, &events, &mut shown),
+                Ok(Event::LookWhoWatches) => BTreeMap::new(),
+                Ok(Event::Shown(folders)) => {
+                    shown = folders;
+                    BTreeMap::new()
+                }
+                Err(RecvTimeoutError::Timeout) => match &mut watched {
+                    Watched::Folders(folders) => folders.look(),
+                    Watched::Trees { .. } => BTreeMap::new(),
+                },
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
+            let is_rule = |path: &PathBuf| *path == real || crate::folders::is_rule(&in_project(path), &root);
+            // Some changes were lost, or something else is excluded now.
+            let has_other_rules = seen.keys().any(is_rule);
+            if let Watched::Folders(folders) = &mut watched {
+                // The system has the folders' real paths.
+                shown.iter().for_each(|folder| _ = std::fs::canonicalize(folder).is_ok_and(|folder| folders.add(&folder)));
+                if !seen.is_empty() {
+                    let has_other_worktrees = seen.keys().any(|path| git_part(path, git.as_ref()) == Some(GitPart::Worktrees));
+                    folders.follow(&mut seen, &without(left_out(has_other_rules || has_other_worktrees)));
+                }
+            }
+            seen.retain(|path, _| git_part(path, git.as_ref()) != Some(GitPart::Noise));
+            let changes = changes(seen, &root, &real, git.as_ref());
             // Somebody may have ended watching while the changes were collected.
             if !tell(Some(changes).filter(|changes| !changes.is_empty())) {
                 break;
+            }
+            if let Watched::Folders(folders) = &mut watched
+                && has_other_rules
+            {
+                everything(folders);
             }
         }
     };
@@ -73,7 +153,7 @@ pub fn watch(root: PathBuf, tell: impl Fn(Option<DiskChanges>) -> bool + Send + 
 }
 
 /// What changes from the first event on until nothing does for a moment.
-fn batch(path: PathBuf, is_new: bool, events: &Receiver<Event>) -> BTreeMap<PathBuf, bool> {
+fn batch(path: PathBuf, is_new: bool, events: &Receiver<Event>, shown: &mut Vec<PathBuf>) -> BTreeMap<PathBuf, bool> {
     let mut batch = BTreeMap::from([(path, is_new)]);
     let start = Instant::now();
     let mut quiet_from = start;
@@ -85,6 +165,7 @@ fn batch(path: PathBuf, is_new: bool, events: &Receiver<Event>) -> BTreeMap<Path
                 quiet_from = Instant::now();
             }
             Ok(Event::LookWhoWatches) => {}
+            Ok(Event::Shown(folders)) => shown.extend(folders),
             Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return batch,
         }
     }
@@ -127,18 +208,27 @@ enum GitPart {
     Noise,
 }
 
-/// What `path` is to git, unless it is one of the project's files.
-fn git_part(path: &Path, folders: Option<&GitFolders>) -> Option<GitPart> {
-    // Whose it is: a worktree's folder is in the shared one.
+/// Where in a folder of git `path` is, if it is in one, and whether that is the folder of what is checked out in the project's.
+fn in_git<'a>(path: &'a Path, folders: Option<&GitFolders>) -> Option<(&'a Path, bool)> {
+    // A worktree's folder is in the shared one.
     let own = folders.and_then(|folders| path.strip_prefix(&folders.own).ok());
     let shared = || folders.and_then(|folders| path.strip_prefix(&folders.shared).ok());
-    let (inside, is_own) = match own {
-        Some(inside) => (inside, true),
-        None => match shared() {
-            Some(inside) => (inside, false),
-            None => (in_git_folder(path)?, true),
-        },
-    };
+    match own {
+        Some(inside) => Some((inside, true)),
+        None => shared().map(|inside| (inside, false)).or_else(|| Some((in_git_folder(path)?, true))),
+    }
+}
+
+/// Whether a folder at `inside` git's has only what says nothing of the repository's state, also in the repositories of submodules.
+fn is_noisy(inside: &Path) -> bool {
+    let mut names = inside.components().map(|part| part.as_os_str().to_string_lossy());
+    // A branch can have any name.
+    names.by_ref().take_while(|name| name != "refs").any(|name| matches!(name.as_ref(), "objects" | "logs" | "hooks" | "lfs"))
+}
+
+/// What `path` is to git, unless it is one of the project's files.
+fn git_part(path: &Path, folders: Option<&GitFolders>) -> Option<GitPart> {
+    let (inside, is_own) = in_git(path, folders)?;
     let names: Vec<_> = inside.components().map(|part| part.as_os_str().to_string_lossy()).collect();
     let names: Vec<_> = names.iter().map(|name| name.as_ref()).collect();
     let is_lock = inside.extension().is_some_and(|extension| extension == "lock");
@@ -159,8 +249,7 @@ fn git_part(path: &Path, folders: Option<&GitFolders>) -> Option<GitPart> {
 
 fn watcher(root: &Path, git: Option<GitFolders>, seen: Sender<Event>) -> notify::Result<RecommendedWatcher> {
     let folder = root.to_owned();
-    let folders = git.clone();
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+    notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         let event = match event {
             Ok(event) => event,
             Err(error) => return log::warn!("while watching the project's files: {error}"),
@@ -171,10 +260,14 @@ fn watcher(root: &Path, git: Option<GitFolders>, seen: Sender<Event>) -> notify:
         }
         let is_new = matches!(event.kind, EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_)));
         if !matches!(event.kind, EventKind::Access(_)) {
-            let news = event.paths.into_iter().filter(|path| git_part(path, folders.as_ref()) != Some(GitPart::Noise));
+            let news = event.paths.into_iter().filter(|path| git_part(path, git.as_ref()) != Some(GitPart::Noise));
             news.for_each(|path| drop(seen.send(Event::Seen(path, is_new))));
         }
-    })?;
+    })
+}
+
+/// Has the project and git's files watched with all that is in them.
+fn trees(mut watcher: RecommendedWatcher, root: &Path, git: Option<&GitFolders>) -> notify::Result<RecommendedWatcher> {
     watcher.watch(root, RecursiveMode::Recursive)?;
     for folder in git.iter().flat_map(|git| git.outside(root)) {
         if let Err(error) = watcher.watch(folder, RecursiveMode::Recursive) {
@@ -236,7 +329,11 @@ mod tests {
         write("app/.git/worktrees/side/commondir", "../..\n");
         write("side/.git", "gitdir: ../app/.git/worktrees/side\n");
         let (told, heard) = std::sync::mpsc::channel();
-        let _watching = watch(folder.join("side"), move |changes| changes.is_none_or(|changes| told.send(changes.git_repository).is_ok()));
+        let _watching = watch(
+            folder.join("side"),
+            |_| Box::new(|_| false),
+            move |changes| changes.is_none_or(|changes| told.send(changes.git_repository).is_ok()),
+        );
         let start = Instant::now();
         // Watching begins after a while, and what changed just before may still come.
         while !heard.recv_timeout(Duration::from_millis(500)).unwrap_or_default() {
@@ -253,6 +350,51 @@ mod tests {
         for news in ["/p/.git/HEAD", "/p/.git/index", "/p/.git/refs/heads/main", "/p/.git/MERGE_HEAD", "/p/Cargo.lock", "/p/.gitignore"] {
             assert_ne!(git_part(Path::new(news), None), Some(GitPart::Noise), "{news}");
         }
+    }
+
+    #[test]
+    fn git_has_folders_that_say_nothing() {
+        for noisy in ["objects", "objects/ab", "logs/refs", "worktrees/a/logs", "modules/lib/objects/ab", "lfs"] {
+            assert!(is_noisy(Path::new(noisy)), "{noisy}");
+        }
+        for news in ["", "refs", "refs/heads/objects", "refs/heads/logs/a", "worktrees/a", "modules/lib", "rebase-merge", "info"] {
+            assert!(!is_noisy(Path::new(news)), "{news}");
+        }
+    }
+
+    #[test]
+    fn hears_of_new_folders_and_of_shown_ones() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let folder = dunce::canonicalize(folder.path()).expect("its path");
+        std::fs::create_dir_all(folder.join("target/debug")).expect("it is made");
+        std::fs::create_dir_all(folder.join("src")).expect("it is made");
+        let (told, heard) = channel();
+        let left_out = |_| Box::new(|folder: &Path| folder.ends_with("target")) as LeftOut;
+        let watching = watch(folder.clone(), left_out, move |changes| changes.is_none_or(|changes| told.send(changes.files).is_ok()));
+        let start = Instant::now();
+        // Until `path` was told, which may have been written before the folder was watched.
+        let hear = |path: &Path| {
+            let is_it = |change: &DiskChange| change.path == WorkerPath::of_this_computer(path);
+            for number in 0.. {
+                std::fs::write(path, number.to_string()).expect("it is written");
+                if heard.recv_timeout(Duration::from_millis(500)).is_ok_and(|files| files.iter().any(is_it)) {
+                    return;
+                }
+                assert!(start.elapsed() < Duration::from_secs(20), "nothing was told of {}", path.display());
+            }
+        };
+        hear(&folder.join("src/a"));
+        // Each file of a new folder is told, also what is there before the folder can be watched.
+        std::fs::create_dir_all(folder.join("src/new/er")).expect("it is made");
+        std::fs::write(folder.join("src/new/er/b"), "").expect("it is written");
+        let mut files = Vec::new();
+        while !files.iter().any(|change: &DiskChange| change.path == WorkerPath::of_this_computer(&folder.join("src/new/er/b"))) {
+            assert!(start.elapsed() < Duration::from_secs(20), "nothing was told of the new folder: {files:?}");
+            files.extend(heard.recv_timeout(Duration::from_secs(1)).unwrap_or_default());
+        }
+        hear(&folder.join("src/new/er/b"));
+        watching.show(vec![folder.join("target/debug")]);
+        hear(&folder.join("target/debug/c"));
     }
 
     #[test]

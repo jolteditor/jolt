@@ -2113,6 +2113,8 @@ says how it works below that. The servers are Linux on x64 and arm64.
     and Edit Connection….
 - **Missing:**
   - Dropping files on a server's project from Finder, and dragging its files out.
+  - On a Linux server, a file that is open in the editor from an excluded folder, which the Project view doesn't show, is only read
+    again when the window comes to the front.
   - Path completion in Jolt on Windows uses `\` for a server's paths too.
   - Scratch files of a server, and moving projects between groups of different machines.
   - Renaming a server, as its name is part of the paths of its projects.
@@ -2122,7 +2124,9 @@ says how it works below that. The servers are Linux on x64 and arm64.
   - Projects on Windows and macOS servers.
 - **Checked on screen:** all of the above in dark, and the list, the banner and the folder dialog in light, with an Ubuntu 26.04 server on arm64 over SSH with a key, and with connections that
   `ssh` refuses or that drop.
-- **Not checked:** passwords and codes with a real server, the UI on Windows and Linux, and other language servers than
+- **Checked with the server:** its network gone for 28 seconds and the server asleep for 40, both without a restart of the session or
+  rust-analyzer; the system's limit of watches reached.
+- **Not checked:** passwords and codes with a real server, sleep of this computer, the UI on Windows and Linux, and other language servers than
   rust-analyzer on a server.
 
 #### Clone Repository

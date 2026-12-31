@@ -340,8 +340,7 @@ session, each sends what the other is missing. VS Code does this too, and most o
 | Jolt updates | Go on | Start again | Open again |
 | The server restarts | End, and Jolt says so | Start again | Are read again |
 
-While disconnected, open files can be read. Other files can't be opened, and search is disabled. Jolt doesn't show yet that a
-connection is lost, and doesn't make files read-only. This comes with the states of a server in step 4.
+While disconnected, open files can be read. Other files can't be opened, and search finds nothing.
 
 ## SSH
 
@@ -377,8 +376,8 @@ machine that has an open project (`jolt-workbench/src/workers.rs`). Servers are 
 
 - **The folder of a worker** is `~/.jolt/workers/HASH`, which only the user can open. It has the program, its log and its socket.
 - **The worker has the environment of the user's login shell**, as Jolt has on macOS. `ssh` starts programs with hardly any variables.
-- **It ends a minute after its last session.** A session lasts up to three hours without a connection, see
-  [Connections that drop](#connections-that-drop).
+- **It ends a minute or two after its last session.** A session lasts up to three hours without a connection, see
+  [Connections that drop](#connections-that-drop). When Jolt quits or disconnects, it says so, and the session ends at once.
 - **Workers that weren't started for 30 days are deleted** when another one starts.
 - **No folder is trusted until Jolt says so.** Jolt tells each worker which folders of its machine are trusted (`TrustFolders`), before
   anything else, after every change and again after a new session. The worker decides with it, also for worktrees. A folder is
@@ -518,9 +517,10 @@ The nine compiled plugins are about 2 MB. What running them adds to the worker i
 
 ## What to watch out for
 
-- **File watching on Linux** needs a watch for each folder, and the system limits them. Ignored folders such as `target` are
-  left out. If the limit is reached, or the folder is on a network drive, which reports no changes, the worker looks for
-  changes at intervals.
+- **File watching on Linux** needs a watch for each folder, and the system limits them (`watched_folders.rs`). Excluded folders such as
+  `target`, other worktrees and Git's objects have no watch, unless the Project view shows them: Jolt's own source takes 700 instead
+  of 6,000. Without a watch, because the limit is reached or because other computers can change a network drive, the worker looks at a
+  folder every 5 seconds, or less often if looking takes long.
 - **Large projects:** ignored folders are listed only when they are expanded.
 - **Features that belong to the user's computer:** Open In, Reveal in Finder, dropping files from Finder, and the clipboard.
   Each needs an answer for remote projects: copy the files, or leave the item out.

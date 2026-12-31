@@ -105,6 +105,8 @@ pub struct Stop(Arc<Mutex<Stopping>>);
 #[derive(Default)]
 struct Stopping {
     is_stopped: bool,
+    /// Whether all that was said through the connection is on its way.
+    has_sent_all: bool,
     ssh: Option<Arc<Mutex<Child>>>,
 }
 
@@ -120,8 +122,20 @@ impl Stop {
         }
     }
 
+    /// Leaves the connection the time to say goodbye.
+    fn stop_soon(self) {
+        thread::spawn(move || {
+            thread::sleep(2 * SAYS_GOODBYE);
+            self.stop();
+        });
+    }
+
     pub fn is_stopped(&self) -> bool {
         lock(&self.0).is_stopped
+    }
+
+    fn has_sent_all(&self) -> bool {
+        lock(&self.0).has_sent_all
     }
 }
 
@@ -204,7 +218,7 @@ impl Connector {
             // What was read too much is the first of the messages.
             Ok(()) => {
                 let ssh = output.get_ref().ssh.clone();
-                Ok(jolt_protocol::over(output, Input { to_server: Some(to_server), ssh }))
+                Ok(jolt_protocol::over(output, Input { to_server: Some(to_server), ssh, stop: stop.clone() }))
             }
             Err(_) if stop.is_stopped() => Err(Failure::Stopped),
             Err(Some(failure)) => Err(failure),
@@ -277,6 +291,7 @@ impl Drop for Output {
 struct Input {
     to_server: Option<std::process::ChildStdin>,
     ssh: Arc<Mutex<Child>>,
+    stop: Stop,
 }
 
 impl io::Write for Input {
@@ -292,6 +307,7 @@ impl io::Write for Input {
 impl Drop for Input {
     fn drop(&mut self) {
         self.to_server = None;
+        lock(&self.stop.0).has_sent_all = true;
         let until = Instant::now() + SAYS_GOODBYE;
         while Instant::now() < until {
             // `Output` has it end once the server has closed the connection.

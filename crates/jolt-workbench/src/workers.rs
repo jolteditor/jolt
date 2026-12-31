@@ -169,6 +169,23 @@ fn no_answer(error: impl std::fmt::Display) -> Error {
 fn client(machine: &Machine, cx: &mut App) -> Client {
     if !cx.has_global::<Workers>() {
         cx.set_global(Workers::default());
+        cx.on_app_quit(|cx| {
+            let link =
+                |worker: &Worker| if let Host::Server(link) = &worker.host { Some((worker.client.clone(), link.clone())) } else { None };
+            let links: Vec<_> = cx.try_global::<Workers>().into_iter().flat_map(|workers| workers.0.values().filter_map(link)).collect();
+            let timers = cx.background_executor().clone();
+            async move {
+                // Everything else has said by now what it wants to. A server keeps a session for hours that it hears nothing more of.
+                for (client, link) in &links {
+                    client.leave();
+                    link.close();
+                }
+                while !links.iter().all(|(_, link)| link.has_sent_all()) {
+                    timers.timer(Duration::from_millis(5)).await;
+                }
+            }
+        })
+        .detach();
         jolt_ui::files::set(Arc::new(crate::files::OfWorkers), cx);
         cx.set_global(jolt_ui::browse_field::ServerChooser(crate::open_folder_dialog::choose));
         cx.observe_global::<TrustChanged>(|cx| {
@@ -247,9 +264,10 @@ fn link(machine: &Machine, cx: &App) -> Option<Arc<Link<WorkerClock>>> {
     }
 }
 
-/// Ends the connection to a server, whose projects are closed. What runs there goes on.
+/// Ends the connection to a server, whose projects are closed.
 pub(crate) fn disconnect(machine: &Machine, cx: &mut App) {
     let (Machine::Server(name), Some(link)) = (machine, link(machine, cx)) else { return };
+    cx.global::<Workers>().0[machine].client.leave();
     link.close();
     ANYWHERE.with_borrow_mut(|clients| clients.remove(machine));
     cx.global_mut::<Workers>().0.remove(machine);

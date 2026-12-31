@@ -25,6 +25,7 @@ mod search;
 mod trash;
 mod trust;
 mod unsaved;
+mod watched_folders;
 mod worktrees;
 
 use exclusions::Cancel;

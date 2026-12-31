@@ -132,11 +132,15 @@ impl Log {
 }
 
 impl log::Log for Log {
-    fn enabled(&self, _: &log::Metadata) -> bool {
-        true
+    fn enabled(&self, of: &log::Metadata) -> bool {
+        // It has a line for each folder that is deleted.
+        !of.target().starts_with("notify") || of.level() <= log::Level::Warn
     }
 
     fn log(&self, record: &log::Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
         let seconds = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
         let line = format!("{seconds} {} {}: {}\n", record.level(), record.target(), record.args());
         if self.size.fetch_add(line.len() as u64, Ordering::Relaxed) > LARGEST_LOG {

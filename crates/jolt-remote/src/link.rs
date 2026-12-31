@@ -43,6 +43,8 @@ pub struct Link<C> {
 #[derive(Default)]
 struct Now {
     was_connected: bool,
+    /// Whether the last attempt made a connection.
+    is_connected: bool,
     is_closed: bool,
     /// Stops the attempt that is made, or ends the connection.
     stop: Option<Stop>,
@@ -77,7 +79,10 @@ impl<C: Clock + Clone> Link<C> {
             };
             let failure = match self.clone().attempt(again).await {
                 Ok(pipe) => {
-                    lock(&self.now).was_connected = true;
+                    {
+                        let mut now = lock(&self.now);
+                        (now.was_connected, now.is_connected) = (true, true);
+                    }
                     self.listener.changed(State::Connected);
                     return Some(pipe);
                 }
@@ -116,17 +121,26 @@ impl<C: Clock + Clone> Link<C> {
         }
     }
 
-    /// Ends the connection, or the attempt that is made, for good.
+    /// Ends the connection, or the attempt that is made, for good. Who uses the connection has left it before
+    /// ([`jolt_protocol::Client::leave`]), and what was said until then still goes to the server.
     pub fn close(&self) {
-        let stop = {
+        let (stop, is_connected) = {
             let mut now = lock(&self.now);
             now.is_closed = true;
             now.wake = None;
-            now.stop.take()
+            (now.stop.clone(), now.is_connected)
         };
-        if let Some(stop) = stop {
-            stop.stop();
+        match stop {
+            Some(stop) if is_connected => stop.stop_soon(),
+            Some(stop) => stop.stop(),
+            None => {}
         }
+    }
+
+    /// Whether nothing is left to send after [`Self::close`]. The `ssh` that has it goes on if Jolt ends now.
+    pub fn has_sent_all(&self) -> bool {
+        let now = lock(&self.now);
+        !now.is_connected || now.stop.as_ref().is_none_or(Stop::has_sent_all)
     }
 
     async fn attempt(self: Arc<Self>, again: bool) -> Result<Pipe, Failure> {
@@ -137,6 +151,7 @@ impl<C: Clock + Clone> Link<C> {
             if now.is_closed {
                 return Err(Failure::Stopped);
             }
+            now.is_connected = false;
             now.stop = Some(stop.clone());
         }
         let server = lock(&self.server).clone();
