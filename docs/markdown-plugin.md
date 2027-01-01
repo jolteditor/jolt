@@ -75,3 +75,89 @@ and project access rules. Introducing persistent worker instances is a separate 
 
 Persistent state is a cache. Preferences, undo history, file contents, layout and other durable state
 remain with Jolt. Plugin state must be reconstructible from a fresh snapshot and current settings.
+
+## Allocation, return values and cleanup
+
+Plugins hand back **values**. Each side frees its own allocations. A result that must outlive a call
+is an owned host value or an explicitly managed resource. No raw address crosses the public interface.
+
+| Data | Ownership and lifetime |
+|---|---|
+| Source text and undo history | The client holds the authoritative snapshot. A call borrows access to a particular revision. |
+| Input strings, records and lists | Generated bindings lower arguments into guest memory as needed. Guest code follows the generated Rust ownership rules. |
+| Returned edits, strings and UI descriptions | Wasmtime lifts them into owned host values. The guest's generated post-return code releases temporary guest result storage. Jolt drops its copy when finished. |
+| Guest parse trees, indexes and scratch buffers | The plugin owns them across calls. Evict on document close, replacement or cache pressure. Bound total retained bytes per instance. |
+| Host resources | Use borrowed WIT resources for call-scoped access. If an owned resource becomes necessary, give it an explicit drop path backed by the store's resource table and revoke it on teardown. |
+| Native views, images, subscriptions and pending work | Jolt owns these. Closing a view or invalidating a contribution releases its resources independently of guest cooperation. |
+
+For example, Toggle Bold borrows a snapshot and returns edits plus the proposed selections. Jolt receives
+owned strings and ranges, validates the result and applies it in one undoable command. No guest allocation
+needs to live until Undo. The plugin cannot retain a borrowed snapshot after the call. A cache may retain
+derived data keyed by an opaque document ID and revision, subject to its budget.
+
+### What the bindings already do
+
+Jolt pins Wasmtime 52.0.0 in `Cargo.lock` and the plugin workspace pins wit-bindgen 0.64.1.
+For a typed component call, Wasmtime invokes the canonical ABI post-return hook automatically when
+present. Its old explicit `post_return` method is a deprecated no-op. The guest bindings generate cleanup
+for results that need it. See Wasmtime's `src/runtime/component/func/typed.rs` and wit-bindgen-rust's
+`src/interface.rs` and `src/bindgen.rs` at those versions. Recheck this when changing bindings.
+
+Do not add a second plugin `free` export or have Jolt free guest pointers. A normal WIT error result
+uses the same ownership rules as success. A trap can interrupt cleanup, so discard the store on failure.
+
+### Keeping memory bounded
+
+Freeing a guest allocation makes space reusable by the guest allocator. Linear memory can stay at its
+high-water mark. Dropping the store releases the instance's memory to the runtime. Process RSS alone
+cannot distinguish a reusable allocation from a leak.
+
+- Bound linear memory and tables per store, plus host resource counts, snapshot lifetimes, queued work
+  and total cache bytes. The current 64 MiB worker limit is a starting point for measurement.
+- Limit text reads, edits, result sizes and nesting. Use bounded batches where a large result could
+  allocate too much on the host before validation. Charge host allocations independently of guest fuel.
+- Measure cold and warm calls, guest pages, live allocations in a test guest, host handles and retained
+  host bytes. Repeat equal-sized calls until usage stabilises. Check repeated open and close, large then
+  small documents, returned lists of strings, cancellation, traps and store recreation.
+- Recycle an oversized idle store when useful. Evict caches first. Notify plugins of normal close for
+  cleanup, but never depend on a guest destructor running after a fault.
+
+## Moving today's editor support
+
+| Area and current source | Plugin contribution | Platform responsibility |
+|---|---|---|
+| `jolt-text/src/file_types.rs`, `jolt-workbench/src/file_type.rs` | Extensions, display name and icon | File type lookup, opening and associations |
+| `jolt-syntax/src/language.rs`, Markdown and inline queries | Grammar IDs, queries, fence languages and language-specific rules | Native incremental tree-sitter execution and highlighting of injected languages |
+| Syntax scopes, folding, crumbs, paths and editor backdrops | Heading structure, ranges, link targets, quote and fence styles | Folding UI, hit testing, navigation, file lookup and painting |
+| `markdown_blocks.rs`, `smart_keys/markdown*.rs`, `editor/smart_typing.rs` | Lists, quotes, numbering, indentation, pairing, table navigation and paste rules | Input routing, composing text, multi-caret editing, transaction and undo |
+| `markdown_styling/`, `editor/markdown_toolbar.rs`, `markdown_actions.xml` | Formatting commands, active states, heading and list choices, visibility and shortcuts | Keymap resolution, toolbar positioning, native menus, focus and tooltips |
+| `editor/on_save.rs`, paste, joining, templates and path suggestions | Preserve hard breaks, determine context and propose edits or completions | Save policy, access checks, clipboard handling and asynchronous project services |
+| `jolt-settings`, `jolt-theme`, `jolt-ui/src/advanced_settings.rs` | Settings descriptors, defaults, messages, samples and colour keys | Native controls, storage, migration and theme lookup |
+
+Register the existing compiled grammars by ID first. Loading arbitrary grammar binaries is out of scope.
+Keep platform Markdown consumers such as LSP documentation and release notes working outside a project.
+They can use the required plugin for parsing through a client-local session if we consolidate readers later.
+Avoid making presentation of basic application UI depend on a healthy project instance.
+
+### The contract to prove first
+
+Start with Bold and Italic. Keep the WIT vocabulary small enough to exercise with real actions.
+
+1. The host resolves the keymap context and supplies an opaque document ID, revision, selection set,
+   settings and a borrowed snapshot. Use half-open UTF-8 byte ranges in the contract, checked for valid
+   boundaries. Convert at the adapter to the editor's character offsets. Preserve selection direction.
+2. The plugin returns enabled and checked states for a batch of actions. A disabled shortcut falls through
+   to its next binding. For example, Command-B in link text can still go to the declaration.
+3. A handler returns pass, handled without edits, or one proposed transaction. Bundle relevant lines with
+   hot calls and offer bounded range reads for additional context. Avoid copying the whole file per key.
+4. Edits refer to the input revision. Returned selections refer to the resulting text. Reject stale,
+   overlapping, out-of-bounds or invalid results before mutation. Check write access and execute through
+   the editor's existing named command mechanism. On failure before commit, allow ordinary handling once.
+   After commit never retry input, even if a subsequent notification fails.
+5. Publish the new revision and invalidate affected caches. A revision gap requires resynchronisation.
+
+Keep host presentation native. A toolbar contribution describes ordered buttons, toggles, menus, groups
+and separators by ID. Jolt provides placement, live state, keyboard navigation and actual components.
+Settings use fields, choices and enablement rules. Add more general declarative UI only as features need
+it. No GPUI types, Rust trait objects, callbacks into a live editor, window coordinates or drawing trees
+belong in the editor contract.
