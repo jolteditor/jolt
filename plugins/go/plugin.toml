@@ -1,0 +1,6 @@
+id = "go"
+name = "Go"
+api = "0.1"
+
+[parts]
+worker = "jolt_plugin_go.wasm"

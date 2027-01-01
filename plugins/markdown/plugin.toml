@@ -1,0 +1,7 @@
+id = "markdown"
+name = "Markdown"
+api = "0.1"
+languages = ["markdown"]
+
+[parts]
+ui = "jolt_plugin_markdown.wasm"

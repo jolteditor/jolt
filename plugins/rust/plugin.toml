@@ -1,0 +1,6 @@
+id = "rust"
+name = "Rust"
+api = "0.1"
+
+[parts]
+worker = "jolt_plugin_rust.wasm"

@@ -1,0 +1,6 @@
+id = "python"
+name = "Python"
+api = "0.1"
+
+[parts]
+worker = "jolt_plugin_python.wasm"

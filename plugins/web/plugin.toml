@@ -1,0 +1,6 @@
+id = "web"
+name = "Web"
+api = "0.1"
+
+[parts]
+worker = "jolt_plugin_web.wasm"

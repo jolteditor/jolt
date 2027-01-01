@@ -1,0 +1,6 @@
+id = "typescript"
+name = "TypeScript"
+api = "0.1"
+
+[parts]
+worker = "jolt_plugin_typescript.wasm"

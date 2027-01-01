@@ -1,0 +1,6 @@
+id = "cpp"
+name = "C and C++"
+api = "0.1"
+
+[parts]
+worker = "jolt_plugin_cpp.wasm"

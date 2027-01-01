@@ -1,0 +1,6 @@
+id = "toml"
+name = "TOML"
+api = "0.1"
+
+[parts]
+worker = "jolt_plugin_toml.wasm"

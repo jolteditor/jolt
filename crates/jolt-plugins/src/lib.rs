@@ -139,6 +139,10 @@ mod tests {
     #[test]
     fn bundled_plugins_load() {
         assert_eq!(bundled().len(), BUNDLED.len());
+        assert_eq!(
+            bundled().iter().map(Plugin::name).collect::<Vec<_>>(),
+            ["cpp", "go", "python", "rust", "shell", "toml", "typescript", "web", "yaml"]
+        );
         let rust = bundled().iter().find(|plugin| plugin.name() == "rust").unwrap();
         let [server] = rust.servers() else { panic!("{:?}", rust.servers()) };
         assert_eq!(server.id, "rust-analyzer");

@@ -3617,8 +3617,11 @@ dependencies = [
  "anyhow",
  "jolt-env",
  "log",
+ "serde",
+ "toml 1.2.3+spec-1.1.0",
  "wasmtime",
  "wit-component",
+ "wit-parser",
 ]
 
 [[package]]

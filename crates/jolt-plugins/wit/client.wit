@@ -1,0 +1,8 @@
+package jolt:plugin;
+
+// The client has no worker imports. Adding a capability here also requires
+// implementing it on the client linker, independently of the worker linker.
+world client-plugin {
+  // Called once per instance. The host checks the identity against its bundle.
+  export initialize: func() -> string;
+}

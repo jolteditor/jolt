@@ -1,0 +1,6 @@
+id = "shell"
+name = "Shell"
+api = "0.1"
+
+[parts]
+worker = "jolt_plugin_shell.wasm"

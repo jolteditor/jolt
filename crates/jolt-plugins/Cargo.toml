@@ -14,6 +14,9 @@ log.workspace = true
 wasmtime = { version = "52", default-features = false, features = ["anyhow", "component-model", "runtime", "std"] }
 
 [build-dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+wit-parser = "0.264"
 # `all-arch`: Jolt may be built for another processor than this one.
 wasmtime = { version = "52", default-features = false, features = ["all-arch", "component-model", "cranelift", "runtime", "std"] }
 wit-component = "0.264"
