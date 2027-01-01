@@ -201,11 +201,10 @@ package manager can turn the check off in Settings, and `brew upgrade` and `wing
   which doesn't match there. With `auto_updates` it makes no difference: both update themselves.
 - **It has to be our own tap** (`jolteditor/homebrew-tap`). The official one takes only apps that
   [pass Gatekeeper](https://docs.brew.sh/Acceptable-Casks), which needs a paid certificate.
-- **Homebrew marks downloads as quarantined**, so the first launch needs the same approval as the
-  `.dmg`. After `brew upgrade` it carries the approval over only if the new version meets the old one's
-  signing requirement (`cask/upgrade.rb`, `quarantine_release_decision`). An ad-hoc signature's
-  requirement is the hash of that one build, so every upgrade would ask again. With
-  [our own certificate](#our-own-certificate-on-macos) the new version meets it.
+- **Both casks remove quarantine** from the app they install, including its contents. This skips
+  Gatekeeper's first-launch check for that app. Jolt uses [its own certificate](#our-own-certificate-on-macos)
+  and Apple hasn't notarized the builds. Once Apple notarizes a channel, remove its `postflight_steps`
+  and caveat, adjust the tap's install test and update the download page and tap README.
 
 ### winget
 
@@ -332,7 +331,7 @@ Updates (`CheckForUpdateAction.java`, `NoUpdatesDialog.java`) and the update's d
 
 Apple silicon runs no program without a signature. The free one, ad-hoc, holds no certificate, so macOS
 [can't tell that a new version is the same app](https://developer.apple.com/forums/thread/795739): it may
-ask again for access to folders such as Documents after each update, and for approval after `brew upgrade`.
+ask again for access to folders such as Documents after each update.
 
 So releases are signed with a certificate we make ourselves. It costs nothing, and an app's designated
 requirement, by which macOS knows it, is then the same for every version:
