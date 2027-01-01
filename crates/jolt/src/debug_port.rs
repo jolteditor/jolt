@@ -23,6 +23,8 @@
 //!   window's own.
 //! - `menu PATH`: writes the entries of the popup menus and list popups alive, newest first, as
 //!   the reference build's `menutree` writes a group's.
+//! - `pinch X Y DELTA`: magnify around a point by a fraction of the current scale.
+//! - `clipimage PATH`: write the image on the clipboard to a file.
 //! - `scroll X Y DX DY`: a precise (pixel) scroll at a point.
 //! - `key KEYSTROKE`: a key press such as `cmd-o` or `down`; `type TEXT`: types the text.
 //! - `capture PATH [X Y WIDTH HEIGHT]`: renders the current frame offscreen and saves it as a PNG, which works when
@@ -382,7 +384,7 @@ impl State {
         let result = window.update(cx, |_, window: &mut Window, cx: &mut App| -> Result<String, String> {
             // A popup may have opened or closed in a subscription after the previous command
             // drew. Refresh its hitboxes before the next event even with the display link stopped.
-            if matches!(command, "move" | "down" | "up" | "click" | "rclick" | "scroll" | "key" | "type" | "perform") {
+            if matches!(command, "move" | "down" | "up" | "click" | "rclick" | "scroll" | "pinch" | "key" | "type" | "perform") {
                 window.refresh();
                 window.draw(cx).clear(cx);
             }
@@ -455,6 +457,15 @@ impl State {
                     window.dispatch_event(PlatformInput::MouseDown(down), cx);
                     let up = MouseUpEvent { button: MouseButton::Right, position, modifiers, click_count: 1 };
                     window.dispatch_event(PlatformInput::MouseUp(up), cx);
+                }
+                "pinch" => {
+                    let event = gpui::PinchEvent {
+                        position: at()?,
+                        delta: number(2).filter(|v| v.is_finite()).ok_or("expected DELTA")?,
+                        modifiers: self.held,
+                        phase: TouchPhase::Moved,
+                    };
+                    window.dispatch_event(PlatformInput::Pinch(event), cx);
                 }
                 "scroll" => {
                     let position = at()?;
@@ -662,7 +673,18 @@ impl State {
                 // usages FILE: Show Usages at the caret with FILE's PATH|LINE|COLUMN|LENGTH places (from 0) as what
                 // a server found.
                 "usages" => return jolt_workbench::debug_usages(window, args.first().ok_or("expected FILE")?, cx),
-                // typing {"text": "a|b", "keys": "(\\n"}: types keys at the bar in a text and gives the text.
+                "clipimage" => {
+                    let item = jolt_ui::clipboard::item(cx).ok_or("clipboard is empty")?;
+                    let image = item
+                        .entries()
+                        .iter()
+                        .find_map(|entry| match entry {
+                            gpui::ClipboardEntry::Image(image) => Some(image),
+                            _ => None,
+                        })
+                        .ok_or("clipboard has no image")?;
+                    std::fs::write(args.first().ok_or("expected PATH")?, image.bytes()).map_err(|e| e.to_string())?;
+                }
                 // clipboard [JSON STRING]: from now on copies go to a clipboard of this instance only, which holds the
                 // text; cliplines: as copied with nothing selected.
                 "clipboard" | "cliplines" => {
@@ -706,6 +728,7 @@ impl State {
                     settings.line_stops = stops(line).ok_or("no such stops")?;
                     cx.set_global(settings);
                 }
+                // typing {"text": "a|b", "keys": "(\\n"}: types keys at the bar in a text and gives the text.
                 "typing" => {
                     let request: serde_json::Value = line
                         .split_once(' ')

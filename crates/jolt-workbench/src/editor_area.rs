@@ -51,6 +51,7 @@ mod files;
 mod floating;
 mod forced_wraps_banner;
 mod groups;
+pub(crate) mod image_viewer;
 pub(crate) mod indents;
 mod line_status;
 mod loading;
@@ -112,6 +113,7 @@ const DIFF_ICON: &str = "expui/vcs/diff.svg";
 
 enum TabContent {
     Editor(Entity<Editor>),
+    Image(Entity<image_viewer::ImageViewer>),
     /// A file that is being read.
     Loading(loading::Loading),
     /// A file the editor cannot show, and why.
@@ -237,6 +239,7 @@ struct EditorTab {
     pins: std::collections::BTreeSet<usize>,
     places: std::collections::BTreeMap<usize, usize>,
     mirrors: std::collections::BTreeMap<usize, TabContent>,
+    svg_layout: image_viewer::Layout,
     file: Option<storage::FileState>,
     preview: bool,
     path: MachinePathBuf,
@@ -287,6 +290,7 @@ impl EditorTab {
             pins: Default::default(),
             places: Default::default(),
             mirrors: Default::default(),
+            svg_layout: image_viewer::Layout::initial(&path),
             file: None,
             icon: file_icon_for(&path),
             name: name.into(),
@@ -1243,6 +1247,7 @@ impl EditorArea {
             Opened::TooLarge { size } => {
                 TabContent::Notice(format!("The file is too large to open in the editor ({:.1} MB)", size as f64 / (1024. * 1024.)).into())
             }
+            Opened::Image(bytes) => TabContent::Image(cx.new(|cx| image_viewer::ImageViewer::new(bytes, cx))),
             Opened::Binary => TabContent::Notice("The file is not text".into()),
             Opened::Error(error) => TabContent::Notice(format!("Cannot open the file: {error}").into()),
         }
@@ -1265,6 +1270,7 @@ impl EditorArea {
         self.select_group(index);
         match self.tabs.get(index).map(|tab| &tab.content) {
             Some(TabContent::Editor(editor)) => window.focus(&editor.focus_handle(cx), cx),
+            Some(TabContent::Image(viewer)) => window.focus(&viewer.focus_handle(cx), cx),
             Some(TabContent::Log(log)) => window.focus(&log.view.read(cx).table().focus_handle(cx), cx),
             _ => window.focus(&self.focus_handle, cx),
         }
@@ -1492,7 +1498,7 @@ impl EditorArea {
                 Some(jolt_editor::EditMenuState { breadcrumbs: breadcrumbs::has_breadcrumbs(editor, cx), ..state })
             }
             TabContent::Diff(diff) => diff.view.read(cx).viewer().read(cx).edit_menu_state(window, cx),
-            TabContent::Loading(_) | TabContent::Notice(_) | TabContent::Log(_) => None,
+            TabContent::Image(_) | TabContent::Loading(_) | TabContent::Notice(_) | TabContent::Log(_) => None,
         }
     }
 
@@ -1711,6 +1717,23 @@ impl EditorArea {
             return;
         }
         let Some(tab) = self.window_index(window).and_then(|i| self.tabs.get(i)) else { return cx.propagate() };
+        if let TabContent::Image(viewer) = &tab.content
+            && viewer.focus_handle(cx).is_focused(window)
+            && tab.is_file()
+        {
+            match action.id.as_ref() {
+                "$Cut" | "RenameElement" | "RenameFile" | "Move" | "CopyElement" => {
+                    cx.emit(EditorAreaEvent::FileAction {
+                        id: action.id.clone(),
+                        path: tab.path.clone(),
+                        info: FileInfo::without_git(false),
+                    });
+                    return;
+                }
+                "Images.EditExternally" => return crate::context_menus::open_in_associated_application(&tab.path, cx),
+                _ => {}
+            }
+        }
         match action.id.as_ref() {
             "CloseContent" => self.close_tab(self.active.unwrap(), window, cx),
             "Annotate" => self.toggle_annotation(cx),

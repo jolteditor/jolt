@@ -197,7 +197,7 @@ impl EditorArea {
             ContentChange::Lines { hunks, .. } if hunks.is_empty() => {}
             ContentChange::Whole(whole) => contents = Some(whole.clone()),
             ContentChange::Lines { hunks, .. } => {
-                let is_binary = matches!(&found.read, Some(Read { opened: Opened::Binary, .. }));
+                let is_binary = matches!(&found.read, Some(Read { opened: Opened::Binary | Opened::Image(_), .. }));
                 let Some(editor) = found.read.and_then(|read| self.document_editor(path, read, window, cx)) else {
                     return Err(is_binary.then(|| message(VCS, "patch.apply.file.type.binary.error", &[&name], cx)));
                 };

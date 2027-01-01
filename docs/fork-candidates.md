@@ -4001,3 +4001,11 @@ Where Jolt is meant to differ from IntelliJ today.
 - **IntelliJ** (`command-block-support-reworked.bash`): its function for the end of a command is added after the user's `PROMPT_COMMAND`, so
   it reports the exit code of the last command in there. A failed command has no red mark then.
 - **Jolt:** fixed: `__jolt_save_exit_code` in `crates/jolt-worker/shell/bash/blocks.bash` runs first and stores the exit code.
+
+### Initial zoom of small pictures
+
+- **IntelliJ** uses the ceiling of the mean of the width and height ratios to 128 pixels when both dimensions are
+  below 128 (`images/src/org/intellij/images/options/ZoomOptions.java`, `getSmartZoomFactor`). A narrow icon can
+  outgrow the viewport and a tiny one can start above the 32× limit for Zoom In.
+- **Jolt** follows that calculation in `smart_zoom` in `crates/jolt-workbench/src/editor_area/image_viewer.rs`.
+- **Fork** could cap the initial zoom at the largest step that keeps the whole picture visible.

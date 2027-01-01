@@ -219,6 +219,7 @@ pub fn component_keymap_actions() -> Vec<(&'static str, Vec<&'static str>)> {
     vec![
         (jolt_ui::list_selection::SCROLLING_KEY_CONTEXT, jolt_ui::list_selection::ACTIONS.iter().map(|(id, _)| *id).collect()),
         ("ChangesTree > Tree", changes_tree::ACTIONS_BELOW_THE_TREE.to_vec()),
+        (editor_area::image_viewer::KEY_CONTEXT, editor_area::image_viewer::ACTIONS.to_vec()),
         (terminal::KEY_CONTEXT, terminal::ACTIONS.to_vec()),
         (jolt_ui::tree::KEY_CONTEXT, jolt_ui::tree::ACTIONS.to_vec()),
         (jolt_ui::tree::ERROR_STRIPES_KEY_CONTEXT, jolt_ui::tree::ERROR_ACTIONS.to_vec()),

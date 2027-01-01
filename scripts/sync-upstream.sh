@@ -110,6 +110,9 @@ done
 # The texts of the Markdown plugin's actions in crates/jolt-actions/src/markdown_actions.xml.
 markdown_bundle=plugins/markdown/core/resources/messages/MarkdownBundle.properties
 copy "$markdown_bundle" "$actions_dst/$markdown_bundle"
+images_bundle=images/resources/messages/ImagesBundle.properties
+copy "$images_bundle" "$actions_dst/$images_bundle"
+
 # The texts of the terminal, and of its actions in crates/jolt-actions/src/terminal_actions.xml.
 terminal_bundle=plugins/terminal/resources/messages/TerminalBundle.properties
 copy "$terminal_bundle" "$actions_dst/$terminal_bundle"

@@ -2347,7 +2347,35 @@ progress are IntelliJ's (`jolt-git/src/cloning.rs`).
 | [Editor settings](#editor-settings) | Editor, appearance and font pages | Partial |
 | [Inlay hints](#inlay-hints) | Inline type and parameter hints | Partial |
 | [Code lenses](#code-lenses) | Rows above declarations that tell about them | Partial |
-| Image viewer | Opening images in the editor | Todo |
+| [Image viewer](#image-viewer) | Opening images in the editor | Partial |
+
+#### Image viewer
+
+- **Works**
+  - PNG, JPEG, WebP, GIF, BMP and ICO open as read-only pictures. The toolbar shows dimensions, format, bit depth and file size.
+    Invalid image data shows an error. The editor's 20 MiB input limit applies.
+  - Animated GIF and WebP play automatically, following frame delays and loop counts. Copy uses the displayed frame.
+    The minimum delay is 10 ms. Decoded frames are held in memory within GPUI's image budget. Oversized animations show an error.
+  - Zoom in and out, actual size, fit, pinch, Ctrl-wheel, scrolling, chessboard, pixel grid, border and color picker.
+    Copy puts the original pixels on the clipboard without the grid, background or zoom.
+  - SVG keeps the text editor with a live preview. The tab bar switches between source, both and preview. Click the selected
+    split button to switch between side by side and stacked.
+- **Checked**
+  - Compared the image, toolbar, help tooltip, context menu, color picker and error panel with the Community build.
+    Transparent PNG pixels matched at actual size and 2×. At 4× with grid and chessboard and when fitting a large PNG,
+    some channel values differed. The largest difference after fitting from actual size was six at 1400×1000 and four at
+    752×550. Text antialiasing and the shared toolbar hover and pressed colors differ too.
+  - Both frames of two-color GIF and WebP fixtures matched still references at actual size and 2×.
+    The Community viewer itself displayed just the first GIF frame.
+  - Compared scrolling by arrow key and wheel and all four SVG layouts. Exercised zoom and grid shortcuts, pinch,
+    copy with alpha, file reload, SVG edits, invalid input and the Rename, Move and Copy File dialogs in the test instance.
+- **Missing**
+  - Playback controls, image settings, custom external editor paths, Set Background Image, Find Usages,
+    Safe Delete and Local History. Some file actions and submenus are unavailable in the image popup.
+  - SVG uses GPUI's native SVG renderer. Browser-specific content, the extra preview menu and exact layout, zoom and
+    focus behavior still differ. The color picker differs in width and modality.
+  - Further interaction checks include double, middle and modified clicks, dragging, focus by Tab, Enter, Escape,
+    Delete, typing, overflow and split editors. On-screen checks of separate windows and their shadows need an unlocked session.
 
 #### Text editing
 
@@ -6432,7 +6460,7 @@ All in `intellij-community/plugins`, Apache 2.0 unless noted.
 | `xray` | X-Ray mode for inlay hints | Todo | With inlay hints |
 | `textmate` | TextMate grammar highlighting | Replaced | tree-sitter grammars (`jolt-syntax`) |
 | `jsonpath`, `xpath` | Evaluating JSONPath and XPath expressions | Todo | |
-| `webp` | WebP images | Todo | With an image viewer |
+| `webp` | WebP images | Partial | [Image viewer](#image-viewer), including animation |
 | `java`, `kotlin`, `groovy`, `properties`, `sh`, `restructuredtext`, `htmltools`, `lombok`, `javaFX`, `compose`, `java-i18n` | Language and framework support | Replaced | Language servers through LSP |
 
 ### Markdown

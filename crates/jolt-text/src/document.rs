@@ -556,6 +556,8 @@ pub enum Opened {
     TooLarge {
         size: u64,
     },
+    /// An image for the image editor. Decoding is deferred until it is shown.
+    Image(Arc<[u8]>),
     /// Binary or unsupported encoding.
     Binary,
     Error(String),
@@ -579,6 +581,9 @@ pub fn open(path: &std::path::Path) -> Opened {
 pub fn opened(bytes: &[u8], path: &MachinePath) -> Opened {
     if bytes.len() as u64 > CONTENT_LOAD_LIMIT {
         return Opened::TooLarge { size: bytes.len() as u64 };
+    }
+    if path.file_name().and_then(|name| crate::file_types::of_name(&name.to_string_lossy())).is_some_and(|kind| kind.name == "Image") {
+        return Opened::Image(bytes.into());
     }
     decode(bytes, path).map_or(Opened::Binary, |document| Opened::Text(Arc::new(document)))
 }

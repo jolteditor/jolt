@@ -1,0 +1,81 @@
+<!-- Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+     Modified by the Jolt authors: image editor actions from images/resources/META-INF/plugin.xml. -->
+<idea-plugin>
+  <resource-bundle>messages.ImagesBundle</resource-bundle>
+  <actions>
+    <group id="ImagesRootGroup">
+      <action class="org.intellij.images.actions.EditExternallyAction"
+              id="Images.EditExternally">
+        <keyboard-shortcut first-keystroke="control alt F4" keymap="$default"/>
+      </action>
+      <action class="org.intellij.images.actions.EditExternalImageEditorAction"
+              id="Images.EditExternalEditorPath">
+      </action>
+      <group id="Images.ImageViewActions">
+        <action class="org.intellij.images.actions.ToggleTransparencyChessboardAction"
+                id="Images.ToggleTransparencyChessboard"
+                icon="org.intellij.images.ImagesIcons.ToggleTransparencyChessboard">
+        </action>
+        <action class="org.intellij.images.editor.actions.SetBackgroundImageAction"
+                id="Images.SetBackgroundImage">
+        </action>
+        <action class="org.intellij.images.editor.actions.ToggleGridAction"
+                id="Images.Editor.ToggleGrid"
+                icon="AllIcons.Graph.Grid">
+          <keyboard-shortcut first-keystroke="control QUOTE" keymap="$default"/>
+        </action>
+        <action class="org.intellij.images.editor.actions.ZoomInAction"
+                id="Images.Editor.ZoomIn"
+                icon="AllIcons.Graph.ZoomIn"
+                use-shortcut-of="ExpandAll">
+          <override-text place="GoToAction"/>
+        </action>
+        <action class="org.intellij.images.editor.actions.ZoomOutAction"
+                id="Images.Editor.ZoomOut"
+                icon="AllIcons.Graph.ZoomOut"
+                use-shortcut-of="CollapseAll">
+          <override-text place="GoToAction"/>
+        </action>
+        <action class="org.intellij.images.editor.actions.ActualSizeAction"
+                id="Images.Editor.ActualSize"
+                icon="AllIcons.Graph.ActualZoom">
+          <keyboard-shortcut first-keystroke="control DIVIDE" keymap="$default"/>
+          <keyboard-shortcut first-keystroke="control SLASH" keymap="$default"/>
+        </action>
+        <action class="org.intellij.images.editor.actions.FitZoomToWindowAction"
+                id="Images.Editor.FitZoomToWindow"
+                icon="AllIcons.General.FitContent"/>
+        <action class="org.intellij.images.thumbnail.actions.ShowBorderAction" id="Images.ShowBorder"/>
+      </group>
+      <add-to-group group-id="Other.KeymapGroup"/>
+    </group>
+    <group id="Images.EditorToolbar">
+      <reference ref="Images.ToggleTransparencyChessboard"/>
+      <reference ref="Images.Editor.ToggleGrid"/>
+      <separator/>
+      <reference ref="Images.Editor.ZoomIn"/>
+      <reference ref="Images.Editor.ZoomOut"/>
+      <reference ref="Images.Editor.ActualSize"/>
+      <reference ref="Images.Editor.FitZoomToWindow"/>
+      <reference ref="ShowColorPicker"/>
+    </group>
+    <group id="Images.EditorPopupMenu">
+      <reference ref="CutCopyPasteGroup"/>
+      <separator/>
+      <reference ref="FindUsages"/>
+      <reference ref="RefactoringMenu"/>
+      <separator/>
+      <reference ref="Images.EditorToolbar"/>
+      <separator/>
+      <reference ref="Images.ShowBorder"/>
+      <separator/>
+      <reference ref="Images.SetBackgroundImage"/>
+      <separator/>
+      <reference ref="VersionControlsGroup"/>
+      <separator/>
+      <reference ref="Images.EditExternally"/>
+      <reference ref="Images.EditExternalEditorPath"/>
+      <reference ref="ExternalToolsGroupPlaceholder"/>
+    </group>
+  </actions>
+</idea-plugin>

@@ -112,7 +112,12 @@ impl ActionSystem {
                 log::warn!("cannot read action descriptor {path}: {error}");
             }
         }
-        for (xml, plugin) in [(MARKDOWN_ACTIONS, Some("Markdown")), (TERMINAL_ACTIONS, Some("Terminal")), (JOLT_ACTIONS, None)] {
+        for (xml, plugin) in [
+            (MARKDOWN_ACTIONS, Some("Markdown")),
+            (TERMINAL_ACTIONS, Some("Terminal")),
+            (include_str!("image_actions.xml"), Some("Images")),
+            (JOLT_ACTIONS, None),
+        ] {
             if let Err(error) = registry.load_descriptor(xml, plugin, &bundles) {
                 log::warn!("cannot read the actions in jolt-actions: {error}");
             }

@@ -338,7 +338,7 @@ impl EditorArea {
         match &tab.content {
             TabContent::Editor(_) => Some(Stored::Disk(tab.path.clone())),
             TabContent::Diff(diff) => self.stored_of(&diff.view.read(cx).viewer().read(cx).current_source()?),
-            TabContent::Loading(_) | TabContent::Notice(_) | TabContent::Log(_) => None,
+            TabContent::Image(_) | TabContent::Loading(_) | TabContent::Notice(_) | TabContent::Log(_) => None,
         }
     }
 
@@ -616,7 +616,7 @@ impl EditorArea {
         let editor = match content {
             Some(TabContent::Editor(editor)) => Some(editor),
             Some(TabContent::Diff(diff)) => Some(diff.view.read(cx).viewer().read(cx).undo_side()),
-            Some(TabContent::Loading(_) | TabContent::Notice(_) | TabContent::Log(_)) | None => None,
+            Some(TabContent::Image(_) | TabContent::Loading(_) | TabContent::Notice(_) | TabContent::Log(_)) | None => None,
         };
         let command = if let Some(editor) = editor {
             let editor = editor.read(cx);

@@ -110,7 +110,7 @@ pub static TYPES: [FileType; 28] = [
     text("XML", jolt_syntax::XML_EXTENSIONS).file_names(&["web.config", "app.config", "nuget.config", "packages.config"]),
     text("YAML", &["yml", "yaml"]),
     text("ARCHIVE", &["zip", "jar", "gz", "tar"]).shown_as("Archive").binary(),
-    text("Image", &["png", "jpg", "jpeg", "gif", "ico"]).binary(),
+    text("Image", &["png", "jpg", "jpeg", "gif", "ico", "bmp", "webp"]).binary(),
 ];
 
 /// `FileSearchEverywhereContributor.getAllFileTypes`: folders, then every type as

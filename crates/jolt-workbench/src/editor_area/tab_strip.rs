@@ -486,7 +486,10 @@ impl EditorArea {
     /// counts as in `JBTabsImpl`, from that border.
     fn tabs_layout(&self, side: usize, labels: &[StripLabel], size: gpui::Size<Pixels>, cx: &App) -> TabsLayout {
         let (theme, options) = (cx.theme(), TabOptions::get(cx));
-        let insets = ButtonInsets::new(&options, theme).insets;
+        let mut insets = ButtonInsets::new(&options, theme).insets;
+        if !options.vertical() {
+            insets.right += self.svg_actions_width(side);
+        }
         let vertical = options.vertical();
         let border = f32::from(editor_tabs::TOP_BORDER);
         let is_pinned = |label: &StripLabel| label.tab.is_some_and(|tab| self.tabs[tab].pinned_in(side));
@@ -685,7 +688,8 @@ impl EditorArea {
         let border = editor_tabs::TOP_BORDER;
         let ButtonInsets { insets, right } = ButtonInsets::new(&options, cx.theme());
         // `Vertical.getLayoutRec`: a tab in a column that reaches the buttons by more than that ends before them.
-        let buttons = if overflows { BUTTON_WIDTH * 2. } else { BUTTON_WIDTH };
+        let extra = self.svg_actions_width(side);
+        let buttons = extra + if overflows { BUTTON_WIDTH * 2. } else { BUTTON_WIDTH };
         let button_top = size.height - BUTTON_HEIGHT - insets.bottom;
         // A tab that is dragged along the row shows where it is instead of in its place (`moveDraggedTabLabel`), and stays the
         // hovered one.
@@ -750,13 +754,13 @@ impl EditorArea {
             if vertical { button.bottom(insets.bottom) } else { button.top(row_y(row) + centered) }
         };
         // Beside the other button, or at the end of another row.
-        let list = more.map(|row| button(if row == 0 { right + BUTTON_WIDTH } else { right }, row));
+        let list = more.map(|row| button(if row == 0 { right + BUTTON_WIDTH + extra } else { right }, row));
         div()
             .relative()
             .size_full()
             .child(strip)
             .children(list.map(|list| list.child(self.list_button(side, cx))))
-            .child(button(right, 0).child(self.entry_point(side, cx)))
+            .child(button(right, 0).child(self.svg_actions(side, self.entry_point(side, cx), cx)))
             .into_any_element()
     }
 
@@ -769,7 +773,7 @@ impl EditorArea {
     }
 
     /// The button with recent files and the tabs' actions (`JBTabsImpl.entryPointToolbar`).
-    fn entry_point(&self, side: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn entry_point(&self, side: usize, cx: &Context<Self>) -> ActionButton {
         let show = cx.listener(move |this, bounds: &Bounds<Pixels>, window, cx| this.show_entry_point(side, *bounds, window, cx));
         ActionButton::new("editor-tabs-entry-point", general::MORE_VERTICAL).action(ENTRY_POINT, None).on_click_bounds(show)
     }
@@ -853,9 +857,9 @@ impl EditorArea {
         // `getMoreRect`: the popup's corner is the button's bottom left one.
         let insets = ButtonInsets::new(&TabOptions::get(cx), cx.theme());
         let origin = if layout.vertical() {
-            point(bounds.right() - insets.right - BUTTON_WIDTH * 2., bounds.bottom() - insets.insets.bottom)
+            point(bounds.right() - insets.right - BUTTON_WIDTH * 2. - self.svg_actions_width(side), bounds.bottom() - insets.insets.bottom)
         } else {
-            let buttons = if row == 0 { BUTTON_WIDTH * 2. } else { BUTTON_WIDTH };
+            let buttons = if row == 0 { BUTTON_WIDTH * 2. + self.svg_actions_width(side) } else { BUTTON_WIDTH };
             let row_height = editor_tabs::row_height(cx.theme());
             let bottom = if TabOptions::get(cx).after() {
                 bounds.bottom() - row_height * row as f32

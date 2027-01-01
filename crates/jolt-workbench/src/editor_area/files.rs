@@ -116,12 +116,17 @@ impl EditorArea {
         // A comparison isn't a text editor, whose state the widgets show (`StatusBarUtil.getCurrentTextEditor`).
         let Some(tab) = index.and_then(|i| self.tabs.get(i)).filter(|tab| tab.has_file()) else { return vec![] };
         let content = side.and_then(|side| tab.mirrors.get(&side)).unwrap_or(&tab.content);
+        if matches!(content, TabContent::Image(_)) {
+            return tab.stamp.map(|s| Widget::ReadOnly(s.is_read_only || self.is_cut_off(&tab.path))).into_iter().collect();
+        }
         let (position, indent) = match content {
             TabContent::Editor(editor) => {
                 let editor = editor.read(cx);
                 (editor.position_text(), IndentState::of(&tab.path, editor.document(), !tab.is_read_only(), cx))
             }
-            TabContent::Loading(_) | TabContent::Notice(_) | TabContent::Diff(_) | TabContent::Log(_) => Default::default(),
+            TabContent::Image(_) | TabContent::Loading(_) | TabContent::Notice(_) | TabContent::Diff(_) | TabContent::Log(_) => {
+                Default::default()
+            }
         };
         let endings = tab.file.as_ref().map(|state| state.format.endings).unwrap_or_default();
         let mut widgets = vec![
@@ -144,7 +149,7 @@ impl EditorArea {
     pub(crate) fn column_mode(&self, cx: &App) -> Option<bool> {
         match &self.tabs.get(self.active?)?.content {
             TabContent::Editor(editor) => Some(editor.read(cx).column_mode()),
-            TabContent::Loading(_) | TabContent::Notice(_) | TabContent::Diff(_) | TabContent::Log(_) => None,
+            TabContent::Image(_) | TabContent::Loading(_) | TabContent::Notice(_) | TabContent::Diff(_) | TabContent::Log(_) => None,
         }
     }
 
@@ -383,6 +388,16 @@ impl EditorArea {
             editor.update(cx, |editor, cx| editor.reload(document, cx));
             cx.emit(EditorAreaEvent::Refreshed(path.to_path_buf()));
             self.after_reload(reloading, cx);
+            return cx.notify();
+        }
+        if let (TabContent::Image(_), Opened::Image(bytes)) = (&tab.content, &read.opened) {
+            tab.stamp = read.stamp;
+            for content in std::iter::once(&tab.content).chain(tab.mirrors.values()) {
+                if let TabContent::Image(viewer) = content {
+                    viewer.update(cx, |viewer, cx| viewer.reload(bytes.clone(), cx));
+                }
+            }
+            cx.emit(EditorAreaEvent::Reloaded(path.to_path_buf()));
             return cx.notify();
         }
         // Without a tab, it is read again when next asked for.

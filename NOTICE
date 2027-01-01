@@ -11,6 +11,9 @@ crates/jolt-settings/upstream, and the pictures in crates/jolt-workbench/images 
 Apache License, Version 2.0.
 The logos of companies and products among the icons are trademarks of their owners.
 
+The image viewer includes code from the intellij-community images plugin, Copyright 2004-2005 Alexey Efimov.
+The plugin's ImagesBundle.properties is bundled in crates/jolt-actions/upstream/images/resources/messages.
+
 The live templates Java.xml, Python.xml, ShellScript.xml, ShellScriptArray.xml, html_xml.xml and zen_html.xml in
 crates/jolt-editor/live-templates come from intellij-community too, modified by scripts/live-templates.py: their descriptions are
 written out, and what Jolt has no support for is left out.

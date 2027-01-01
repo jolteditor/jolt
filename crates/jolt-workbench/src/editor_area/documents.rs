@@ -235,6 +235,10 @@ impl EditorArea {
             }
             return self.cached_editor(path);
         }
+        // A background request for a text document must not start an image decoder.
+        if !matches!(read.opened, Opened::Text(_)) {
+            return None;
+        }
         let content = Self::build_content(read.opened, window, cx);
         let TabContent::Editor(editor) = &content else { return None };
         let editor = editor.clone();

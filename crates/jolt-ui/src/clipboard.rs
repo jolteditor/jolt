@@ -141,6 +141,11 @@ pub fn write_copied(text: String, copied: Copied, rich: Option<Rich>, cx: &mut A
 }
 
 /// `CopyPasteManager.setContents`.
+/// The image editor copies the original pixels, without the grid or background.
+pub fn write_image(image: &gpui::Image, cx: &mut App) {
+    put(ClipboardItem::new_image(image), None, cx);
+}
+
 fn copy(item: ClipboardItem, rich: Option<Rich>, cx: &mut App) {
     cx.default_global::<History>().remember(item.clone(), rich.clone());
     put(item, rich, cx);

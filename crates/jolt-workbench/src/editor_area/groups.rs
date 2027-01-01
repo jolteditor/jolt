@@ -426,6 +426,11 @@ impl EditorTab {
         }
         let ed = match &self.content {
             TabContent::Editor(editor) => editor,
+            TabContent::Image(viewer) => {
+                let other = image_viewer::ImageViewer::mirror(viewer, cx);
+                self.mirrors.insert(side, TabContent::Image(other));
+                return;
+            }
             TabContent::Notice(text) => return drop(self.mirrors.insert(side, TabContent::Notice(text.clone()))),
             TabContent::Loading(loading) => return drop(self.mirrors.insert(side, TabContent::Loading(loading.clone()))),
             TabContent::Diff(_) | TabContent::Log(_) => return,
@@ -919,12 +924,13 @@ impl EditorArea {
                     true => pane.bg(background),
                     false => pane.child(self.groups.fills.area(background)),
                 }
-                .child(editor.clone())
+                .child(image_viewer::with_preview(editor, self.svg_layout(side)))
                 .into_any_element()
             }
             Some(TabContent::Notice(_)) if selected.is_some_and(|i| is_diff_key(&self.tabs[i].path)) => {
                 crate::clipboard_diff::message_panel(crate::clipboard_diff::CANT_LOAD, cx).into_any_element()
             }
+            Some(TabContent::Image(viewer)) => viewer.clone().into_any_element(),
             Some(TabContent::Notice(text)) => self.render_notice(text.clone(), cx).into_any_element(),
             Some(TabContent::Loading(loading)) => {
                 let background = editor::background(cx.theme());
