@@ -1,34 +1,61 @@
 <p align="center"><img src="logo/banner.svg" alt="Jolt" width="640"></p>
 
-# Jolt
+# A familiar editor. Rebuilt in Rust.
 
-Jolt is an editor for working alongside coding agents, on your machine or a remote one.
+Jolt is a free, open-source code editor for macOS, Windows and Linux. It ports the layout,
+shortcuts and editing workflow of the [IntelliJ Platform](https://github.com/JetBrains/intellij-community) to Rust.
+The editor runs natively on your computer, even when you’re working on a Linux server over SSH.
 
-TODO: Image here
+[Download Jolt](https://jolteditor.com/download) · [Canary builds](https://jolteditor.com/download/canary) · [Feature tour](https://jolteditor.com/#features)
 
-> **Status:** early and under active development. Expect missing features and breaking changes.
+[![Jolt in dark mode with its own Rust source open, Git changes in the gutter and passing tests in the terminal](docs/jolt.png)](docs/jolt.png)
+
+> Jolt is in early development. Expect missing features and breaking changes.
 
 ## Features
 
-- **A proven workflow:** tool windows, actions and shortcuts, editor, diff, navigation and Git
-  integration, ported from the open-source [IntelliJ Platform](https://github.com/JetBrains/intellij-community).
-- **Native and fast:** written in Rust and rendered on the GPU, with no JVM.
-- **Any language:** highlighting, completion, navigation and refactorings from language servers
-  through LSP. *(todo)*
-- **Agents built in:** an editor designed around working with coding agents. *(todo)*
-- **Remote development:** work on a project on another machine as if it were local. *(todo)*
-- **Cross-platform:** macOS, Linux and Windows.
+- **Editor**
 
-See [`docs/features.md`](docs/features.md) for the full list of features and their status.
+  Open files side by side, edit several lines at once and use live templates for
+  code you write often. You can change the keymap, theme and editor colors.
+
+- **Search**
+
+  Press Shift twice to find a file, a symbol, an action or a bit of text.
+  Preview a match and press Shift+Enter to open it in a split.
+
+- **Languages**
+
+  Tree-sitter handles syntax highlighting. Completion, diagnostics, navigation
+  and quick fixes depend on the language server you use.
+
+- **Git**
+
+  Compare files side by side and edit them in the diff. Commit individual changes,
+  browse the history of a file and switch between branches or worktrees.
+
+- **Terminal**
+
+  Run tests in one tab and a coding agent in another. Changes show up in the editor
+  as the agent makes them.
+
+- **Remote projects**
+
+  The window runs on your computer. Files, Git, search, language servers
+  and terminals stay on the server. If you lose the connection, your terminals keep running.
 
 ## Installation
 
-TODO
+The [download page](https://jolteditor.com/download) has installers and instructions for Homebrew,
+apt, dnf and the shell and PowerShell scripts.
+
+To try changes before the next release, install [Jolt Canary](https://jolteditor.com/download/canary).
+You can keep both versions installed.
 
 ## Building and running
 
 Jolt needs a recent stable Rust toolchain (edition 2024), `git` on the `PATH`, and [Zig](https://ziglang.org/download) in the version
-that `packaging/zig-version` names, which builds the emulator of the terminal.
+that `packaging/zig-version` names.
 
 ```sh
 rustup target add wasm32-unknown-unknown  # once: the plugins are built for WebAssembly
