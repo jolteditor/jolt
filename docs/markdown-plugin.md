@@ -161,3 +161,64 @@ and separators by ID. Jolt provides placement, live state, keyboard navigation a
 Settings use fields, choices and enablement rules. Add more general declarative UI only as features need
 it. No GPUI types, Rust trait objects, callbacks into a live editor, window coordinates or drawing trees
 belong in the editor contract.
+
+## Branch milestones and checks
+
+1. **Client runtime.** Load a required UI-only fixture through the bundle builder. Verify separate
+   linkers, no WASI, no worker imports, isolated projects, persistence across calls and recovery after
+   a trap. Exercise resource cleanup and compatibility with the existing worker plugins.
+2. **Formatting.** Move Bold and Italic through the real WASM boundary. Compare text, selections,
+   shortcuts and undo against the native implementation. Include Unicode, multiple carets, split views,
+   read-only files, stale revisions and disconnected projects.
+3. **Contributions.** Move the rest of the styling actions, floating toolbar, menus, settings and
+   resources. For Create Link the host supplies an eligible address or resolved relative path only
+   when the action requests it. The guest never gets unrestricted clipboard or file access.
+4. **Typing.** Migrate the block reader, smart keys, tables, paste, joining and save rules. Run the
+   existing cases through both implementations. Compare release-build latency and bytes copied on
+   ordinary documents and the 150,000-line list described in [Features](features.md#markdowns-lists-quotes-and-tables).
+   Record cold and warm latency separately, including tail latency and renumbering work.
+5. **Language integration.** Route remaining file, syntax, folding, heading, decoration and path rules
+   through registered providers. Verify settings and shortcuts survive upgrade. Retire duplicate native
+   paths after differential tests and reference UI checks pass. Audit remaining Markdown references and
+   document platform consumers that intentionally remain.
+
+Commit and push each verified milestone to `feature/markdown-plugin`. Keep both previews out of the
+first implementation. Their designs below explain which extension points to leave room for.
+
+## Follow-up branch for previews
+
+### Source and rendered document side by side
+
+Extract the SVG layout controls in `jolt-workbench/src/editor_area/image_viewer.rs`, the tab strip and
+group layout into a shared text editor with preview. Preserve SVG behaviour as the first native provider.
+Markdown supplies the first WASM provider. Support source only, side by side, stacked and preview only,
+including splitter position, focus, layout preferences and navigation in both directions.
+
+Prefer a native rich document renderer. The plugin parses Markdown and returns a structured document
+with stable node IDs and source ranges. Start with headings, paragraphs, styled runs, lists, task items,
+quotes, code fences, links, images and tables. The host owns typography, wrapping, selection, copying,
+scrolling, accessibility, theme resolution, image decoding and syntax highlighting for code fences.
+Inspect `jolt-ui/src/documentation_pane.rs` for reusable layout and text primitives. Keep parsing rules
+independent from the renderer so other formats and documentation views can reuse it.
+
+- On a revision change, coalesce work and parse off the input path. Discard stale results and preserve
+  the visible source anchor across reflow, including when images finish loading. Start with bounded
+  full results and add incremental block replacement and virtualisation when measurements justify them.
+- Map visible blocks to source ranges to synchronise scrolling and reveal source on navigation.
+  Track which pane initiated a scroll to avoid feedback loops. Preserve independent state in splits.
+- Resolve relative image and link references through the host against the document's project, including
+  remote paths. Use cached resources or placeholders while disconnected. Route external navigation
+  through user actions and host policy. No implicit arbitrary network access or script execution.
+- Treat inline HTML as a supported safe subset or escaped text. Record fidelity gaps against the
+  Community JCEF preview. Revisit browser rendering, custom CSS, diagrams, maths and export separately.
+
+### Live preview inside the editable text
+
+The second mode decorates the source editor itself. The plugin proposes revision-scoped text styles,
+concealed syntax ranges, line markers, quote bars, inline or block content and actions such as toggling
+a checkbox. Reveal delimiters around active carets and selections. Never rewrite text merely to display it.
+
+The host must preserve source-to-screen mapping, selection, IME composition, wrapping, variable line
+heights, accessibility, hit testing, copy and undo. Begin with emphasis and headings, then test code
+fences, lists, tables and images. Reuse the same source mapping and resource policy as split preview.
+Keep high-frequency caret presentation local to the host wherever declarative rules suffice.

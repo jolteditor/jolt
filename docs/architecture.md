@@ -102,7 +102,9 @@ bundled for now: each folder of `plugins/` is one, and `crates/jolt-plugins/buil
   together with the plugins.
 - A plugin is a WebAssembly component without WASI. It reaches files, programs and the network only
   through the interface's `host` functions.
-- It keeps no state: each call gets a fresh instance, with a limit on its work and its memory.
+- Worker plugins get a fresh instance per call, with limits on work and memory.
+- The [Markdown plugin plan](markdown-plugin.md) describes the first required client component,
+  persistent instances, memory ownership and the boundary between plugins and native UI.
 - The build compiles plugins to machine code, so the app contains no compiler. Loading plugins that
   Jolt wasn't built with will need one (wasmtime's `cranelift` feature, about 5 MB).
 - On macOS, a build signed with the hardened runtime will probably need an entitlement to run that

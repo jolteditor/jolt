@@ -640,7 +640,9 @@ worker = "worker.wasm"
 - **A UI part (`ui`) is planned for, but not built.** It would run in Jolt, have no access to files or programs, and talk to
   the worker part by messages. It can't wait for an answer, and has to work while disconnected. Lists, tables and forms
   need none: the worker part sends the data and Jolt draws it.
-- **Plugins still keep nothing between calls.** One that has to remember something gives it to Jolt to store.
+- **Worker plugins keep nothing between calls.** Jolt stores any state they need between invocations.
+- The [Markdown plugin plan](markdown-plugin.md) proposes persistent client instances with disposable caches.
+  The first client-only plugin needs no worker part and ships with the client.
 - **Settings and file types may join the file** when there is a use for them.
 
 The nine compiled plugins are about 2 MB. What running them adds to the worker is to be measured.
