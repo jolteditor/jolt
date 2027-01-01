@@ -122,6 +122,32 @@ cannot distinguish a reusable allocation from a leak.
 - Recycle an oversized idle store when useful. Evict caches first. Notify plugins of normal close for
   cleanup, but never depend on a guest destructor running after a fault.
 
+### Temporary large allocations
+
+Keep interactive instances small. Choose how to run an operation before granting a large memory
+budget. Raising a live store's growth limit and lowering it later cannot reclaim pages already grown.
+The [WebAssembly memory control proposal](https://github.com/WebAssembly/memory-control/blob/main/proposals/memory-control/Overview.md)
+includes `memory.discard`, which could let a cooperating guest allocator release physical backing for
+unused pages without shrinking the address range. Jolt's pinned Wasmtime 52 has no such public operation.
+
+- If a job just needs to scan a 1 GiB input, keep the data in the host and offer bounded range reads.
+  Stream or batch results. Avoid a second full copy in the component bindings.
+- If the algorithm needs 1 GiB of simultaneous guest scratch space, reserve a job budget including
+  allocator overhead and result copies against a client-wide limit. Queue or refuse work that cannot
+  fit. Reuse the compiled component in a separate, short-lived client store with a fresh instance,
+  a [growth limiter](https://docs.wasmtime.dev/api/wasmtime/trait.ResourceLimiter.html) and the same
+  permissions. Pass a revisioned snapshot and options. The job cannot depend on the warm store's heap.
+- Return a bounded result, release host-side job resources and drop the entire
+  [store](https://docs.wasmtime.dev/api/wasmtime/struct.Store.html) on success, error or trap.
+  On cancellation, interrupt execution and wait for it to unwind before teardown. Dropping just the
+  instance handle in a persistent store is insufficient. Keep the interactive instance alive throughout.
+- If an unexpected spike already grew the interactive heap, rebuild that store at a safe point from
+  host state. Avoid an automatic retry of a state-changing action.
+
+Test repeated jobs that touch the allocated pages, including cancellation and failures. Verify that
+the interactive heap stays small, the job budget is released, retained memory stabilises and typing
+remains responsive. A virtual address reservation alone does not exercise physical memory pressure.
+
 ## Moving today's editor support
 
 | Area and current source | Plugin contribution | Platform responsibility |
