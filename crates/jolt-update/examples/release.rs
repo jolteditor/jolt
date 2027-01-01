@@ -6,6 +6,7 @@
 //!   updater, and `stable.txt`, for the install scripts, to the folder OUT, or those of canary. PACKAGES is the folder with
 //!   the release's packages, ADDRESS where they can be downloaded, and NOTES a file with what is new. The secret key is in
 //!   the variable `JOLT_FEED_KEY`. With `--trial` at the end, it can be any key.
+//! - `verify-canary FILE` checks the signature with the same keys as installed copies.
 
 #[path = "../tests/support/mod.rs"]
 mod support;
@@ -35,9 +36,10 @@ fn main() -> Result<()> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     match &*arguments.iter().map(String::as_str).collect::<Vec<_>>() {
         ["key", file] => make_key(Path::new(file)),
+        ["verify-canary", file] => Source::built_in(Channel::Canary).verify(&serde_json::from_slice(&fs::read(file)?)?),
         ["feed", packages, address, date, notes, commit, out] => make_feed(packages, address, date, notes, commit, out, false),
         ["feed", packages, address, date, notes, commit, out, "--trial"] => make_feed(packages, address, date, notes, commit, out, true),
-        _ => bail!("expected: key FILE, or: feed PACKAGES ADDRESS DATE NOTES COMMIT OUT [--trial]"),
+        _ => bail!("expected: key FILE, verify-canary FILE, or feed PACKAGES ADDRESS DATE NOTES COMMIT OUT [--trial]"),
     }
 }
 

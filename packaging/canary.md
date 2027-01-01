@@ -4,11 +4,11 @@ Built from the latest changes. Jolt Canary updates automatically and can be inst
 
 | System | Files |
 |---|---|
-| macOS, Apple silicon | [.dmg](https://github.com/jolteditor/jolt/releases/download/canary/jolt-@VERSION@-macos-aarch64.dmg) |
-| Windows, x86-64 | [.exe](https://github.com/jolteditor/jolt/releases/download/canary/jolt-@VERSION@-windows-x86_64.exe) |
-| Windows, ARM | [.exe](https://github.com/jolteditor/jolt/releases/download/canary/jolt-@VERSION@-windows-aarch64.exe) |
-| Linux, x86-64 | [.deb](https://github.com/jolteditor/jolt/releases/download/canary/jolt-@VERSION@-linux-x86_64.deb), [.rpm](https://github.com/jolteditor/jolt/releases/download/canary/jolt-@VERSION@-linux-x86_64.rpm), [.tar.gz](https://github.com/jolteditor/jolt/releases/download/canary/jolt-@VERSION@-linux-x86_64.tar.gz) |
-| Linux, ARM | [.deb](https://github.com/jolteditor/jolt/releases/download/canary/jolt-@VERSION@-linux-aarch64.deb), [.rpm](https://github.com/jolteditor/jolt/releases/download/canary/jolt-@VERSION@-linux-aarch64.rpm), [.tar.gz](https://github.com/jolteditor/jolt/releases/download/canary/jolt-@VERSION@-linux-aarch64.tar.gz) |
+| macOS, Apple silicon | [.dmg](https://github.com/jolteditor/jolt/releases/download/@TAG@/jolt-@VERSION@-macos-aarch64.dmg) |
+| Windows, x86-64 | [.exe](https://github.com/jolteditor/jolt/releases/download/@TAG@/jolt-@VERSION@-windows-x86_64.exe) |
+| Windows, ARM | [.exe](https://github.com/jolteditor/jolt/releases/download/@TAG@/jolt-@VERSION@-windows-aarch64.exe) |
+| Linux, x86-64 | [.deb](https://github.com/jolteditor/jolt/releases/download/@TAG@/jolt-@VERSION@-linux-x86_64.deb), [.rpm](https://github.com/jolteditor/jolt/releases/download/@TAG@/jolt-@VERSION@-linux-x86_64.rpm), [.tar.gz](https://github.com/jolteditor/jolt/releases/download/@TAG@/jolt-@VERSION@-linux-x86_64.tar.gz) |
+| Linux, ARM | [.deb](https://github.com/jolteditor/jolt/releases/download/@TAG@/jolt-@VERSION@-linux-aarch64.deb), [.rpm](https://github.com/jolteditor/jolt/releases/download/@TAG@/jolt-@VERSION@-linux-aarch64.rpm), [.tar.gz](https://github.com/jolteditor/jolt/releases/download/@TAG@/jolt-@VERSION@-linux-aarch64.tar.gz) |
 
 Built from [this commit](https://github.com/jolteditor/jolt/commit/@COMMIT@). A `.deb` or `.rpm` installed by hand doesn't update automatically.
 
@@ -47,4 +47,4 @@ sudo curl -fsSL -o /etc/yum.repos.d/jolteditor.repo https://packages.jolteditor.
 sudo dnf install jolt-canary
 ```
 
-The files of the latest five versions are below.
+## Changes

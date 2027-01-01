@@ -77,7 +77,7 @@ Description: $summary
  Jolt is a port of the open-source IntelliJ Platform to Rust. Not affiliated
  with or endorsed by JetBrains.
 END
-# With the other files' names, as GitHub makes a dot of the `~` in the usual ones, and old_canaries.sh looks for the version.
+# With the other files' names, as GitHub makes a dot of the `~` in the usual ones.
 deb="$out/jolt-$version-linux-$machine.deb"
 dpkg-deb --root-owner-group -Zxz --build "$root" "$deb" > /dev/null
 echo "$deb"

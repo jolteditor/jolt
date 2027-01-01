@@ -141,7 +141,8 @@ impl Source {
         Ok(Some(Update { version: feed.version, date: feed.date, notes: feed.notes, file: file.clone() }))
     }
 
-    fn verify(&self, signed: &Signed) -> Result<()> {
+    /// Check the signature against this source's keys, including before publishing a downloaded feed.
+    pub fn verify(&self, signed: &Signed) -> Result<()> {
         let signature = Signature::decode(&signed.signature).context("Cannot read the update feed's signature")?;
         for key in &self.keys {
             let key = PublicKey::from_base64(key).context("Cannot read an update key")?;

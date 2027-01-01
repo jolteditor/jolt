@@ -41,12 +41,10 @@ needs our signature.
   but doesn't document a way to set that.
 - **It has a repository of its own, [jolteditor/updates](https://github.com/jolteditor/updates),** with the install scripts
   and redirects, whose README tells how it is hosted.
-- **The feeds are files of the releases on GitHub, and the site redirects to them.** Stable leads to GitHub's
-  [address of the latest release](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases),
-  which leaves out pre-releases, and canary to the one release that all canaries are in. So a release is complete when it is
-  published, nothing has to write to another repository, and Cloudflare doesn't build the site for each version, which it
-  does [500 times a month](https://developers.cloudflare.com/pages/platform/limits/) for free. Where a feed comes from makes
-  no difference to the updater, which trusts the signature.
+- **Stable** redirects to GitHub's [latest full release](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases).
+  **Canary** redirects to `canary.json` and `canary.txt` on the [canary-feed branch](https://github.com/jolteditor/jolt/tree/canary-feed).
+  The addresses in installed copies stay the same. Neither channel needs a new Pages deployment per build or a Worker to find
+  the current release. Downloads use the exact release tag, so a cached feed still leads to the files it describes.
 - **The DNS record is "DNS only", not proxied.** Cloudflare's Bot Fight Mode may challenge programs that aren't browsers,
   covers the whole domain and
   [can't be skipped for one address](https://developers.cloudflare.com/bots/get-started/bot-fight-mode/) on the free
@@ -195,8 +193,7 @@ package manager can turn the check off in Settings, and `brew upgrade` and `wing
   has to be right.
 - **The tap updates itself** with a workflow of its own, which this repository starts after each release
   ([below](#the-other-repositories)).
-- **Both apps are in the one tap**, as the casks `jolt` and `jolt-canary`. The one for `jolt` comes with the first stable
-  version, as a cask needs a file to install.
+- **Both apps are in the one tap**, as the casks `jolt` and `jolt-canary`.
 - **The full name is enough:** `brew install --cask jolteditor/tap/jolt-canary` adds the tap and
   [trusts this one cask](https://docs.brew.sh/Tap-Trust).
 - **The app can't tell that Homebrew installed it.** Homebrew moves it to `/Applications`, so it is
@@ -378,17 +375,40 @@ there. Someone who installs one by hand gets no updates.
 
 ### Canary
 
-`canary.yml` follows each run of CI on `master` that passed:
+`canary.yml` follows successful CI runs on `master`. Only one Canary runs at a time. Of the runs waiting for it,
+only the newest goes next. `packaging/canary.py plan` compares the source with the commit in the last feed. Changes to
+only docs, the logo or workflows wait for the next build. A missing or unreadable feed stops publication.
 
-- **One at a time.** It takes longer than the next commit on most days. Of those that wait, only the newest is made next.
-  CI on `master` works that way too: if a push stopped the run before it, none would end while many come in.
-- **Not for nothing:** commits that only touch the docs, the logo or the workflows are left for the next one
-  (`packaging/plan_canary.sh`).
-- **The notes** are the subjects of the commits since the last canary. The feed has the commit it was made from.
-- **One release on GitHub, `canary`, has them all**, with the files of the newest 5 (`packaging/old_canaries.sh`): someone
-  may be in the middle of an update, or have an older list of apt's or dnf's. Its description links the newest ones. With one
-  for each, nobody would find the stable ones. Its tag moves to the commit of each canary, so Git tells who fetches tags that it
-  "would clobber" theirs: `git fetch --tags --force`.
+1. Build the packages. For version `0.2.0-canary.313` the tag is `canary-0.2.0-313`. The signed feed, installer list and
+   release notes link to that specific tag. The notes include commit subjects since the previous Canary.
+2. Create a draft pre-release for the tested commit. Check GitHub's SHA-256 digests for all ten packages and all three
+   metadata files before publishing. Only drafts can have their files replaced. A retry skips matching uploads.
+3. Publish as a pre-release, leaving Latest for stable. Check the tag, download the three metadata files again and verify
+   the signature, URLs and hashes. A retry can resume here if the pre-release already exists.
+4. Advance `canary-feed` with one fast-forward push containing exactly `canary.json`, `canary.txt` and `SHA256SUMS`.
+   This is when the updater, scripts and package managers start offering the new version. The branch has its own history
+   and uses the workflow's existing token. A failed push leaves the previous feed available. A stale run cannot replace
+   a newer feed. GitHub may cache each public file independently for several minutes.
+5. Keep the newest five versioned pre-releases and their tags for downloads already in progress. Cleanup is best effort.
+   The original rolling release, drafts and stable releases are outside automatic cleanup. Notify the other repositories.
+
+If a run fails, rerun the failed jobs while the package artifacts are available. Once a release is public, a different
+build needs a new version. If the notification job alone failed, rerun just that job. For local publication tests run
+`python3 -B -m unittest discover -s packaging -p test_canary.py`. These use a temporary Git remote and simulate Releases.
+
+#### Migrating the rolling Canary
+
+1. Let the last rolling build finish and keep the channel quiet during the switch. From a checkout with the new tooling,
+   run `cargo build --locked -p jolt-update --example release` and
+   `GH_REPO=jolteditor/jolt python3 packaging/canary.py seed`. This verifies the rolling release and creates a local
+   orphan branch without switching checkouts. Skip this step if already seeded. Compare `git show canary-feed:canary.json`
+   with the current rolling feed before proceeding.
+2. Push `git push origin refs/heads/canary-feed` once. Check the raw GitHub URLs for all three files against the seed.
+   Publish the changes to `updates`, `website`, `packages` and `homebrew-tap`. Check both public Canary endpoints.
+   The seed still points at the rolling release, so the existing cask and Linux packages continue to work.
+3. Deploy the Jolt workflow on `master` last. The first new build switches the feed to its own release. Verify
+   the public feed after caches expire, the Homebrew cask and both Linux lists before retiring the old rolling release.
+   Leave its files available while older clients and package lists can still reference them.
 
 ### The other repositories
 
@@ -418,11 +438,9 @@ After a release, `canary.yml` and `published.yml` start the workflows of
 5. **The variable `CANARY`** with the value `on`, also in the settings. Without it there are no canaries. Done.
 6. **updates.jolteditor.com and packages.jolteditor.com** at Cloudflare, as the READMEs of jolteditor/updates and
    jolteditor/packages tell. Done.
-7. **[Immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)** in
-   the settings, so that nobody can exchange the files of a stable release. Not before the first canary: the setting is only
-   for releases made after it, and that one has to stay as it is.
+7. **The `canary-feed` branch** must exist before the first versioned Canary. See [the migration](#migrating-the-rolling-canary).
 
-## Before the first release
+## Remaining checks
 
 - **A welcome screen.** Without a project on the command line, Jolt opens the last one, or asks for a folder if there is
   none.
@@ -430,10 +448,6 @@ After a release, `canary.yml` and `published.yml` start the workflows of
   and X11").
 - **Ubuntu 22.04.** The window stays empty with its software renderer (Mesa 23.2). It isn't known whether a graphics card
   helps. Debian 13, Ubuntu 24.04 and Fedora are fine.
-- **`release.yml` and `published.yml`** have only been checked in parts, as they run for the first stable version. Canaries have
-  gone all the way: on 2026-12-26, one updated itself to the next, and apt, dnf and Homebrew installed them.
-- **The cask `jolt`** in [jolteditor/homebrew-tap](https://github.com/jolteditor/homebrew-tap), as soon as the first stable
-  version is out.
 
 ## Order of work
 
@@ -443,7 +457,7 @@ After a release, `canary.yml` and `published.yml` start the workflows of
 3. The items above.
 4. Preview releases: canaries. Done.
 5. The update UI. Done.
-6. Homebrew, apt and dnf. Done, for canary.
+6. Homebrew, apt and dnf. Done for stable and Canary.
 7. winget and AUR, after the first stable version.
 
 From step 4 on, CI installs the previous release and updates it to the new one on every platform before

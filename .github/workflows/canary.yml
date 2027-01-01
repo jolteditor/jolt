@@ -27,6 +27,8 @@ jobs:
     outputs:
       version: ${{ steps.plan.outputs.version }}
       last: ${{ steps.plan.outputs.last }}
+      tag: ${{ steps.plan.outputs.tag }}
+      base: ${{ steps.plan.outputs.base }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,10 +36,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: plan
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: packaging/plan_canary.sh "$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+        run: python3 packaging/canary.py plan "$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
 
   packages:
     name: Packages
@@ -66,6 +65,12 @@ jobs:
       COMMIT: ${{ github.event.workflow_run.head_sha }}
       VERSION: ${{ needs.plan.outputs.version }}
       LAST: ${{ needs.plan.outputs.last }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      BASE: ${{ needs.plan.outputs.base }}
+      GIT_AUTHOR_NAME: github-actions[bot]
+      GIT_COMMITTER_NAME: github-actions[bot]
+      GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+      GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
       CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,33 +92,23 @@ jobs:
           JOLT_FEED_KEY: ${{ secrets.CANARY_FEED_KEY }}
         run: |
           mkdir feed
-          # What is offered now, which must not be newer. There is none for the first canary.
-          gh release download canary --pattern canary.json --dir feed || true
-          if [ -n "$LAST" ]; then git log --reverse --format='- %s' "$LAST..$COMMIT"; else echo "- First version"; fi > notes.md
-          target/debug/examples/release feed packages "https://github.com/$GH_REPO/releases/download/canary" "$(date -u +%F)" \
+          git show "${BASE}:canary.json" > feed/canary.json
+          target/debug/examples/release verify-canary feed/canary.json
+          git log --reverse --format='- %s' "$LAST..$COMMIT" > notes.md
+          target/debug/examples/release feed packages "https://github.com/$GH_REPO/releases/download/$TAG" "$(date -u +%F)" \
             notes.md "$COMMIT" feed
-          # The website shows them. The feed only has those of the files that Jolt updates itself with.
-          (cd packages && sha256sum -- *) > feed/SHA256SUMS
-      # All of them are in one release. One for each would bury the stable ones.
-      - name: Upload it
-        run: |
-          # Not with this commit as its target: GitHub refuses that if master has a newer one by now.
-          gh release view canary > /dev/null 2>&1 || gh release create canary --prerelease --title "Jolt Canary" --notes ""
-          gh release upload canary packages/* --clobber
-          gh release upload canary feed/* --clobber
-      - name: Describe it, and delete old versions
-        run: |
-          sed -e "s/@VERSION@/$VERSION/g" -e "s/@COMMIT@/$COMMIT/g" packaging/canary.md > description.md
-          gh release edit canary --notes-file description.md
-          # It is the release's "Source code" too. The packages are out by now, so a tag that stays behind is no reason to fail:
-          # GitHub may refuse this commit when master has a newer one with other workflows. The next canary moves it then.
-          gh api --method PATCH "repos/$GH_REPO/git/refs/tags/canary" -f sha="$COMMIT" -F force=true --silent ||
-            echo "::warning::The tag canary stays at an older commit"
-          id=$(gh api "repos/$GH_REPO/releases/tags/canary" --jq .id)
-          gh api --paginate "repos/$GH_REPO/releases/$id/assets" --jq '.[].name' | packaging/old_canaries.sh 5 |
-            while read -r name; do gh release delete-asset canary "$name" --yes; done
+          (export LC_ALL=C; cd packages && sha256sum -- *) > feed/SHA256SUMS
+          sed -e "s/@VERSION@/$VERSION/g" -e "s/@TAG@/$TAG/g" -e "s/@COMMIT@/$COMMIT/g" packaging/canary.md > description.md
+          echo >> description.md
+          cat notes.md >> description.md
+      - name: Publish the pre-release and advance canary-feed
+        run: python3 packaging/canary.py publish "$VERSION" "$BASE"
+      - name: Keep the newest five Canaries
+        continue-on-error: true
+        run: python3 packaging/canary.py prune "$VERSION"
       # They are in the release now. A day's canaries would be gigabytes of them.
       - name: Delete the workflow's copies
+        continue-on-error: true
         run: |
           gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].id' |
             while read -r id; do gh api --method DELETE "repos/$GH_REPO/actions/artifacts/$id"; done
