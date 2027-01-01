@@ -94,17 +94,16 @@ Projects on other computers are planned in [`remote.md`](remote.md).
 
 ## Plugins
 
-Language support that LSP doesn't cover (finding a language server, its settings, requests of its
-own) comes from WebAssembly plugins, never from code in the editor or the LSP client. They are
-bundled for now: each folder of `plugins/` is one, and `crates/jolt-plugins/build.rs` builds them all.
+Each package under `plugins/` has a `plugin.toml`. The bundle builder in `crates/jolt-plugins/build.rs`
+checks its API version and validates each part against its WIT world before compiling it.
+The interfaces in `crates/jolt-plugins/wit/` can change with the bundled plugins.
 
-- The interface is `crates/jolt-plugins/wit/plugin.wit`. It is not stable: change it as needed,
-  together with the plugins.
-- A plugin is a WebAssembly component without WASI. It reaches files, programs and the network only
-  through the interface's `host` functions.
-- Worker plugins get a fresh instance per call, with limits on work and memory.
-- The [Markdown plugin plan](markdown-plugin.md) describes the first required client component,
-  persistent instances, memory ownership and the boundary between plugins and native UI.
+- Worker parts use `plugin.wit` to locate and configure language servers. They get a fresh instance
+  per call and access project capabilities through the worker's host functions.
+- Client parts use `client.wit` and an independent linker with no imports. The first editor of a
+  declared language activates the component in a persistent per-project store. Markdown is required.
+  See the [Markdown plugin plan](markdown-plugin.md) for memory ownership and upcoming editor hooks.
+- Both worlds run without WASI and have limits on work and memory.
 - The build compiles plugins to machine code, so the app contains no compiler. Loading plugins that
   Jolt wasn't built with will need one (wasmtime's `cranelift` feature, about 5 MB).
 - On macOS, a build signed with the hardened runtime will probably need an entitlement to run that

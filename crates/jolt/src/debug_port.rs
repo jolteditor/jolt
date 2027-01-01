@@ -16,6 +16,7 @@
 //! - `appearance NAME true|false`: turns an option of the Appearance page on or off, by its key in the settings, without saving it.
 //! - `openproject PATH`: opens another project, as Open does.
 //! - `update`: updates Jolt from the feed at `JOLT_UPDATE_FEED`, signed with `JOLT_UPDATE_KEY`, and restarts it.
+//! - `clientplugins`: project client plugin instances and logical memory usage.
 //! - `unsaved`: the files with unsaved changes in the window's editors.
 //! - `projectview`: the rows of the Project view of the project in front, a star before the selected ones.
 //! - `open PATH`: opens a file in the window's editor area.
@@ -589,6 +590,7 @@ impl State {
                         return Err("no workbench".into());
                     }
                 }
+                "clientplugins" => return jolt_workbench::debug_client_plugins(window, cx),
                 "unsaved" => {
                     // unsaved: the files with unsaved changes of all open projects, `|`-separated.
                     let files = jolt_workbench::all_unsaved_files(cx);

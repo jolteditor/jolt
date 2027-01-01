@@ -3,6 +3,32 @@
 This is the design for the first client-side WebAssembly plugin. The existing Markdown editor is native today.
 The branch moves that behaviour into a bundled component. Both forms of preview follow separately.
 
+## Current implementation
+
+The first milestone loads the client component when the project first builds an editor for Markdown.
+Only `initialize` crosses the WIT boundary today. No document text enters the guest. It returns its ID,
+which the host checks against the manifest. Formatting, typing, highlighting and UI remain native.
+
+`jolt_plugins::client::Runtime` shares compiled code and accounting across sessions. The workbench
+uses provisional limits of 64 MiB per instance, 512 MiB total and one million fuel units per
+invocation. The host can override them through `Limits`. Revisit these safeguards after benchmarking editing. Three failed calls suspend the component for that project session.
+The current diagnostic goes to the log. The `clientplugins` debug command shows logical memory
+usage across the client and per-plugin counts for the front project.
+
+### Checking the runtime
+
+Run `cargo test --locked -p jolt-plugins` to check the worker catalogue, the absence of client imports,
+memory ceilings, repeated string returns and recovery after a trap. In a debug build, use
+`clientplugins` before and after opening two Markdown files in the same project. Expect one start.
+Open another project with Markdown to check that it gets its own instance. Closing that project
+should release its charge while leaving the first project running. Dropping the worker connection
+should leave both the start count and current memory unchanged.
+
+In the initial macOS debug build each Markdown instance accounted for 1,179,648 bytes of Wasm
+linear memory. Two projects used 2,359,296 bytes in total. Closing the second returned the current
+charge to 1,179,648. These figures describe the minimal component before moving editing code.
+They do not measure resident memory and are not test thresholds.
+
 ## Decisions for the first release
 
 - Ship Markdown with every client. It cannot be disabled or uninstalled independently. Check its manifest,
@@ -21,19 +47,18 @@ A failed invocation is recoverable and must never take the user's unsaved docume
 
 ## Packaging and compatibility
 
-Extend the bundle builder in `crates/jolt-plugins/build.rs`. Today it assumes every plugin directory
-produces a language-server component. Discover parts before compiling and register each with its own
-WIT world and linker. Keep the existing nine worker plugins working during the transition.
-
-Proposed `plugins/markdown/plugin.toml` fragment
+The bundle builder in `crates/jolt-plugins/build.rs` reads manifests, checks each component against
+its declared WIT world and emits separate worker and client catalogues. The client activation list
+uses the syntax language ID. The current `plugins/markdown/plugin.toml` is
 
 ```toml
 id = "markdown"
 name = "Markdown"
 api = "0.1"
+languages = ["markdown"]
 
 [parts]
-ui = "markdown.wasm"
+ui = "jolt_plugin_markdown.wasm"
 ```
 
 Jolt's bundled plugin catalogue determines which IDs are required. A third-party manifest cannot make

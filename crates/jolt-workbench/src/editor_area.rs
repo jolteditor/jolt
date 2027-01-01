@@ -348,7 +348,17 @@ enum OpenMode {
     Preview,
 }
 
+/// Shared between projects in the client, independent of worker connections.
+pub(crate) struct ClientPlugins(pub jolt_plugins::client::Runtime);
+impl gpui::Global for ClientPlugins {}
+impl Default for ClientPlugins {
+    fn default() -> Self {
+        Self(jolt_plugins::client::Runtime::new(Default::default()))
+    }
+}
+
 pub struct EditorArea {
+    pub(crate) plugins: jolt_plugins::client::Session,
     partial_changes: Entity<crate::partial_changes::PartialChanges>,
     /// The open files that can't be written, for their editors.
     protected: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<MachinePathBuf>>>,
@@ -534,6 +544,7 @@ impl EditorArea {
         })
         .detach();
         Self {
+            plugins: cx.default_global::<ClientPlugins>().0.session(),
             partial_changes: cx.new(|_| Default::default()),
             protected: Default::default(),
             cut_off: std::rc::Rc::new(std::cell::Cell::new(!servers::takes_changes(&root.machine(), cx))),
@@ -1036,6 +1047,18 @@ impl EditorArea {
     fn build_content(opened: Opened, window: &mut Window, cx: &mut Context<Self>) -> TabContent {
         match opened {
             Opened::Text(document) => {
+                // Only the language ID crosses the activation boundary. The
+                // document and the existing editing commands stay available
+                // even if the client component fails to start.
+                if let Some(language) = document.syntax().map(|syntax| syntax.language().name)
+                    && jolt_plugins::client::handles_language(language)
+                {
+                    cx.defer_in(window, move |area, _, _| {
+                        if let Err(error) = area.plugins.activate_language(language) {
+                            log::error!("Cannot activate plugins for {language}: {error:#}");
+                        }
+                    });
+                }
                 let editor = cx.new(|cx| Editor::new(document, window, cx));
                 // `FileEditorManager.getAllEditors`, for Cyclic Expand Word.
                 let (area, own) = (cx.weak_entity(), editor.entity_id());

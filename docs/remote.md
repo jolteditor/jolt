@@ -621,32 +621,26 @@ Later, for several people:
 
 ## Plugins
 
-The plugins run in the project's worker, which starts what they find. A plugin gets a `plugin.toml` with step 4, with what Jolt has to know before it runs any of the plugin:
+A bundled plugin declares its parts in `plugin.toml`. For example, Rust support runs in the project's worker.
 
 ```toml
 id = "rust"
 name = "Rust"
-description = "Rust support through rust-analyzer."
-permissions = ["run-programs", "download"]
+api = "0.1"
 
 [parts]
-worker = "worker.wasm"
+worker = "jolt_plugin_rust.wasm"
 ```
 
-- **The worker part runs in the project's worker.** It has the four functions of today. `servers` is called when a project
-  opens, the others only in trusted projects. Language servers stay out of the file, as finding them needs code.
-- **It is sent to a server like the worker**, by its hash. Jolt's build already compiles plugins for other processors, so
-  the server needs no compiler.
-- **A UI part (`ui`) is planned for, but not built.** It would run in Jolt, have no access to files or programs, and talk to
-  the worker part by messages. It can't wait for an answer, and has to work while disconnected. Lists, tables and forms
-  need none: the worker part sends the data and Jolt draws it.
-- **Worker plugins keep nothing between calls.** Jolt stores any state they need between invocations.
-- The [Markdown plugin plan](markdown-plugin.md) proposes persistent client instances with disposable caches.
-  The first client-only plugin needs no worker part and ships with the client.
-- **Settings and file types may join the file** when there is a use for them.
-
-The nine compiled plugins are about 2 MB. What running them adds to the worker is to be measured.
-
+- The worker calls `servers` when a project opens. The remaining functions run only in trusted projects.
+  Each invocation gets a fresh store. The nine worker components are bundled with the worker for its
+  target architecture. Sending independently installed components by hash is future work.
+- A UI part runs in the client. Its code comes from the local bundle even for a remote project.
+  Project sessions share compiled code and a memory budget. Each owns its own instances, which
+  survive worker disconnections. The required [Markdown component](markdown-plugin.md) has only a
+  UI part and no host imports.
+- Future communication between parts must be asynchronous. Editing unsaved documents must continue
+  while disconnected. The worker must never be able to supply executable code for the client.
 
 ## Security
 

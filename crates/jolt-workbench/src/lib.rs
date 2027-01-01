@@ -595,6 +595,23 @@ pub fn debug_log_busy(window: &gpui::Window, part: &str, on: bool, cx: &mut App)
     log.update(cx, |log, cx| log.show_busy(part, on, cx))
 }
 
+/// For the debug port: logical Wasm bytes shared by all projects and the
+/// client components instantiated for the front project.
+pub fn debug_client_plugins(window: &gpui::Window, cx: &App) -> Result<String, String> {
+    let workbench = front_workbench(window, cx).ok_or("no workbench")?;
+    let area = workbench.read(cx).editors.read(cx);
+    let stats = cx.global::<editor_area::ClientPlugins>().0.statistics();
+    let mut lines = vec![format!("client bytes={} peak={} denials={}", stats.bytes, stats.peak, stats.denials)];
+    for status in area.plugins.statistics() {
+        let memory = status.memory;
+        lines.push(format!(
+            "{} starts={} failures={} bytes={} peak={} denials={}",
+            status.id, status.starts, status.failures, memory.bytes, memory.peak, memory.denials
+        ));
+    }
+    Ok(lines.join("\n"))
+}
+
 /// For the debug port: where the editor tabs of `window` are.
 pub fn debug_tabs(window: &gpui::Window, cx: &App) -> Result<String, String> {
     let workbench = front_workbench(window, cx).ok_or("no workbench")?;
