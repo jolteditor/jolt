@@ -1,9 +1,7 @@
-//! Runs Jolt's plugins: WebAssembly components that add the language support that LSP doesn't cover,
-//! such as finding a language server. The interface is `wit/plugin.wit`, the plugins are in `plugins/`.
-//!
-//! A plugin reaches only what the `host` interface gives it. It keeps no state: each call gets a
-//! fresh instance.
+//! Jolt's WebAssembly components. Worker plugins get a fresh instance with
+//! project capabilities on each call. See [`client`] for persistent UI plugins.
 
+pub mod client;
 mod host;
 
 use std::path::PathBuf;
