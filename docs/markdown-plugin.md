@@ -66,9 +66,9 @@ and project access rules. Introducing persistent worker instances is a separate 
   time spent in imports. The existing worker fuel allowance is unsuitable as a typing latency target.
 - Cache action availability by document revision, editor selection and settings generation. Invalidate
   it on changes. Do not invoke WASM once per menu item per frame.
-- Coalesce background analysis by revision. Never queue typing behind a long parse. If background work
-  needs a separate instance, give it immutable input and disposable caches. Check document identity,
-  revision and instance generation before accepting results. Never share mutable guest pointers.
+- Coalesce background analysis by revision. Break long operations into bounded steps so typing can
+  take priority between calls. Check document identity, revision and instance generation before
+  accepting results.
 - On a trap, exhausted budget or failed cleanup, discard the result, revoke handles, cancel pending work
   and drop the store. Recreate from host state on next use. After repeated failures surface a diagnostic
   and keep basic editing available. Never replay an edit that Jolt already committed.
@@ -119,34 +119,34 @@ cannot distinguish a reusable allocation from a leak.
 - Measure cold and warm calls, guest pages, live allocations in a test guest, host handles and retained
   host bytes. Repeat equal-sized calls until usage stabilises. Check repeated open and close, large then
   small documents, returned lists of strings, cancellation, traps and store recreation.
-- Recycle an oversized idle store when useful. Evict caches first. Notify plugins of normal close for
-  cleanup, but never depend on a guest destructor running after a fault.
+- Notify plugins of normal close for cleanup, but never depend on a guest destructor after a fault.
 
-### Temporary large allocations
+### Growth policy for persistent instances
 
-Keep interactive instances small. Choose how to run an operation before granting a large memory
-budget. Raising a live store's growth limit and lowering it later cannot reclaim pages already grown.
+Use Wasmtime's standard allocator. Large operations run in the same persistent instance as ordinary
+editing. Accept its high-water mark within budget for the session. A configurable ceiling lets the
+instance grow on demand without allocating the maximum up front. Choose defaults after measuring
+representative projects, including several open at once.
+
+Jolt decides the effective limit for each plugin and enforces a shared client budget across stores.
+Use [ResourceLimiter](https://docs.wasmtime.dev/api/wasmtime/trait.ResourceLimiter.html) to account
+for initial linear memory and subsequent growth. Reserve the increase against both budgets before
+allowing growth, undo the reservation if growth fails, and release the store's charge on teardown.
+Track logical bytes separately from virtual address reservations and resident memory. Lowering a
+limit only constrains future growth.
+
+Keep documents, syntax trees, undo history, decoded images and rendered views in the host.
+For a 1 GiB input, offer bounded range reads through a snapshot handle and process results in batches.
+If an operation genuinely needs more scratch space than allowed, report the resource limit and leave
+the document unchanged. Test both a handled allocation failure and a guest allocator that traps.
+
+Measure growth requests, denials, peak linear memory and retained host resources by plugin.
+Check that repeated workloads reuse capacity and that concurrent projects respect the shared budget.
+If retained physical memory proves costly, revisit reclamation inside the runtime without changing
+the plugin contract. A custom Wasmtime memory creator cannot observe individual guest frees.
 The [WebAssembly memory control proposal](https://github.com/WebAssembly/memory-control/blob/main/proposals/memory-control/Overview.md)
-includes `memory.discard`, which could let a cooperating guest allocator release physical backing for
-unused pages without shrinking the address range. Jolt's pinned Wasmtime 52 has no such public operation.
-
-- If a job just needs to scan a 1 GiB input, keep the data in the host and offer bounded range reads.
-  Stream or batch results. Avoid a second full copy in the component bindings.
-- If the algorithm needs 1 GiB of simultaneous guest scratch space, reserve a job budget including
-  allocator overhead and result copies against a client-wide limit. Queue or refuse work that cannot
-  fit. Reuse the compiled component in a separate, short-lived client store with a fresh instance,
-  a [growth limiter](https://docs.wasmtime.dev/api/wasmtime/trait.ResourceLimiter.html) and the same
-  permissions. Pass a revisioned snapshot and options. The job cannot depend on the warm store's heap.
-- Return a bounded result, release host-side job resources and drop the entire
-  [store](https://docs.wasmtime.dev/api/wasmtime/struct.Store.html) on success, error or trap.
-  On cancellation, interrupt execution and wait for it to unwind before teardown. Dropping just the
-  instance handle in a persistent store is insufficient. Keep the interactive instance alive throughout.
-- If an unexpected spike already grew the interactive heap, rebuild that store at a safe point from
-  host state. Avoid an automatic retry of a state-changing action.
-
-Test repeated jobs that touch the allocated pages, including cancellation and failures. Verify that
-the interactive heap stays small, the job budget is released, retained memory stabilises and typing
-remains responsive. A virtual address reservation alone does not exercise physical memory pressure.
+describes discarding unused pages while preserving the address range. The first release has no
+dependency on that proposal.
 
 ## Moving today's editor support
 
