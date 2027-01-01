@@ -1,13 +1,78 @@
-//! The required client component. Editing still goes through the native handlers.
+//! The required Markdown client component. Cache one immutable parse per instance.
+use jolt_markdown::{Style, tree::Tree};
+use std::cell::RefCell;
+use std::ops::Range;
 
 wit_bindgen::generate!({ world: "client-plugin", path: "../../crates/jolt-plugins/wit" });
 
 struct Markdown;
-
 export!(Markdown);
+
+struct Snapshot {
+    revision: u64,
+    tree: Tree,
+}
+
+impl Snapshot {
+    fn chars(&self, span: Span) -> Range<usize> {
+        let index = |at| self.tree.byte_to_char(at as usize);
+        index(span.start)..index(span.end)
+    }
+}
+
+thread_local! {
+    static CURRENT: RefCell<Option<Snapshot>> = const { RefCell::new(None) };
+}
+
+fn style(action: &str) -> Option<Style> {
+    match action {
+        "org.intellij.plugins.markdown.ui.actions.styling.ToggleBoldAction" => Some(Style::Bold),
+        "org.intellij.plugins.markdown.ui.actions.styling.ToggleItalicAction" => Some(Style::Italic),
+        _ => None,
+    }
+}
 
 impl Guest for Markdown {
     fn initialize() -> String {
         "markdown".into()
+    }
+
+    fn snapshot(revision: u64, text: String) {
+        CURRENT.with_borrow_mut(|current| {
+            *current = None;
+            let tree = Tree::parse(&text);
+            *current = Some(Snapshot { revision, tree });
+        });
+    }
+
+    fn states(actions: Vec<String>, selections: Vec<Span>) -> Vec<ActionState> {
+        CURRENT.with_borrow(|current| {
+            let doc = current.as_ref().unwrap();
+            let ranges: Vec<_> = selections.into_iter().map(|span| doc.chars(span)).collect();
+            actions
+                .iter()
+                .map(|id| {
+                    let state = style(id).map(|style| style.state(&doc.tree, &ranges)).unwrap_or_default();
+                    ActionState { enabled: state.enabled, checked: state.on }
+                })
+                .collect()
+        })
+    }
+
+    fn toggle(action: String, selection: Span, turn_on: bool) -> Option<Proposal> {
+        CURRENT.with_borrow(|current| {
+            let doc = current.as_ref()?;
+            let changes = style(&action)?.toggle(&doc.tree, doc.chars(selection), turn_on)?;
+            let edits = changes
+                .edits
+                .into_iter()
+                .map(|(range, text)| Replacement {
+                    range: Span { start: doc.tree.char_to_byte(range.start) as u32, end: doc.tree.char_to_byte(range.end) as u32 },
+                    text,
+                })
+                .collect();
+            // Both emphasis delimiters are ASCII.
+            Some(Proposal { revision: doc.revision, edits, advance: changes.advance as u32 })
+        })
     }
 }

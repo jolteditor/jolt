@@ -5,4 +5,19 @@ package jolt:plugin;
 world client-plugin {
   // Called once per instance. The host checks the identity against its bundle.
   export initialize: func() -> string;
+
+  // Half-open UTF-8 byte ranges. Revisions are opaque within an instance.
+  record span { start: u32, end: u32 }
+  record action-state { enabled: bool, checked: bool }
+  record replacement { range: span, text: string }
+  record proposal {
+    revision: u64,
+    // Right to left, including consecutive inserts at the same offset.
+    edits: list<replacement>,
+    // For an empty selection, move inside the inserted text (bytes).
+    advance: u32,
+  }
+  export snapshot: func(revision: u64, text: string);
+  export states: func(actions: list<string>, selections: list<span>) -> list<action-state>;
+  export toggle: func(action: string, selection: span, turn-on: bool) -> option<proposal>;
 }

@@ -17,15 +17,16 @@
 //! Bold and other emphasis, code, links, lists and headings for the selected text of a Markdown file. All of it goes by the text, so
 //! it needs nobody who knows the language.
 
+pub(crate) mod client;
 mod emphasis;
 mod headings;
 mod link;
 mod lists;
-mod tree;
+use jolt_markdown::tree;
 
 use std::ops::Range;
 
-pub(crate) use emphasis::Style;
+pub(crate) use jolt_markdown::{State, Style};
 pub(crate) use lists::{KINDS as LIST_KINDS, ListKind};
 use tree::{Kind, Tree};
 
@@ -41,17 +42,6 @@ pub(crate) enum Styling {
     List(ListKind),
     /// With its level, 0 for text.
     Heading(u8),
-}
-
-/// Whether something can be done now, and whether it is what the text already has.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct State {
-    pub enabled: bool,
-    pub on: bool,
-}
-
-impl State {
-    const DISABLED: Self = Self { enabled: false, on: false };
 }
 
 /// A text with its carets while it changes.
@@ -136,7 +126,7 @@ pub(crate) struct Styled<'a> {
 impl<'a> Styled<'a> {
     pub fn new(document: &'a Document, carets: &'a [CaretState<usize>]) -> Self {
         let selections = carets.iter().map(|caret| caret.selection().0..caret.selection().1).collect();
-        Self { document, carets, selections, tree: Tree::of(document) }
+        Self { document, carets, selections, tree: Tree::parse(&document.contents()) }
     }
 
     pub fn state(&self, styling: Styling) -> State {
@@ -167,7 +157,7 @@ impl Styling {
             _ => {
                 for caret in draft.from_last() {
                     match self {
-                        Self::Style(style) => style.toggle(draft, caret, on),
+                        Self::Style(style) => emphasis::toggle(style, draft, caret, on),
                         Self::List(kind) => kind.toggle(draft, caret, on),
                         Self::Heading(level) => headings::set(draft, caret, level),
                         Self::Link => {}

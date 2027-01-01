@@ -10,6 +10,7 @@ publish.workspace = true
 debug-port = []
 
 [dependencies]
+anyhow.workspace = true
 chrono.workspace = true
 encoding_rs.workspace = true
 jolt-diff.workspace = true
@@ -23,7 +24,8 @@ jolt-theme.workspace = true
 jolt-ui.workspace = true
 log.workspace = true
 percent-encoding = "2"
-pulldown-cmark = { version = "0.13.6", default-features = false }
+jolt-markdown = { path = "../jolt-markdown" }
+jolt-plugins.workspace = true
 regex.workspace = true
 ropey.workspace = true
 roxmltree.workspace = true

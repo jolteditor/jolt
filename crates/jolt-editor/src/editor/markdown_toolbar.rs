@@ -22,7 +22,7 @@ use jolt_ui::popup_menu::{ActionGroups, ActionTexts, MenuEntry, MenuIcon};
 
 use super::selection_toolbar::PLACE;
 use super::*;
-use crate::markdown_styling::{Draft, LIST_KINDS, ListKind, State, Style, Styled, Styling};
+use crate::markdown_styling::{Draft, LIST_KINDS, ListKind, State, Style, Styled, Styling, client};
 
 const GROUP: &str = "Markdown.Toolbar.Floating";
 const HEADING: &str = "Markdown.Styling.SetHeaderLevel";
@@ -100,6 +100,25 @@ fn font_of_level(level: u8, cx: &App) -> ItemFont {
 }
 
 impl Editor {
+    pub fn set_client_plugins(&mut self, session: jolt_plugins::client::SharedSession) {
+        self.plugins = std::cell::OnceCell::from(session);
+    }
+
+    fn client_plugins(&self) -> &jolt_plugins::client::SharedSession {
+        // Standalone editors have no project.
+        self.plugins.get_or_init(|| Rc::new(RefCell::new(jolt_plugins::client::Runtime::new(Default::default()).session())))
+    }
+
+    fn emphasis_states(&self, carets: &[CaretState<usize>]) -> [State; 2] {
+        if self.document.rope().len_bytes() > LARGEST {
+            return Default::default();
+        }
+        client::states(&mut self.client_plugins().borrow_mut(), &self.document, carets).unwrap_or_else(|error| {
+            log::error!("Cannot query Markdown actions: {error:#}");
+            Default::default()
+        })
+    }
+
     pub(super) fn key_context(&self) -> &'static str {
         if self.is_markdown() { "Editor Markdown" } else { "Editor" }
     }
@@ -114,8 +133,12 @@ impl Editor {
             return [State::default(); N];
         }
         let carets = self.char_carets();
-        let styled = Styled::new(&self.document, &carets);
-        stylings.map(|styling| styled.state(styling))
+        let mut styled = None;
+        let mut emphasis = None;
+        stylings.map(|styling| match client::index(styling) {
+            Some(i) => emphasis.get_or_insert_with(|| self.emphasis_states(&carets))[i],
+            None => styled.get_or_insert_with(|| Styled::new(&self.document, &carets)).state(styling),
+        })
     }
 
     /// `hasIgnoredParent`, for the toolbar.
@@ -159,7 +182,17 @@ impl Editor {
         let old = self.document.clone();
         let copied = matches!(styling, Styling::Link).then(|| self.copied_address(cx)).flatten();
         let mut draft = Draft::new(&old, self.char_carets());
-        styling.perform(&mut draft, copied.as_deref());
+        if let Some(i) = client::index(styling) {
+            if self.viewer || old.rope().len_bytes() > LARGEST {
+                return;
+            }
+            if let Err(error) = client::perform(&mut self.client_plugins().borrow_mut(), i, &old, &mut draft) {
+                log::error!("Markdown formatting failed: {error:#}");
+                return;
+            }
+        } else {
+            styling.perform(&mut draft, copied.as_deref());
+        }
         let (start, removed, inserted) = commands::difference(&old.contents(), &draft.document.contents());
         let edit: [(Range<usize>, String); 1] = [(start..start + removed.chars().count(), inserted)];
         if edit[0].0.is_empty() && edit[0].1.is_empty() {
@@ -187,6 +220,7 @@ impl Editor {
     pub(super) fn markdown_buttons(&self, cx: &App) -> Vec<HintButton> {
         let carets = self.char_carets();
         let styled = Styled::new(&self.document, &carets);
+        let emphasis = self.emphasis_states(&carets);
         let mut buttons = Vec::new();
         let mut separated = false;
         for entry in ActionGroups::entries_at(GROUP, PLACE, cx) {
@@ -207,7 +241,7 @@ impl Editor {
                 }
                 id => {
                     let Some(styling) = styling_of(id) else { continue };
-                    let state = styled.state(styling);
+                    let state = client::index(styling).map_or_else(|| styled.state(styling), |i| emphasis[i]);
                     let mut button = HintButton::new(item.id.clone(), item.text.clone());
                     if let MenuIcon::Path(path) = &item.icon {
                         button = button.icon(path.clone());
@@ -419,6 +453,20 @@ mod tests {
         fn first_line(&mut self) -> String {
             self.with(|editor, _, _| editor.document.contents().lines().next().unwrap_or_default().to_owned())
         }
+    }
+
+    #[gpui::test]
+    fn viewers_disable_component_actions(cx: &mut TestAppContext) {
+        let mut tried = Tried::new(cx);
+        tried.select(0, 5..10, 1);
+        tried.with(|editor, _, cx| {
+            editor.set_viewer(true, cx);
+            for id in &ACTIONS[..2] {
+                assert_eq!(editor.markdown_action(id), Some((false, false)));
+                editor.change_styling(styling_of(id).unwrap(), cx);
+            }
+            assert_eq!(editor.document.contents(), TEXT);
+        });
     }
 
     #[gpui::test]

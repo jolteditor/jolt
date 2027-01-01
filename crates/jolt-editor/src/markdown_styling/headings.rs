@@ -51,7 +51,7 @@ pub fn state(document: &Document, tree: &Tree, selections: &[Range<usize>], want
 
 /// `setSelected`
 pub fn set(draft: &mut Draft, caret: usize, wanted: u8) {
-    let tree = Tree::of(&draft.document);
+    let tree = Tree::parse(&draft.document.contents());
     let document = draft.document.clone();
     let selection = draft.selection(caret);
     let signs = "#".repeat(wanted.into());

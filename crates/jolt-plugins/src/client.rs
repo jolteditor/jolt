@@ -1,7 +1,11 @@
 //! Persistent client components. Only the compiled code and the memory budget
 //! are shared between projects. The linker has no WASI or worker functions.
 
+mod formatting;
 mod memory;
+pub use formatting::Changes;
+
+pub type SharedSession = std::rc::Rc<std::cell::RefCell<Session>>;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -39,7 +43,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { per_instance: 64 << 20, total: 512 << 20, fuel_per_call: 1_000_000 }
+        Self { per_instance: 64 << 20, total: 512 << 20, fuel_per_call: 500_000_000 }
     }
 }
 
@@ -93,6 +97,8 @@ impl Runtime {
 }
 
 struct Instance {
+    revision: u64,
+    snapshot: Option<ropey::Rope>,
     bindings: ClientPlugin,
     store: Store<Memory>,
 }
@@ -105,7 +111,7 @@ impl Instance {
         store.limiter(|memory| memory);
         store.set_fuel(runtime.limits.fuel_per_call)?;
         let bindings = ClientPlugin::instantiate(&mut store, component, &Linker::new(engine))?;
-        let mut instance = Self { bindings, store };
+        let mut instance = Self { bindings, store, snapshot: None, revision: 0 };
         let actual = instance.invoke(runtime.limits.fuel_per_call, |bindings, store| bindings.call_initialize(store))?;
         ensure!(actual == id, "expected {id}, component returned {actual:?}");
         Ok(instance)

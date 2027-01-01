@@ -3490,12 +3490,15 @@ dependencies = [
 name = "jolt-editor"
 version = "0.2.0"
 dependencies = [
+ "anyhow",
  "chrono",
  "encoding_rs",
  "futures",
  "gpui",
  "jolt-diff",
  "jolt-icons",
+ "jolt-markdown",
+ "jolt-plugins",
  "jolt-syntax",
  "jolt-text",
  "jolt-theme",
@@ -3503,7 +3506,6 @@ dependencies = [
  "jolt-util",
  "log",
  "percent-encoding",
- "pulldown-cmark",
  "rand 0.9.5",
  "regex",
  "ropey",
@@ -3591,6 +3593,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "jolt-markdown"
+version = "0.2.0"
+dependencies = [
+ "pulldown-cmark",
+]
+
+[[package]]
 name = "jolt-platform"
 version = "0.2.0"
 dependencies = [
@@ -3617,6 +3626,7 @@ dependencies = [
  "anyhow",
  "jolt-env",
  "log",
+ "ropey",
  "serde",
  "toml 1.2.3+spec-1.1.0",
  "wasmtime",

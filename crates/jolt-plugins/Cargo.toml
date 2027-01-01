@@ -10,6 +10,7 @@ publish.workspace = true
 anyhow.workspace = true
 jolt-env.workspace = true
 log.workspace = true
+ropey.workspace = true
 # No compiler: `build.rs` compiles the bundled plugins to machine code.
 wasmtime = { version = "52", default-features = false, features = ["anyhow", "component-model", "runtime", "std"] }
 

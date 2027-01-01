@@ -1,16 +1,29 @@
 # Markdown as a required client plugin
 
-This is the design for the first client-side WebAssembly plugin. The existing Markdown editor is native today.
-The branch moves that behaviour into a bundled component. Both forms of preview follow separately.
+Markdown is the first required client-side WebAssembly plugin. Both forms of preview follow separately.
 
 ## Current implementation
 
-The first milestone loads the client component when the project first builds an editor for Markdown.
-Only `initialize` crosses the WIT boundary today. No document text enters the guest. It returns its ID,
-which the host checks against the manifest. Formatting, typing, highlighting and UI remain native.
+The first Markdown editor in a project activates the component. The host checks the ID returned by
+`initialize` against the manifest. Editors in the project share that session, including split views.
+Bold and Italic now query `states` together and use `toggle` for both shortcuts and toolbar clicks.
+The remaining actions, typing, highlighting and UI stay native. The portable parser and emphasis
+rules live in `jolt-markdown` while native actions still need them.
+
+The host retains one immutable rope per instance and sends `snapshot` only when its identity changes.
+The guest replaces its cached parse and remembers the host's revision. This first interface copies
+the complete text up to the existing 2,500 KiB formatting limit. Changing documents, editing or
+processing another caret on a changed draft can require another copy. Before moving typing, add
+incremental updates or bounded reads and measure input latency.
+
+For now a proposal covers one selection. The host validates the revision and right-to-left UTF-8
+replacements, including a possible caret advance into inserted delimiters. Jolt tracks selection
+direction and affinity while applying each proposal to a private draft, last caret first. Only the
+final difference and carets reach the editor as a single named undo command. An error discards the
+draft. No clipboard, worker, GPUI or filesystem access enters the component.
 
 `jolt_plugins::client::Runtime` shares compiled code and accounting across sessions. The workbench
-uses provisional limits of 64 MiB per instance, 512 MiB total and one million fuel units per
+uses provisional limits of 64 MiB per instance, 512 MiB total and 500 million fuel units per
 invocation. The host can override them through `Limits`. Revisit these safeguards after benchmarking editing. Three failed calls suspend the component for that project session.
 The current diagnostic goes to the log. The `clientplugins` debug command shows logical memory
 usage across the client and per-plugin counts for the front project.
@@ -18,7 +31,9 @@ usage across the client and per-plugin counts for the front project.
 ### Checking the runtime
 
 Run `cargo test --locked -p jolt-plugins` to check the worker catalogue, the absence of client imports,
-memory ceilings, repeated string returns and recovery after a trap. In a debug build, use
+memory ceilings, proposal validation, repeated string returns and recovery after a trap.
+Run `cargo test --locked -p jolt-editor --lib markdown` for native and guest comparisons, including
+selection direction, Unicode, tables, multiple carets, viewers and toolbar undo. In a debug build, use
 `clientplugins` before and after opening two Markdown files in the same project. Expect one start.
 Open another project with Markdown to check that it gets its own instance. Closing that project
 should release its charge while leaving the first project running. Dropping the worker connection

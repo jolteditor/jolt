@@ -1,0 +1,10 @@
+[package]
+name = "jolt-markdown"
+description = "Portable Markdown parsing and formatting shared during the client plugin migration."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pulldown-cmark = { version = "0.13.6", default-features = false }

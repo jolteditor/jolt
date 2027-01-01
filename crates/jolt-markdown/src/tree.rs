@@ -1,10 +1,24 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/lang/parser/at/MarkdownAtPathLexer.kt
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/lang/parser/testlink/TestLinkSequentialParser.kt
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/MarkdownActionUtil.kt
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/styling/BaseToggleStateAction.kt
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/styling/CreateOrChangeListActionGroup.kt
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/styling/MarkdownCreateLinkAction.kt
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/styling/SetHeaderLevelAction.kt
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/styling/SetHeaderLevelImpl.kt
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/styling/ToggleBoldAction.java
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/styling/ToggleCodeSpanAction.java
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/styling/ToggleItalicAction.java
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/styling/ToggleStrikethroughAction.java
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/floating/MarkdownFloatingToolbar.kt
+
 //! What a Markdown text consists of, by places in it: what IntelliJ's actions look up in its syntax tree.
 
 use std::ops::Range;
 
 use pulldown_cmark::{BrokenLink, CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
-
-use crate::Document;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -67,26 +81,36 @@ impl Node {
 }
 
 pub struct Tree {
+    // ASCII byte and character indices coincide.
+    offsets: Option<Vec<usize>>,
     pub text: Vec<char>,
     /// Each before what is in it.
     pub nodes: Vec<Node>,
 }
 
 impl Tree {
-    pub fn of(document: &Document) -> Self {
-        let source = document.contents();
+    pub fn byte_to_char(&self, byte: usize) -> usize {
+        self.offsets.as_ref().map_or(byte, |offsets| offsets.binary_search(&byte).expect("invalid UTF-8 boundary"))
+    }
+
+    pub fn char_to_byte(&self, index: usize) -> usize {
+        self.offsets.as_ref().map_or(index, |offsets| offsets[index])
+    }
+
+    pub fn parse(source: &str) -> Self {
+        let offsets = (!source.is_ascii()).then(|| source.char_indices().map(|(at, _)| at).chain([source.len()]).collect());
         let text: Vec<char> = source.chars().collect();
         let options =
             Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
         // A link counts as one without its definition too.
         let mut missing = |_: BrokenLink| Some((CowStr::Borrowed(""), CowStr::Borrowed("")));
-        let parser = Parser::new_with_broken_link_callback(&source, options, Some(&mut missing)).into_offset_iter();
-        let mut tree = Self { text, nodes: Vec::new() };
+        let parser = Parser::new_with_broken_link_callback(source, options, Some(&mut missing)).into_offset_iter();
+        let mut tree = Self { offsets, text, nodes: Vec::new() };
         let mut open: Vec<usize> = Vec::new();
         // The text of an item without blank lines around it, which the parser doesn't say is a paragraph.
         let mut loose: Option<usize> = None;
         for (event, bytes) in parser {
-            let range = document.byte_to_char(bytes.start)..document.byte_to_char(bytes.end);
+            let range = tree.byte_to_char(bytes.start)..tree.byte_to_char(bytes.end);
             let (kind, sign, is_open) = match &event {
                 Event::Start(tag) => (Self::kind(tag), Self::sign(tag, &tree.text[range.start.min(tree.text.len())..]), true),
                 Event::End(end) => {

@@ -602,7 +602,7 @@ pub fn debug_client_plugins(window: &gpui::Window, cx: &App) -> Result<String, S
     let area = workbench.read(cx).editors.read(cx);
     let stats = cx.global::<editor_area::ClientPlugins>().0.statistics();
     let mut lines = vec![format!("client bytes={} peak={} denials={}", stats.bytes, stats.peak, stats.denials)];
-    for status in area.plugins.statistics() {
+    for status in area.plugins.borrow().statistics() {
         let memory = status.memory;
         lines.push(format!(
             "{} starts={} failures={} bytes={} peak={} denials={}",

@@ -352,3 +352,34 @@ fn lists_come_and_go() {
     let four = "* First\n* Second\n* Third\n* Fourth";
     list(BULLETS, four, Some(8..25), "* First\nSecond\nThird\n* Fourth");
 }
+
+#[test]
+fn component_matches_native_text_and_caret_affinity() {
+    let mut session = jolt_plugins::client::Runtime::new(Default::default()).session();
+    for text in [
+        "<caret>",
+        "🐈 <selection>café 中文</selection>!",
+        "<selection><caret>one</selection> and <selection>two</selection>",
+        "x<caret>y z<caret>",
+        "**<selection>bold</selection>**",
+        "*<selection>italic</selection>*",
+        "**a <selection>part</selection> left**",
+        "[<selection>text</selection>](url)",
+        "`<selection>code</selection>`",
+        "| <selection>one | two</selection> |\n| --- | --- |\n| a | b |",
+    ] {
+        for style in [BOLD, ITALIC] {
+            let mut native = draft(text);
+            let mut guest = draft(text);
+            let i = client::index(style).unwrap();
+            let state = Styled::new(&native.document, &native.carets).state(style);
+            assert_eq!(client::states(&mut session, &native.document, &native.carets).unwrap()[i], state, "{text}");
+            client::perform(&mut session, i, &native.document, &mut guest).unwrap();
+            if state.enabled {
+                style.perform(&mut native, None);
+            }
+            assert_eq!(guest.document.contents(), native.document.contents(), "{text}");
+            assert_eq!(guest.carets, native.carets, "{text}");
+        }
+    }
+}

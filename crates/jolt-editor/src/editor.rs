@@ -666,6 +666,7 @@ pub struct Editor {
     /// What is marked in the text is of a command.
     marks_command: bool,
     renaming: Option<renaming::Renaming>,
+    plugins: std::cell::OnceCell<jolt_plugins::client::SharedSession>,
     document: Arc<Document>,
     focus_handle: FocusHandle,
     scroll: Point<Pixels>,
@@ -1671,6 +1672,7 @@ impl Editor {
             })
         });
         let mut editor = Self {
+            plugins: Default::default(),
             document,
             whole_occurrence: false,
             wrap_occurrence: false,

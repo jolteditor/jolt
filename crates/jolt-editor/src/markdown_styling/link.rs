@@ -42,7 +42,7 @@ pub fn wrap(draft: &mut Draft, caret: usize, copied: Option<&str>) {
 
 /// `setSelected` of a link that is one: its text stays.
 pub fn unwrap_all(draft: &mut Draft) {
-    let tree = Tree::of(&draft.document);
+    let tree = Tree::parse(&draft.document.contents());
     let mut order: Vec<usize> = (0..draft.carets.len()).collect();
     order.sort_by_key(|caret| std::cmp::Reverse(draft.carets[*caret].caret));
     let mut done: Vec<Range<usize>> = Vec::new();

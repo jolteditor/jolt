@@ -1,214 +1,46 @@
-//! Bold, italic, struck through text and code (`BaseToggleStateAction`).
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/lang/parser/at/MarkdownAtPathLexer.kt
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/lang/parser/testlink/TestLinkSequentialParser.kt
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/MarkdownActionUtil.kt
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/styling/BaseToggleStateAction.kt
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/styling/CreateOrChangeListActionGroup.kt
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/styling/MarkdownCreateLinkAction.kt
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/styling/SetHeaderLevelAction.kt
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/styling/SetHeaderLevelImpl.kt
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/styling/ToggleBoldAction.java
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/styling/ToggleCodeSpanAction.java
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/styling/ToggleItalicAction.java
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/styling/ToggleStrikethroughAction.java
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/floating/MarkdownFloatingToolbar.kt
 
-use std::ops::Range;
-
-use super::tree::{Kind, Node, Tree};
-use super::{Draft, State};
+use super::{Draft, Kind, Style, Tree};
 use crate::Document;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Style {
-    Bold,
-    Italic,
-    Strikethrough,
-    Code,
-}
-
+use jolt_markdown::{Changes, backticks};
+use std::ops::Range;
 const BLANKS: [char; 3] = [' ', '\t', '\n'];
 
-impl Style {
-    fn kind(self) -> Kind {
-        match self {
-            Self::Bold => Kind::Strong,
-            Self::Italic => Kind::Emphasis,
-            Self::Strikethrough => Kind::Strikethrough,
-            Self::Code => Kind::CodeSpan,
-        }
+fn apply(draft: &mut Draft, caret: usize, changes: Changes) {
+    for (range, text) in changes.edits {
+        draft.replace(range, &text);
     }
-
-    /// `getBoundString`, with the emphasis style that IntelliJ starts with.
-    fn sign(self, text: &[char]) -> String {
-        match self {
-            Self::Bold => "**".into(),
-            Self::Italic => "*".into(),
-            Self::Strikethrough => "~~".into(),
-            Self::Code => backticks(text, 1),
-        }
-    }
-
-    /// `getFormattingRange`: without the blanks at its ends, but for code.
-    fn trimmed(self, text: &[char], range: Range<usize>) -> Range<usize> {
-        if self == Self::Code { range } else { trimmed(text, range) }
-    }
-
-    /// `elementsToProhibit`: nothing in these gets a style, unless it is their own.
-    fn is_kept_out_of(self, kind: Kind) -> bool {
-        kind != self.kind() && (kind.is_link() || matches!(kind, Kind::Fence | Kind::CodeSpan))
-    }
-
-    /// `isSelected`, and whether it can be performed.
-    pub fn state(self, tree: &Tree, selections: &[Range<usize>]) -> State {
-        let is_off = |selection: &Range<usize>| {
-            let (first, last) = (tree.leaf(selection.start), tree.leaf(selection.end));
-            self.crosses(tree, selection.clone()) || tree.around(first, last, |kind| self.is_kept_out_of(kind)).is_some()
-        };
-        if tree.text.is_empty() {
-            return State { enabled: true, on: false };
-        }
-        if selections.iter().any(is_off) {
-            return State::DISABLED;
-        }
-        let has_style = |range: &Range<usize>| self.around(tree, range.clone()).is_some();
-        let cells: Option<Vec<_>> = selections.iter().map(|selection| cells(tree, selection)).collect();
-        if let Some(cells) = cells {
-            let cells: Vec<_> = cells.into_iter().flatten().collect();
-            return State { enabled: true, on: !cells.is_empty() && cells.iter().all(has_style) };
-        }
-        let with = selections.iter().filter(|selection| has_style(selection)).count();
-        State { enabled: with == 0 || with == selections.len(), on: with == selections.len() }
-    }
-
-    /// `findFormattingParent`: the part with this style that a range is in, or that all of its text is in.
-    fn around(self, tree: &Tree, range: Range<usize>) -> Option<&Node> {
-        let range = self.trimmed(&tree.text, range);
-        let first = tree.leaf(range.start);
-        let last = if range.is_empty() { first } else { range.end - 1 };
-        if let Some(node) = tree.around(first, last, |kind| kind == self.kind()) {
-            return Some(node);
-        }
-        tree.around(first, last, |_| true).filter(|_| !range.is_empty())?;
-        let content = content_in(tree, range.clone())?;
-        tree.nodes.iter().find(|node| node.kind == self.kind() && node.contains(content.start) && node.contains(content.end - 1))
-    }
-
-    /// `selectionCrossesFormatting`: whether a range starts or ends inside something without being all in it.
-    fn crosses(self, tree: &Tree, range: Range<usize>) -> bool {
-        let range = self.trimmed(&tree.text, range);
-        let is_in = |outer: &Range<usize>, inner: &Range<usize>| outer.start <= inner.start && inner.end <= outer.end;
-        // `isCrossedBySelection`
-        let crosses = |node: &Node| {
-            if is_in(&range, &node.range) {
-                return false;
-            }
-            if node.kind == self.kind() {
-                let covers = || content_in(tree, node.range.clone()).is_some_and(|content| is_in(&range, &content));
-                return !is_in(&node.content(), &range) && !(is_in(&node.range, &range) && covers());
-            }
-            let is_emphasis = matches!(node.kind, Kind::Strong | Kind::Emphasis | Kind::Strikethrough);
-            self.is_kept_out_of(node.kind) || is_emphasis && !is_in(&node.content(), &range)
-        };
-        !range.is_empty() && tree.nodes.iter().any(|node| (node.contains(range.start) || node.contains(range.end - 1)) && crosses(node))
-    }
-
-    /// `processCaret`
-    pub fn toggle(self, draft: &mut Draft, caret: usize, on: bool) {
-        let tree = Tree::of(&draft.document);
-        let selection = draft.selection(caret);
-        if let Some(cells) = cells(&tree, &selection) {
-            let removes = !on || (!cells.is_empty() && cells.iter().all(|cell| self.around(&tree, cell.clone()).is_some()));
-            for cell in cells.into_iter().rev() {
-                match self.around(&tree, cell.clone()) {
-                    Some(node) if removes => self.remove(draft, &tree, cell, node),
-                    None if !removes => self.add(draft, caret, cell),
-                    _ => {}
-                }
-            }
-            return;
-        }
-        match self.around(&tree, selection.clone()) {
-            Some(node) => self.remove(draft, &tree, selection, node),
-            None if on && self == Self::Code => add_code(draft, &tree, caret, selection),
-            None if on => self.add(draft, caret, selection),
-            None => {}
-        }
-    }
-
-    /// `removeEmphasisFromSelection`
-    fn remove(self, draft: &mut Draft, tree: &Tree, selection: Range<usize>, node: &Node) {
-        let text = &tree.text;
-        let node_range = node.range.clone();
-        let length = if self == Self::Code { tree.run(node_range.start, '`') } else { node.sign };
-        let sign: String = text[node_range.start..node_range.start + length].iter().collect();
-        let is_content = node_range.start + length == selection.start && node_range.end - length == selection.end;
-        let covers =
-            || content_in(tree, node_range.clone()).is_some_and(|content| selection.start <= content.start && content.end <= selection.end);
-        if is_content || covers() {
-            draft.replace(node_range.end - length..node_range.end, "");
-            draft.replace(node_range.start..node_range.start + length, "");
-            return;
-        }
-        let Range { start: mut from, end: mut to } = selection;
-        if self != Self::Code {
-            while from > node_range.start + length && text[from - 1].is_whitespace() {
-                from -= 1;
-            }
-            while to + length < node_range.end && text[to].is_whitespace() {
-                to += 1;
-            }
-        }
-        if to + length == node_range.end {
-            draft.replace(to..node_range.end, "");
-        } else {
-            draft.replace(to..to, &sign);
-        }
-        if from == node_range.start + length {
-            draft.replace(node_range.start..from, "");
-        } else {
-            draft.replace(from..from, &sign);
-        }
-    }
-
-    /// `addEmphasisToSelection`
-    fn add(self, draft: &mut Draft, caret: usize, selection: Range<usize>) {
-        let text = draft.chars();
-        let trimmed = self.trimmed(&text, selection.clone());
-        let range = if trimmed.is_empty() { selection.clone() } else { trimmed };
-        let sign = self.sign(&text[range.clone()]);
-        draft.replace(range.end..range.end, &sign);
-        draft.replace(range.start..range.start, &sign);
-        if selection.is_empty() {
-            draft.move_caret(caret, draft.carets[caret].caret + sign.chars().count());
-        }
+    if changes.advance > 0 {
+        draft.move_caret(caret, draft.carets[caret].caret + changes.advance);
     }
 }
-
-fn trimmed(text: &[char], range: Range<usize>) -> Range<usize> {
-    let part = &text[range.clone()];
-    let start = range.start + part.iter().take_while(|c| c.is_whitespace()).count();
-    let end = range.end - part.iter().rev().take_while(|c| c.is_whitespace()).count();
-    if start < end { start..end } else { start..start }
-}
-
-/// From the first to the last character in a range that isn't a sign.
-fn content_in(tree: &Tree, range: Range<usize>) -> Option<Range<usize>> {
-    let start = range.clone().find(|at| tree.is_content(*at))?;
-    Some(start..range.rev().find(|at| tree.is_content(*at))? + 1)
-}
-
-/// `getTableSelection`: the texts of the cells that are selected in a table, or nothing when the selection isn't all in one.
-fn cells(tree: &Tree, selection: &Range<usize>) -> Option<Vec<Range<usize>>> {
-    if selection.is_empty() {
-        return None;
+pub(super) fn toggle(style: Style, draft: &mut Draft, caret: usize, on: bool) {
+    let tree = Tree::parse(&draft.document.contents());
+    let selection = draft.selection(caret);
+    match style.toggle(&tree, selection.clone(), on) {
+        Some(changes) => apply(draft, caret, changes),
+        None => add_code(draft, &tree, caret, selection),
     }
-    let first = tree.leaf(selection.start);
-    let table = tree.around(first, first, |kind| kind == Kind::Table)?;
-    if selection.end > table.range.end {
-        return None;
-    }
-    let cells = tree.nodes.iter().filter(|node| node.kind == Kind::Cell && table.contains(node.range.start));
-    let selected = cells.filter_map(|cell| {
-        let (start, end) = (cell.range.start.max(selection.start), cell.range.end.min(selection.end));
-        (start < end).then(|| trimmed(&tree.text, start..end)).filter(|range| !range.is_empty())
-    });
-    Some(selected.collect())
 }
-
-/// `backtickDelimiter`: more of them than follow each other in a text.
-fn backticks(text: &[char], least: usize) -> String {
-    let longest = text.split(|c| *c != '`').map(<[char]>::len).max().unwrap_or(0);
-    "`".repeat(least.max(longest + 1))
+fn inline_code(draft: &mut Draft, caret: usize, selection: Range<usize>) {
+    let mut changes = Changes::default();
+    Style::Code.add(&mut changes, &draft.chars(), selection);
+    apply(draft, caret, changes);
 }
-
 /// The innermost quote or item that all of a selection is in (`ToggleCodeSpanAction.Container`).
 struct Container {
     /// What puts a line into the column of its text.
@@ -290,7 +122,7 @@ fn add_code(draft: &mut Draft, tree: &Tree, caret: usize, selection: Range<usize
     let Range { mut start, mut end } = selection.clone();
     let blanks = text[start..end].iter().take_while(|c| BLANKS.contains(c)).count();
     if start + blanks == end {
-        return Style::Code.add(draft, caret, selection);
+        return inline_code(draft, caret, selection);
     }
     let first = start + blanks;
     let last = end - 1 - text[start..end].iter().rev().take_while(|c| BLANKS.contains(c)).count();
@@ -313,7 +145,7 @@ fn add_code(draft: &mut Draft, tree: &Tree, caret: usize, selection: Range<usize
     let ends_line = has_final_break || end == last_line_end;
     let inline = start..if has_final_break { end - 1 } else { end };
     if first_line == last_line && !ends_line {
-        return Style::Code.add(draft, caret, inline);
+        return inline_code(draft, caret, inline);
     }
     let container = Container::around(&document, tree, first, last);
     let prefix = container.as_ref().map_or("", |container| &container.prefix);
@@ -324,7 +156,7 @@ fn add_code(draft: &mut Draft, tree: &Tree, caret: usize, selection: Range<usize
     });
     let starts_line = if after_marker { start <= content } else { is_line_start(&text[first_line_start..start]) };
     if first_line == last_line && !starts_line {
-        return Style::Code.add(draft, caret, inline);
+        return inline_code(draft, caret, inline);
     }
     let sign = backticks(&text[start..end], 3);
     let fence = format!("{prefix}{sign}");

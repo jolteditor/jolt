@@ -358,7 +358,7 @@ impl Default for ClientPlugins {
 }
 
 pub struct EditorArea {
-    pub(crate) plugins: jolt_plugins::client::Session,
+    pub(crate) plugins: jolt_plugins::client::SharedSession,
     partial_changes: Entity<crate::partial_changes::PartialChanges>,
     /// The open files that can't be written, for their editors.
     protected: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<MachinePathBuf>>>,
@@ -544,7 +544,7 @@ impl EditorArea {
         })
         .detach();
         Self {
-            plugins: cx.default_global::<ClientPlugins>().0.session(),
+            plugins: std::rc::Rc::new(std::cell::RefCell::new(cx.default_global::<ClientPlugins>().0.session())),
             partial_changes: cx.new(|_| Default::default()),
             protected: Default::default(),
             cut_off: std::rc::Rc::new(std::cell::Cell::new(!servers::takes_changes(&root.machine(), cx))),
@@ -1047,19 +1047,18 @@ impl EditorArea {
     fn build_content(opened: Opened, window: &mut Window, cx: &mut Context<Self>) -> TabContent {
         match opened {
             Opened::Text(document) => {
-                // Only the language ID crosses the activation boundary. The
-                // document and the existing editing commands stay available
-                // even if the client component fails to start.
-                if let Some(language) = document.syntax().map(|syntax| syntax.language().name)
-                    && jolt_plugins::client::handles_language(language)
-                {
-                    cx.defer_in(window, move |area, _, _| {
-                        if let Err(error) = area.plugins.activate_language(language) {
-                            log::error!("Cannot activate plugins for {language}: {error:#}");
-                        }
-                    });
-                }
+                let language = document.syntax().map(|syntax| syntax.language().name);
                 let editor = cx.new(|cx| Editor::new(document, window, cx));
+                let view = editor.clone();
+                cx.defer_in(window, move |area, _, cx| {
+                    view.update(cx, |editor, _| editor.set_client_plugins(area.plugins.clone()));
+                    if let Some(language) = language
+                        && jolt_plugins::client::handles_language(language)
+                        && let Err(error) = area.plugins.borrow_mut().activate_language(language)
+                    {
+                        log::error!("Cannot activate plugins for {language}: {error:#}");
+                    }
+                });
                 // `FileEditorManager.getAllEditors`, for Cyclic Expand Word.
                 let (area, own) = (cx.weak_entity(), editor.entity_id());
                 let others = move |cx: &App| {

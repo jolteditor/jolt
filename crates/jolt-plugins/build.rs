@@ -44,6 +44,7 @@ fn build() {
     println!("cargo::rerun-if-changed=wit");
     println!("cargo::rerun-if-changed={}", plugins_dir.display());
 
+    println!("cargo::rerun-if-changed=../jolt-markdown");
     let target_dir = out_dir.join("plugins");
     build_plugins(&plugins_dir, &target_dir);
 
