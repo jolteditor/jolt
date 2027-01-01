@@ -1,0 +1,5 @@
+linux-aarch64 cad6f3150689dda8956e5aaa091a316f72a4ab444a15f23f7fbd24b9acec57bc https://github.com/jolteditor/jolt/releases/download/canary/jolt-0.2.0-canary.312-linux-aarch64.tar.gz
+linux-x86_64 b213903735745ff06a3f41558d851e74bbcb597aa1154de95aa9477883815942 https://github.com/jolteditor/jolt/releases/download/canary/jolt-0.2.0-canary.312-linux-x86_64.tar.gz
+macos-aarch64 bed78f798ba02c69c18543e159940595080bf6a25aba9f674847aa6bf6231492 https://github.com/jolteditor/jolt/releases/download/canary/jolt-0.2.0-canary.312-macos-aarch64.tar.gz
+windows-aarch64 8e5472c3e0e1920b53aa32f6c03c3946db49906fbe60ba800fbb732a1540007d https://github.com/jolteditor/jolt/releases/download/canary/jolt-0.2.0-canary.312-windows-aarch64.exe
+windows-x86_64 60f27d7256bd0520fb73c2a28bd752650dc717d2c01b537dc6731e5902f4464a https://github.com/jolteditor/jolt/releases/download/canary/jolt-0.2.0-canary.312-windows-x86_64.exe
