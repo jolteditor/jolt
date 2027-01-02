@@ -231,6 +231,9 @@ dependency on that proposal.
 
 ## Moving today's editor support
 
+See [Shared syntax for client plugins](plugin-syntax.md) for current grammar ownership,
+the proposed snapshot and query APIs, and the Markdown paste experiment.
+
 | Area and current source | Plugin contribution | Platform responsibility |
 |---|---|---|
 | `jolt-text/src/file_types.rs`, `jolt-workbench/src/file_type.rs` | Extensions, display name and icon | File type lookup, opening and associations |
