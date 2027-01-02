@@ -13,7 +13,7 @@ This standalone workspace has no effect on Jolt's build or plugin format.
 
 ## Benchmark
 
-The script builds four sets of modules using Clang -O3 and the same release.
+The stock driver compares four sets of modules using Clang -O3 and the same release.
 All transforms operate on temporary C files. The extracted archive is untouched.
 
 - `base` compiles the original parser and scanner.
@@ -55,3 +55,62 @@ be measurement noise.
 | edit-docs/plugin-syntax | 178 | 197 | 193 | 198 | 194 |
 | edit-docs/markdown-plugin | 1446 | 1550 | 1526 | 1550 | 1531 |
 | inline | 7109 | 9115 | 8938 | 9037 | 8897 |
+
+## Shared buffered lexer experiment
+
+Run `./test.sh --buffer` with the same prerequisites and the system `patch`
+tool. It copies the pinned Tree-sitter 0.27.3 crate to target/experiment,
+checks the original wasm_store.c hash and patches that copy. The normal
+`./test.sh` driver continues to use stock Tree-sitter. Both drivers use the
+same release and measurements. The build produces six sets of grammars in
+total. Each driver loads its own subset.
+
+The two new variants compile the original scanner and include the original
+parser from guest/adapter.h. A compiler definition renames the original
+language entry point. The adapter exports its original name and wraps the
+parser and scanner callbacks. The same header works for both Markdown
+grammars without rewriting any of their source. The old EOF comparator
+still uses its earlier source rewrite.
+
+- `buffer` asks for up to 64 bytes after a host advance, bounded by the
+  current UTF-8 chunk and included range. The adapter consumes nonzero
+  ASCII locally and handles EOF checks. Skips and other characters go back
+  to the host. Token marks still call the host.
+- `local` also records the latest token end as an offset. The host applies
+  it before the next callback or on return. It checks the original bytes
+  and updates the byte position and column together for simple ASCII runs.
+  Newlines, intermediate marks and logging use ordinary lexer advances.
+
+The buffer extends the WASM lexer layout. Only use these modules with this
+matching experimental host and trusted fixtures. There is no ABI negotiation
+or validation for arbitrary plugins. The adapter assumes one active lexer
+per instance and the pinned TSLexer layout. Other languages, keyword lexers,
+traps and cancellation are untested. The patch depends on private Tree-sitter
+fields. Its fast path follows src/lexer.c in Tree-sitter (see buffer/LICENSE.tree-sitter).
+
+Both drivers check chunk sizes of 1, 3, 17, 64 and 65 bytes, disjoint included
+ranges, embedded NUL, CRLF and Unicode around 64- and 128-byte boundaries.
+Each driver checks both the block and inline grammars.
+
+### Buffered results on Apple M3 Pro
+
+Values in microseconds. Stock columns show a separate stock host run.
+Remaining columns show the median of three run medians with the patched
+host, including native as a reference. The patch adds work to host callbacks,
+so comparing only against the patched base exaggerates the gain.
+
+| Case | Stock base | Stock EOF | Native | Patched base | Patched EOF | Buffer | Local |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| architecture | 3776 | 3656 | 2650 | 4356 | 4054 | 4432 | 4087 |
+| long-line | 7561 | 5940 | 2008 | 10919 | 7804 | 9667 | 4333 |
+| edit-README | 192 | 187 | 172 | 196 | 189 | 189 | 188 |
+| edit-docs/architecture | 1157 | 1130 | 1042 | 1219 | 1147 | 1136 | 1135 |
+| edit-docs/features | 5721 | 5618 | 5414 | 5905 | 5678 | 5689 | 5695 |
+| edit-docs/plugin-syntax | 183 | 179 | 164 | 189 | 182 | 182 | 179 |
+| edit-docs/markdown-plugin | 1424 | 1403 | 1334 | 1466 | 1421 | 1425 | 1410 |
+| inline | 9076 | 8574 | 6726 | 9027 | 8655 | 9357 | 8983 |
+
+Local marking and buffering together helped the long ASCII line. The five
+incremental cases were close to stock EOF, and the full document and inline
+examples were slower. The long-line gain alone does not justify adopting this
+host patch for general editing.

@@ -1,0 +1,97 @@
+--- wasm_store.c
++++ wasm_store.c
+@@ -180,0 +181,2 @@
++  uint32_t log, used, available, request, mark;
++  uint8_t ahead[64];
+@@ -327,0 +330,47 @@
++// Fast path corresponding to ts_lexer__advance in Tree-sitter's lexer.c.
++// Verify the original input. A guest offset alone cannot establish boundaries.
++static bool advance_ascii(Lexer *l, uint32_t count) {
++  if (!count) return true;
++  uint32_t pos = l->current_position.bytes;
++  if (count > 64 || !l->chunk || l->logger.log ||
++      l->input.encoding != TSInputEncodingUTF8 || l->lookahead_size != 1 ||
++      pos < l->chunk_start || l->current_included_range_index >= l->included_range_count)
++    return false;
++  uint32_t offset = pos - l->chunk_start;
++  uint32_t end = l->included_ranges[l->current_included_range_index].end_byte;
++  if (pos >= end || count >= end - pos || offset >= l->chunk_size ||
++      count >= l->chunk_size - offset) return false;
++  const uint8_t *bytes = (const uint8_t *)l->chunk + offset;
++  for (uint32_t i = 0; i < count; i++) {
++    if (bytes[i] == '\n' || bytes[i+1] >= 128) return false;
++  }
++  l->current_position.bytes += count;
++  l->current_position.extent.column += count;
++  if (l->column_data.valid) l->column_data.value += count;
++  l->data.lookahead = bytes[count];
++  return true;
++}
++
++// Trusted benchmark modules only. A mark is one plus its offset, or zero.
++static void sync_lookahead(TSWasmStore *s, uint8_t *memory) {
++  LexerInWasmMemory *w = (LexerInWasmMemory *)(memory + s->lexer_address);
++  uint32_t count = w->used, mark = w->mark;
++  w->used = w->available = w->mark = 0;
++  if (!count && !mark) return;
++  TSLexer *lx = s->current_lexer;
++  if ((!mark || mark == count + 1) && advance_ascii((Lexer *)lx, count)) {
++    if (mark) lx->mark_end(lx);
++    return;
++  }
++  for (uint32_t n = 0; ; n++) {
++    if (mark == n + 1) lx->mark_end(lx);
++    if (n >= count || n >= 64 || lx->eof(lx)) break;
++    lx->advance(lx, false);
++  }
++}
++
++static void reset_buffer(TSWasmStore *s, uint8_t *memory) {
++  LexerInWasmMemory *w = (LexerInWasmMemory *)(memory + s->lexer_address);
++  w->request = w->used = w->available = w->mark = 0;
++}
++
+@@ -337,0 +387,2 @@
++  uint8_t *mem = wasmtime_memory_data(wasmtime_caller_context(caller), &store->memory);
++  sync_lookahead(store, mem);
+@@ -340,0 +392,18 @@
++  Lexer *l = (Lexer *)lexer;
++  LexerInWasmMemory *w = (LexerInWasmMemory *)(mem + store->lexer_address);
++  bool requested = w->request;
++  w->request = 0;
++  if (requested && l->input.encoding == TSInputEncodingUTF8 && l->chunk &&
++      l->lookahead_size == 1 && l->current_included_range_index < l->included_range_count &&
++      l->current_position.bytes >= l->chunk_start) {
++    uint32_t offset = l->current_position.bytes - l->chunk_start;
++    uint32_t end = l->included_ranges[l->current_included_range_index].end_byte;
++    if (offset < l->chunk_size && l->current_position.bytes < end) {
++      uint32_t len = l->chunk_size - offset - 1;
++      uint32_t remain = end - l->current_position.bytes - 1;
++      if (len > remain) len = remain;
++      if (len > sizeof(w->ahead)) len = sizeof(w->ahead);
++      if (len) memcpy(w->ahead, l->chunk + offset + 1, len);
++      w->available = len;
++    }
++  }
+@@ -353,0 +423,2 @@
++  uint8_t *mem = wasmtime_memory_data(wasmtime_caller_context(caller), &store->memory);
++  sync_lookahead(store, mem);
+@@ -365,0 +437,2 @@
++  uint8_t *mem = wasmtime_memory_data(wasmtime_caller_context(caller), &store->memory);
++  sync_lookahead(store, mem);
+@@ -378,0 +452,2 @@
++  uint8_t *mem = wasmtime_memory_data(wasmtime_caller_context(caller), &store->memory);
++  sync_lookahead(store, mem);
+@@ -391,0 +467,2 @@
++  uint8_t *mem = wasmtime_memory_data(wasmtime_caller_context(caller), &store->memory);
++  sync_lookahead(store, mem);
+@@ -1883,0 +1961 @@
++  reset_buffer(self, memory_data);
+@@ -1897,0 +1976,2 @@
++  memory_data = wasmtime_memory_data(context, &self->memory);
++  sync_lookahead(self, memory_data);
+@@ -1943,0 +2024 @@
++  reset_buffer(self, memory_data);
+@@ -1960,0 +2042,2 @@
++  memory_data = wasmtime_memory_data(context, &self->memory);
++  sync_lookahead(self, memory_data);

@@ -3,7 +3,7 @@ fn run(c: &mut Command) {
     assert!(c.status().unwrap_or_else(|e| panic!("{c:?} {e}")).success(), "{c:?}");
 }
 pub fn release(url: &str, hash: &str, modules: &[(&str, &str)]) {
-    for f in ["build.rs", "grammar.rs", "opt.rs"] {
+    for f in ["build.rs", "grammar.rs", "opt.rs", "adapter.h"] {
         println!("cargo:rerun-if-changed={f}");
     }
     for k in ["CLANG", "GRAMMAR_OFFLINE"] {
@@ -31,7 +31,8 @@ pub fn release(url: &str, hash: &str, modules: &[(&str, &str)]) {
     let sys = Command::new(env::var_os("RUSTC").unwrap()).args(["--print", "sysroot"]).output().unwrap();
     let ld = format!("{}/lib/rustlib/{}/bin/gcc-ld/wasm-ld", String::from_utf8(sys.stdout).unwrap().trim(), env::var("HOST").unwrap());
     let headers = env::var("DEP_TREE_SITTER_LANGUAGE_WASM_HEADERS").unwrap();
-    for variant in ["base", "eof", "marks", "both"] {
+    let adapter = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("adapter.h");
+    for variant in ["base", "eof", "marks", "both", "buffer", "local"] {
         std::fs::create_dir_all(variant).unwrap();
         for &(name, path) in modules {
             let dir = src.join(path);
@@ -42,11 +43,27 @@ pub fn release(url: &str, hash: &str, modules: &[(&str, &str)]) {
                 if f == "scanner" && !input.exists() {
                     continue;
                 }
-                let generated = out.join(variant).join(format!("{name}-{f}.c"));
-                let text = std::fs::read_to_string(input).unwrap();
-                std::fs::write(&generated, crate::opt::transform(text, variant, f == "parser")).unwrap();
+                let mut cc = Command::new(env::var("CLANG").unwrap_or("clang".into()));
+                let generated = if matches!(variant, "buffer" | "local") {
+                    if variant == "local" {
+                        cc.arg("-DLOCAL_MARK");
+                    }
+                    if f == "parser" {
+                        cc.args(["-x", "c"])
+                            .arg(format!("-Dtree_sitter_{name}=raw_language"))
+                            .arg(format!("-DEXPORT_NAME=\"tree_sitter_{name}\""));
+                        adapter.clone()
+                    } else {
+                        input
+                    }
+                } else {
+                    let copy = out.join(variant).join(format!("{name}-{f}.c"));
+                    let text = std::fs::read_to_string(input).unwrap();
+                    std::fs::write(&copy, crate::opt::transform(text, variant, f == "parser")).unwrap();
+                    copy
+                };
                 let obj = format!("{name}-{f}.o");
-                run(Command::new(env::var("CLANG").unwrap_or("clang".into()))
+                run(cc
                     .args(["--target=wasm32-unknown-unknown", "-std=c11", "-fPIC", "-O3", "-DNDEBUG", "-I", &headers, "-I"])
                     .arg(&dir)
                     .arg("-c")
