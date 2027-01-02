@@ -25,6 +25,8 @@ world client-plugin {
     advance: u32,
   }
   export snapshot: func(revision: u64, text: string);
+  // Replace bytes in the cached revision. False requests a complete snapshot.
+  export update: func(base: u64, revision: u64, change: replacement) -> bool;
   export states: func(actions: list<string>, selections: list<selection-info>) -> list<action-state>;
   export needs-address: func(selection: span) -> bool;
   export toggle: func(action: string, selection: span, turn-on: bool, address: option<string>, tab-size: u32) -> option<proposal>;

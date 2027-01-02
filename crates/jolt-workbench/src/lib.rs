@@ -605,8 +605,16 @@ pub fn debug_client_plugins(window: &gpui::Window, cx: &App) -> Result<String, S
     for status in area.plugins.borrow().statistics() {
         let memory = status.memory;
         lines.push(format!(
-            "{} starts={} failures={} bytes={} peak={} denials={}",
-            status.id, status.starts, status.failures, memory.bytes, memory.peak, memory.denials
+            "{} starts={} failures={} bytes={} peak={} denials={} snapshots={} updates={} source_bytes={}",
+            status.id,
+            status.starts,
+            status.failures,
+            memory.bytes,
+            memory.peak,
+            memory.denials,
+            status.transfers.snapshots,
+            status.transfers.updates,
+            status.transfers.bytes
         ));
     }
     Ok(lines.join("\n"))

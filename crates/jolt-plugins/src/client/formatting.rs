@@ -17,14 +17,90 @@ fn span(text: &Rope, range: Range<usize>) -> Result<Span> {
     Ok(Span { start: text.char_to_byte(range.start).try_into()?, end: text.char_to_byte(range.end).try_into()? })
 }
 
+// Compare aligned portions of chunks without flattening either rope. Chunk
+// boundaries can move independently, even far from the actual edit.
+fn common_bytes(a: &Rope, b: &Rope, backwards: bool, limit: usize) -> usize {
+    fn chunks(text: &Rope, backwards: bool) -> impl Iterator<Item = &[u8]> {
+        let chunks = if backwards { text.chunks_at_byte(text.len_bytes()).0.reversed() } else { text.chunks() };
+        chunks.map(str::as_bytes)
+    }
+    fn take<'a>(bytes: &mut &'a [u8], n: usize, backwards: bool) -> &'a [u8] {
+        if backwards {
+            let (rest, part) = bytes.split_at(bytes.len() - n);
+            *bytes = rest;
+            part
+        } else {
+            let (part, rest) = bytes.split_at(n);
+            *bytes = rest;
+            part
+        }
+    }
+    let (mut left, mut right) = (chunks(a, backwards), chunks(b, backwards));
+    let (mut x, mut y) = (&[][..], &[][..]);
+    let mut shared = 0;
+    while shared < limit {
+        if x.is_empty() {
+            let Some(chunk) = left.next() else { break };
+            x = chunk;
+        }
+        if y.is_empty() {
+            let Some(chunk) = right.next() else { break };
+            y = chunk;
+        }
+        let n = x.len().min(y.len()).min(limit - shared);
+        let (p, q) = (take(&mut x, n, backwards), take(&mut y, n, backwards));
+        if p != q {
+            let pairs = p.iter().zip(q);
+            shared += if backwards { pairs.rev().take_while(|(x, y)| x == y).count() } else { pairs.take_while(|(x, y)| x == y).count() };
+            break;
+        }
+        shared += n;
+    }
+    shared
+}
+
+fn difference(old: &Rope, new: &Rope) -> Option<super::Replacement> {
+    let limit = old.len_bytes().min(new.len_bytes());
+    let prefix = common_bytes(old, new, false, limit);
+    // Shared leading and trailing bytes can belong to different scalars.
+    let start = old.char_to_byte(old.byte_to_char(prefix));
+    let suffix = common_bytes(old, new, true, limit - start);
+    let mut end = old.len_bytes() - suffix;
+    if old.char_to_byte(old.byte_to_char(end)) != end {
+        end = old.char_to_byte(old.byte_to_char(end) + 1);
+    }
+    let new_end = new.len_bytes() - (old.len_bytes() - end);
+    if start == 0 && new_end == new.len_bytes() && new_end > 0 {
+        return None;
+    }
+    Some(super::Replacement { range: Span { start: start as u32, end: end as u32 }, text: new.byte_slice(start..new_end).to_string() })
+}
+
 impl Instance {
     fn sync(&mut self, text: &Rope, fuel: u64) -> Result<()> {
         if self.snapshot.as_ref().is_some_and(|old| old.is_instance(text)) {
             return Ok(());
         }
-        let revision = self.revision + 1;
-        let source = text.to_string();
-        self.invoke(fuel, |bindings, store| bindings.call_snapshot(store, revision, &source))?;
+        ensure!(u32::try_from(text.len_bytes()).is_ok(), "document exceeds component offset range");
+        let base = self.revision;
+        let revision = base.checked_add(1).context("component revision exhausted")?;
+        let accepted = if let Some(change) = self.snapshot.as_ref().and_then(|old| difference(old, text)) {
+            if change.range.start == change.range.end && change.text.is_empty() {
+                self.snapshot = Some(text.clone());
+                return Ok(());
+            }
+            self.transfers.bytes += change.text.len() as u64;
+            self.transfers.updates += 1;
+            self.invoke(fuel, |bindings, store| bindings.call_update(store, base, revision, &change))?
+        } else {
+            false
+        };
+        if !accepted {
+            let source = text.to_string();
+            self.invoke(fuel, |bindings, store| bindings.call_snapshot(store, revision, &source))?;
+            self.transfers.snapshots += 1;
+            self.transfers.bytes += source.len() as u64;
+        }
         self.snapshot = Some(text.clone());
         self.revision = revision;
         Ok(())
@@ -176,6 +252,7 @@ mod tests {
         let action = "org.intellij.plugins.markdown.ui.actions.styling.ToggleBoldAction";
         for (text, range, state, revision) in [
             (&first, 2..3, (true, true), 1),
+            (&Rope::from_str("**é**"), 2..3, (true, true), 1),
             (&first.clone(), 2..2, (true, true), 1),
             (&second, 1..2, (false, false), 2),
             (&first, 2..3, (true, true), 3),
@@ -184,5 +261,68 @@ mod tests {
             assert_eq!(session.plugins["markdown"].instance.as_ref().unwrap().revision, revision);
         }
         assert_eq!(session.statistics().next().unwrap().starts, 1);
+    }
+    #[test]
+    fn replacements_reconstruct_text_across_chunk_and_scalar_boundaries() {
+        let long = "é日🦀\r\n".repeat(600);
+        let cases = ["", "é", "ê", "ĩ", "a", "aa", "aé\r\n", "aĩ\n", "🦀", &long];
+        for before in cases {
+            for after in cases {
+                for context in ["", &long] {
+                    let mut source = format!("{context}{before}{context}");
+                    let old = Rope::from_str(&source);
+                    let mut new = old.clone();
+                    let at = context.chars().count();
+                    new.remove(at..at + before.chars().count());
+                    new.insert(at, after);
+                    if let Some(edit) = difference(&old, &new) {
+                        source.replace_range(edit.range.start as usize..edit.range.end as usize, &edit.text);
+                        assert_eq!(new, source);
+                    }
+                }
+            }
+        }
+    }
+
+    const BOLD: &str = "org.intellij.plugins.markdown.ui.actions.styling.ToggleBoldAction";
+
+    #[test]
+    fn edits_refresh_cached_states_with_only_the_inserted_bytes() {
+        let mut session = Runtime::new(Default::default()).session();
+        let mut text = Rope::from_str(&format!("**é**\n\n{}", "a".repeat(32768)));
+        let bytes = text.len_bytes() as u64;
+        let mut checked = |text: &Rope| session.action_states("markdown", text, &[BOLD], &[(2..3, 3)]).unwrap()[0].1;
+        assert!(checked(&text));
+        text.insert(16384, "日");
+        assert!(checked(&text));
+        text.remove(0..2);
+        assert!(!checked(&text));
+        text.insert(0, "**");
+        assert!(checked(&text));
+        let counts = session.statistics().next().unwrap().transfers;
+        assert_eq!((counts.snapshots, counts.updates, counts.bytes), (1, 3, bytes + 5));
+    }
+
+    #[test]
+    fn invalid_updates_are_rejected_and_a_stale_guest_is_resynchronized() {
+        let mut session = Runtime::new(Default::default()).session();
+        let mut text = Rope::from_str("**é**");
+        let fuel = session.runtime.limits.fuel_per_call;
+        let checked = |session: &mut Session, text: &Rope| session.action_states("markdown", text, &[BOLD], &[(2..3, 3)]).unwrap()[0].1;
+        assert!(checked(&mut session, &text));
+        let instance = session.plugins.get_mut("markdown").unwrap().instance.as_mut().unwrap();
+        for (base, revision, start, end) in [(0, 1, 0, 0), (1, 3, 0, 0), (1, 2, 3, 4), (1, 2, 2, 3), (1, 2, 4, 2), (1, 2, 0, 7)] {
+            let edit = Replacement { range: Span { start, end }, text: String::new() };
+            assert!(!instance.invoke(fuel, |b, s| b.call_update(s, base, revision, &edit)).unwrap());
+        }
+        instance.invoke(fuel, |b, s| b.call_snapshot(s, 99, "stale")).unwrap();
+        text.insert(5, "!");
+        assert!(checked(&mut session, &text));
+        let counts = session.statistics().next().unwrap().transfers;
+        assert_eq!((counts.snapshots, counts.updates), (2, 1));
+        session.plugins.get_mut("markdown").unwrap().instance = None;
+        assert!(checked(&mut session, &text));
+        let status = session.statistics().next().unwrap();
+        assert_eq!((status.starts, status.transfers.snapshots, status.transfers.updates), (2, 1, 0));
     }
 }

@@ -29,11 +29,17 @@ Typing, paste, highlighting, toolbar visibility and rendering stay native. The b
 `jolt-markdown` is shared with smart keys until their migration. The old inline and link handlers in
 the editor are compiled only for differential tests.
 
-The host retains one immutable rope per instance and sends `snapshot` only when its identity changes.
-The guest replaces its cached parse and remembers the host's revision. This first interface copies
-the complete text up to the existing 2,500 KiB formatting limit. Changing documents, editing or
-processing another caret on a changed draft can require another copy. Before moving typing, add
-incremental updates or bounded reads and measure input latency.
+The host retains the last acknowledged rope per instance. On the first query it sends a full
+`snapshot` within the existing 2,500 KiB formatting limit. Caret moves and equal text need no
+source transfer. For changed text the host compares rope chunks from both ends, then sends one
+`update` covering the difference on UTF-8 boundaries. Distant edits can include unchanged text
+between them. When the replacement contains the entire nonempty document, Jolt sends a snapshot.
+
+The guest checks the base revision, next revision and byte range before changing its rope. A
+rejected update triggers a full snapshot in the same call. A restarted instance also starts with
+a snapshot. List queries read the rope directly. Queries that need the parse tree rebuild it on
+first use after a change. Comparing ropes and rebuilding the tree can still take linear time.
+Measure input latency before moving typing into the component.
 
 For now a proposal covers one selection. The host validates the revision and right-to-left UTF-8
 replacements, including a possible caret advance into inserted delimiters. Jolt tracks selection
@@ -46,7 +52,8 @@ draft. No clipboard, worker, GPUI or filesystem access enters the component.
 uses provisional limits of 64 MiB per instance, 512 MiB total and 500 million fuel units per
 invocation. The host can override them through `Limits`. Revisit these safeguards after benchmarking editing. Three failed calls suspend the component for that project session.
 The current diagnostic goes to the log. The `clientplugins` debug command shows logical memory
-usage across the client and per-plugin counts for the front project.
+usage across the client and per-plugin counts for the front project. The current instance tracks
+full snapshots, attempted updates and source bytes sent, excluding WIT metadata and results.
 
 ### Checking the runtime
 

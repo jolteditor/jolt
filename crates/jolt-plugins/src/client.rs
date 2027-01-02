@@ -96,7 +96,16 @@ impl Runtime {
     }
 }
 
+/// Source payload transferred to the current instance, excluding WIT metadata.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Transfers {
+    pub snapshots: usize,
+    pub updates: usize,
+    pub bytes: u64,
+}
+
 struct Instance {
+    transfers: Transfers,
     revision: u64,
     snapshot: Option<ropey::Rope>,
     bindings: ClientPlugin,
@@ -111,7 +120,7 @@ impl Instance {
         store.limiter(|memory| memory);
         store.set_fuel(runtime.limits.fuel_per_call)?;
         let bindings = ClientPlugin::instantiate(&mut store, component, &Linker::new(engine))?;
-        let mut instance = Self { bindings, store, snapshot: None, revision: 0 };
+        let mut instance = Self { bindings, store, snapshot: None, revision: 0, transfers: Transfers::default() };
         let actual = instance.invoke(runtime.limits.fuel_per_call, |bindings, store| bindings.call_initialize(store))?;
         ensure!(actual == id, "expected {id}, component returned {actual:?}");
         Ok(instance)
@@ -170,6 +179,7 @@ impl Session {
     pub fn statistics(&self) -> impl Iterator<Item = PluginStatus> + '_ {
         self.plugins.iter().map(|(&id, slot)| PluginStatus {
             id,
+            transfers: slot.instance.as_ref().map(|i| i.transfers).unwrap_or_default(),
             starts: slot.starts,
             failures: slot.failures,
             memory: slot.usage.statistics(),
@@ -179,6 +189,7 @@ impl Session {
 
 #[derive(Debug)]
 pub struct PluginStatus {
+    pub transfers: Transfers,
     pub id: &'static str,
     pub starts: usize,
     pub failures: usize,
