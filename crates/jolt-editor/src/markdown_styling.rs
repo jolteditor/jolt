@@ -61,6 +61,7 @@ impl Draft {
         start..end
     }
 
+    #[cfg(test)]
     fn chars(&self) -> Vec<char> {
         self.document.contents().chars().collect()
     }

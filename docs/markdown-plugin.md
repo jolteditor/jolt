@@ -6,7 +6,12 @@ Markdown is the first required client-side WebAssembly plugin. Both forms of pre
 
 The first Markdown editor in a project activates the component. The host checks the ID returned by
 `initialize` against the manifest. Editors in the project share that session, including split views.
-Bold and Italic now query `states` together and use `toggle` for both shortcuts and toolbar clicks.
+Bold, Italic, Strikethrough and Code query `states` together and use `toggle` for both shortcuts
+and toolbar clicks. The guest chooses inline delimiters or block fences and handles indentation
+inside quotes and lists. The static toolbar group, icon references and key bindings live in
+`plugins/markdown/actions.xml`. Jolt embeds it at build time and uses the native action registry
+to resolve user keymaps, order and labels even before the component starts. Dynamic registration
+and migration of the remaining resources are still pending.
 The remaining actions, typing, highlighting and UI stay native. The portable parser and emphasis
 rules live in `jolt-markdown` while native actions still need them.
 
@@ -196,7 +201,7 @@ dependency on that proposal.
 | `jolt-syntax/src/language.rs`, Markdown and inline queries | Grammar IDs, queries, fence languages and language-specific rules | Native incremental tree-sitter execution and highlighting of injected languages |
 | Syntax scopes, folding, crumbs, paths and editor backdrops | Heading structure, ranges, link targets, quote and fence styles | Folding UI, hit testing, navigation, file lookup and painting |
 | `markdown_blocks.rs`, `smart_keys/markdown*.rs`, `editor/smart_typing.rs` | Lists, quotes, numbering, indentation, pairing, table navigation and paste rules | Input routing, composing text, multi-caret editing, transaction and undo |
-| `markdown_styling/`, `editor/markdown_toolbar.rs`, `markdown_actions.xml` | Formatting commands, active states, heading and list choices, visibility and shortcuts | Keymap resolution, toolbar positioning, native menus, focus and tooltips |
+| `markdown_styling/`, `editor/markdown_toolbar.rs`, `plugins/markdown/actions.xml` | Formatting commands, active states, heading and list choices, visibility and shortcuts | Keymap resolution, toolbar positioning, native menus, focus and tooltips |
 | `editor/on_save.rs`, paste, joining, templates and path suggestions | Preserve hard breaks, determine context and propose edits or completions | Save policy, access checks, clipboard handling and asynchronous project services |
 | `jolt-settings`, `jolt-theme`, `jolt-ui/src/advanced_settings.rs` | Settings descriptors, defaults, messages, samples and colour keys | Native controls, storage, migration and theme lookup |
 

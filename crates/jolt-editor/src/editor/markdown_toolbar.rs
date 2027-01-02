@@ -29,13 +29,7 @@ const HEADING: &str = "Markdown.Styling.SetHeaderLevel";
 const LISTS: &str = "Markdown.Styling.CreateOrChangeList";
 const LINK: &str = "Markdown.Styling.CreateLink";
 /// The actions with shortcuts.
-pub const ACTIONS: [&str; 5] = [
-    "org.intellij.plugins.markdown.ui.actions.styling.ToggleBoldAction",
-    "org.intellij.plugins.markdown.ui.actions.styling.ToggleItalicAction",
-    "org.intellij.plugins.markdown.ui.actions.styling.ToggleStrikethroughAction",
-    "org.intellij.plugins.markdown.ui.actions.styling.ToggleCodeSpanAction",
-    LINK,
-];
+pub const ACTIONS: [&str; 5] = [Style::ACTIONS[0].1, Style::ACTIONS[1].1, Style::ACTIONS[2].1, Style::ACTIONS[3].1, LINK];
 /// Where these are bound.
 pub const KEY_CONTEXT: &str = "Editor && Markdown";
 
@@ -51,8 +45,7 @@ const SMALL_FONT_SHIFT: f32 = -2.;
 const LARGEST: usize = 2_500 * 1024;
 
 fn styling_of(id: &str) -> Option<Styling> {
-    let styles = [Style::Bold, Style::Italic, Style::Strikethrough, Style::Code].map(Styling::Style);
-    ACTIONS.iter().zip(styles.into_iter().chain([Styling::Link])).find(|(action, _)| **action == id).map(|(_, styling)| styling)
+    if id == LINK { Some(Styling::Link) } else { Style::from_action(id).map(Styling::Style) }
 }
 
 fn message(key: &str, parameters: &[&str], cx: &App) -> SharedString {
@@ -109,7 +102,7 @@ impl Editor {
         self.plugins.get_or_init(|| Rc::new(RefCell::new(jolt_plugins::client::Runtime::new(Default::default()).session())))
     }
 
-    fn emphasis_states(&self, carets: &[CaretState<usize>]) -> [State; 2] {
+    fn emphasis_states(&self, carets: &[CaretState<usize>]) -> client::States {
         if self.document.rope().len_bytes() > LARGEST {
             return Default::default();
         }
@@ -461,7 +454,7 @@ mod tests {
         tried.select(0, 5..10, 1);
         tried.with(|editor, _, cx| {
             editor.set_viewer(true, cx);
-            for id in &ACTIONS[..2] {
+            for id in &ACTIONS[..Style::ACTIONS.len()] {
                 assert_eq!(editor.markdown_action(id), Some((false, false)));
                 editor.change_styling(styling_of(id).unwrap(), cx);
             }

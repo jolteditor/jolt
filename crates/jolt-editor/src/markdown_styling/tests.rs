@@ -80,7 +80,12 @@ fn state(styling: Styling, text: &str) -> State {
 
 fn performed(styling: Styling, text: &str) -> String {
     let mut draft = draft(text);
-    styling.perform(&mut draft, None);
+    if let Some(i) = client::index(styling) {
+        let mut session = jolt_plugins::client::Runtime::new(Default::default()).session();
+        client::perform(&mut session, i, &draft.document.clone(), &mut draft).unwrap();
+    } else {
+        styling.perform(&mut draft, None);
+    }
     marked(&draft, text.contains("<caret></selection>"))
 }
 
@@ -368,7 +373,7 @@ fn component_matches_native_text_and_caret_affinity() {
         "`<selection>code</selection>`",
         "| <selection>one | two</selection> |\n| --- | --- |\n| a | b |",
     ] {
-        for style in [BOLD, ITALIC] {
+        for style in [BOLD, ITALIC, STRIKETHROUGH, CODE] {
             let mut native = draft(text);
             let mut guest = draft(text);
             let i = client::index(style).unwrap();

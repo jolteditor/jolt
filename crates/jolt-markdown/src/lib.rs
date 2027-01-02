@@ -18,6 +18,7 @@
 
 use std::ops::Range;
 
+mod code;
 pub mod tree;
 use tree::{Kind, Node, Tree};
 /// Whether something can be done now, and whether it is what the text already has.
@@ -53,6 +54,17 @@ pub enum Style {
 }
 
 impl Style {
+    /// The formatting actions shared by the client adapter and component.
+    pub const ACTIONS: [(Self, &'static str); 4] = [
+        (Self::Bold, "org.intellij.plugins.markdown.ui.actions.styling.ToggleBoldAction"),
+        (Self::Italic, "org.intellij.plugins.markdown.ui.actions.styling.ToggleItalicAction"),
+        (Self::Strikethrough, "org.intellij.plugins.markdown.ui.actions.styling.ToggleStrikethroughAction"),
+        (Self::Code, "org.intellij.plugins.markdown.ui.actions.styling.ToggleCodeSpanAction"),
+    ];
+    pub fn from_action(id: &str) -> Option<Self> {
+        Self::ACTIONS.iter().find(|(_, action)| *action == id).map(|(style, _)| *style)
+    }
+
     fn kind(self) -> Kind {
         match self {
             Self::Bold => Kind::Strong,
@@ -137,7 +149,7 @@ impl Style {
     }
 
     /// `processCaret`
-    pub fn toggle(self, tree: &Tree, selection: Range<usize>, on: bool) -> Option<Changes> {
+    pub fn toggle(self, tree: &Tree, selection: Range<usize>, on: bool) -> Changes {
         let mut changes = Changes::default();
         let draft = &mut changes;
         if let Some(cells) = cells(tree, &selection) {
@@ -149,15 +161,15 @@ impl Style {
                     _ => {}
                 }
             }
-            return Some(changes);
+            return changes;
         }
         match self.around(tree, selection.clone()) {
             Some(node) => self.remove(draft, tree, selection, node),
-            None if on && self == Self::Code => return None,
+            None if on && self == Self::Code => code::add_code(draft, tree, selection),
             None if on => self.add(draft, &tree.text, selection),
             None => {}
         }
-        Some(changes)
+        changes
     }
 
     /// `removeEmphasisFromSelection`
@@ -196,7 +208,7 @@ impl Style {
     }
 
     /// `addEmphasisToSelection`
-    pub fn add(self, draft: &mut Changes, text: &[char], selection: Range<usize>) {
+    fn add(self, draft: &mut Changes, text: &[char], selection: Range<usize>) {
         let trimmed = self.trimmed(text, selection.clone());
         let range = if trimmed.is_empty() { selection.clone() } else { trimmed };
         let sign = self.sign(&text[range.clone()]);
@@ -240,7 +252,7 @@ fn cells(tree: &Tree, selection: &Range<usize>) -> Option<Vec<Range<usize>>> {
 }
 
 /// `backtickDelimiter`: more of them than follow each other in a text.
-pub fn backticks(text: &[char], least: usize) -> String {
+fn backticks(text: &[char], least: usize) -> String {
     let longest = text.split(|c| *c != '`').map(<[char]>::len).max().unwrap_or(0);
     "`".repeat(least.max(longest + 1))
 }

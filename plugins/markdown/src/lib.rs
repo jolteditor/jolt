@@ -24,14 +24,6 @@ thread_local! {
     static CURRENT: RefCell<Option<Snapshot>> = const { RefCell::new(None) };
 }
 
-fn style(action: &str) -> Option<Style> {
-    match action {
-        "org.intellij.plugins.markdown.ui.actions.styling.ToggleBoldAction" => Some(Style::Bold),
-        "org.intellij.plugins.markdown.ui.actions.styling.ToggleItalicAction" => Some(Style::Italic),
-        _ => None,
-    }
-}
-
 impl Guest for Markdown {
     fn initialize() -> String {
         "markdown".into()
@@ -52,7 +44,7 @@ impl Guest for Markdown {
             actions
                 .iter()
                 .map(|id| {
-                    let state = style(id).map(|style| style.state(&doc.tree, &ranges)).unwrap_or_default();
+                    let state = Style::from_action(id).map(|style| style.state(&doc.tree, &ranges)).unwrap_or_default();
                     ActionState { enabled: state.enabled, checked: state.on }
                 })
                 .collect()
@@ -62,7 +54,7 @@ impl Guest for Markdown {
     fn toggle(action: String, selection: Span, turn_on: bool) -> Option<Proposal> {
         CURRENT.with_borrow(|current| {
             let doc = current.as_ref()?;
-            let changes = style(&action)?.toggle(&doc.tree, doc.chars(selection), turn_on)?;
+            let changes = Style::from_action(&action)?.toggle(&doc.tree, doc.chars(selection), turn_on);
             let edits = changes
                 .edits
                 .into_iter()
@@ -71,7 +63,7 @@ impl Guest for Markdown {
                     text,
                 })
                 .collect();
-            // Both emphasis delimiters are ASCII.
+            // All inserted delimiters are ASCII.
             Some(Proposal { revision: doc.revision, edits, advance: changes.advance as u32 })
         })
     }

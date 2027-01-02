@@ -41,7 +41,7 @@ struct Upstream;
 /// The actions that Jolt has beside IntelliJ's.
 const JOLT_ACTIONS: &str = include_str!("jolt_actions.xml");
 /// The Markdown plugin's actions that Jolt has.
-const MARKDOWN_ACTIONS: &str = include_str!("markdown_actions.xml");
+const MARKDOWN_ACTIONS: &str = include_str!("../../../plugins/markdown/actions.xml");
 /// The terminal plugin's actions that Jolt has.
 const TERMINAL_ACTIONS: &str = include_str!("terminal_actions.xml");
 
@@ -281,6 +281,38 @@ mod tests {
         ] {
             let shortcuts = system.keymap.shortcuts(id).iter().map(|shortcut| shortcut.first.to_string()).collect::<Vec<_>>();
             assert_eq!(shortcuts.join(" "), expected, "{id}");
+        }
+    }
+
+    #[test]
+    fn markdown_contributes_its_toolbar_in_order() {
+        let system = ActionSystem::load_bundled(MAC_KEYMAP);
+        let menu = system.registry.menu("Markdown.Toolbar.Floating");
+        let ids: Vec<_> = menu
+            .iter()
+            .map(|entry| match entry {
+                MenuEntry::Action { id, .. } => id.rsplit('.').next().unwrap(),
+                MenuEntry::Separator(_) => "-",
+                MenuEntry::Submenu { .. } => panic!("unexpected submenu"),
+            })
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "SetHeaderLevel",
+                "-",
+                "ToggleBoldAction",
+                "ToggleItalicAction",
+                "ToggleStrikethroughAction",
+                "ToggleCodeSpanAction",
+                "CreateLink",
+                "-",
+                "CreateOrChangeList"
+            ]
+        );
+        for entry in &menu[2..6] {
+            let MenuEntry::Action { id, .. } = entry else { unreachable!() };
+            assert!(!system.keymap.shortcuts(id).is_empty(), "{id}");
         }
     }
 
