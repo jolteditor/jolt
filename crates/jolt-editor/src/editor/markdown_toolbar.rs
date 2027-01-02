@@ -24,7 +24,6 @@ use super::selection_toolbar::PLACE;
 use super::*;
 use crate::markdown_styling::{Draft, LIST_KINDS, ListKind, State, Style, Styling, client, is_ignored};
 
-const GROUP: &str = "Markdown.Toolbar.Floating";
 const HEADING: &str = "Markdown.Styling.SetHeaderLevel";
 const LISTS: &str = "Markdown.Styling.CreateOrChangeList";
 const LINK: &str = "Markdown.Styling.CreateLink";
@@ -151,22 +150,34 @@ impl Editor {
     }
 
     fn style_markdown(&mut self, styling: Styling, name: Option<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
+        self.style_plugin("markdown", styling.id().into(), name, window, cx);
+    }
+
+    fn style_plugin(
+        &mut self,
+        plugin: &'static str,
+        id: SharedString,
+        name: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let change = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
             this.end_command();
-            this.in_named_command(name, |this| this.change_styling(styling, cx));
+            this.in_named_command(name, |this| this.change_styling(plugin, &id, cx));
         };
         self.change_with_access(change, window, cx);
     }
 
-    fn change_styling(&mut self, styling: Styling, cx: &mut Context<Self>) {
+    fn change_styling(&mut self, plugin: &'static str, id: &str, cx: &mut Context<Self>) {
         let old = self.document.clone();
         let mut draft = Draft::new(&old, self.char_carets());
         if self.viewer || old.rope().len_bytes() > LARGEST {
             return;
         }
-        if let Err(error) = client::perform(&mut self.client_plugins().borrow_mut(), styling, &old, &mut draft, || self.copied_address(cx))
+        if let Err(error) =
+            client::perform(&mut self.client_plugins().borrow_mut(), plugin, id, &old, &mut draft, || self.copied_address(cx))
         {
-            log::error!("Markdown formatting failed: {error:#}");
+            log::error!("{plugin} formatting failed: {error:#}");
             return;
         }
         let (start, removed, inserted) = commands::difference(&old.contents(), &draft.document.contents());
@@ -193,36 +204,53 @@ impl Editor {
     }
 
     /// The buttons as they are for the text and what is selected now.
-    pub(super) fn markdown_buttons(&self, cx: &App) -> Vec<HintButton> {
-        let levels = self.markdown_states([0, 1, 2, 3, 4, 5, 6].map(Styling::Heading));
-        let lists = self.markdown_states(LIST_KINDS.map(Styling::List));
-        let actions = self.markdown_states(ACTIONS.map(|id| styling_of(id).unwrap()));
+    pub(super) fn plugin_buttons(&self, plugin: &'static str, group: &str, cx: &App) -> Vec<HintButton> {
+        if self.document.rope().len_bytes() > LARGEST {
+            return Vec::new();
+        }
+        let entries = ActionGroups::entries_at(group, PLACE, cx);
+        let ids: Vec<&str> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                MenuEntry::Item(item) => Some(item.id.as_ref()),
+                _ => None,
+            })
+            .collect();
+        let states = match client::query(&mut self.client_plugins().borrow_mut(), plugin, &self.document, &self.char_carets(), &ids) {
+            Ok(states) => states,
+            Err(error) => {
+                log::error!("Cannot query {plugin} toolbar: {error:#}");
+                return Vec::new();
+            }
+        };
+        let mut actions = states.into_iter();
         let mut buttons = Vec::new();
         let mut separated = false;
-        for entry in ActionGroups::entries_at(GROUP, PLACE, cx) {
+        for entry in entries {
             let MenuEntry::Item(item) = entry else {
                 separated = !buttons.is_empty();
                 continue;
             };
+            let state = actions.next().expect("one state per item");
             let button = match &*item.id {
-                HEADING => {
+                HEADING if plugin == "markdown" => {
+                    let levels = self.markdown_states([0, 1, 2, 3, 4, 5, 6].map(Styling::Heading));
                     let on = levels.iter().position(|state| state.on).map(|level| level as u8);
                     let state = levels[on.unwrap_or(0) as usize];
                     HintButton::new(HEADING, level_name(on.unwrap_or(0), cx)).menu().arrow().enabled(state.enabled).selected(state.on)
                 }
-                LISTS => {
+                LISTS if plugin == "markdown" => {
+                    let lists = self.markdown_states(LIST_KINDS.map(Styling::List));
                     let on = lists.iter().position(|state| state.on).map(|i| LIST_KINDS[i]);
                     let kind = on.unwrap_or(ListKind::Bullets);
                     HintButton::new(LISTS, list_name(kind, cx)).icon(list_icon(kind)).selected(on.is_some()).renamed()
                 }
                 id => {
-                    let Some(index) = ACTIONS.iter().position(|action| *action == id) else { continue };
-                    let state = actions[index];
                     let mut button = HintButton::new(item.id.clone(), item.text.clone());
                     if let MenuIcon::Path(path) = &item.icon {
                         button = button.icon(path.clone());
                     }
-                    if id == LINK && state.on {
+                    if plugin == "markdown" && id == LINK && state.on {
                         button.text = message("action.Markdown.Styling.CreateLink.unwrap.text", &[], cx);
                         button = button.renamed();
                     }
@@ -235,7 +263,7 @@ impl Editor {
     }
 
     /// `FloatingToolbar.getHintPosition`: over the caret's line, two buttons to the left of the caret.
-    pub(super) fn markdown_toolbar_place(&self, cx: &App) -> impl Fn(f32) -> Point<Pixels> + use<> {
+    pub(super) fn plugin_toolbar_place(&self, cx: &App) -> impl Fn(f32) -> Point<Pixels> + use<> {
         // `ActionToolbar.getMaxButtonHeight`, a button's with its insets.
         let button = jolt_ui::action_toolbar::BUTTON_HEIGHT;
         let caret = self.position_of(self.caret_offset());
@@ -247,21 +275,25 @@ impl Editor {
     }
 
     /// A button of Markdown's toolbar, or of the one with the kinds of lists, was pressed.
-    pub(super) fn press_markdown_toolbar(
+    pub(super) fn press_plugin_toolbar(
         &mut self,
         toolbar: &Entity<HintToolbar>,
         id: SharedString,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some((plugin, _)) = self.plugin_toolbar() else { return };
         match &*id {
-            HEADING => self.show_heading_levels(toolbar, id, window, cx),
-            LISTS => self.show_kinds_of_lists(toolbar, window, cx),
+            HEADING if plugin == "markdown" => self.show_heading_levels(toolbar, id, window, cx),
+            LISTS if plugin == "markdown" => self.show_kinds_of_lists(toolbar, window, cx),
             _ => {
-                if let Some(kind) = id.strip_prefix(LIST_BUTTON).and_then(|kind| LIST_KINDS.get(kind.parse::<usize>().ok()?)) {
+                if plugin == "markdown"
+                    && let Some(kind) = id.strip_prefix(LIST_BUTTON).and_then(|kind| LIST_KINDS.get(kind.parse::<usize>().ok()?))
+                {
                     self.style_markdown(Styling::List(*kind), Some(list_name(*kind, cx)), window, cx);
-                } else if let Some(styling) = styling_of(&id) {
-                    self.style_markdown(styling, ActionTexts::text(&id, None, cx), window, cx);
+                } else {
+                    let name = ActionTexts::text(&id, None, cx);
+                    self.style_plugin(plugin, id, name, window, cx);
                 }
             }
         }
@@ -326,7 +358,7 @@ impl Editor {
         let corner = toolbar.read(cx).pressed_corner() + point(px(0.), px(inset));
         let editor = cx.weak_entity();
         let press = move |toolbar: &Entity<HintToolbar>, id: SharedString, window: &mut Window, cx: &mut App| {
-            editor.update(cx, |this, cx| this.press_markdown_toolbar(toolbar, id, window, cx)).ok();
+            editor.update(cx, |this, cx| this.press_plugin_toolbar(toolbar, id, window, cx)).ok();
         };
         let buttons = self.list_buttons(cx);
         let lists = HintToolbar::open(buttons, PLACE, |_| corner, press, window, cx);
@@ -358,7 +390,7 @@ mod tests {
             cx.update(|cx| {
                 jolt_ui::init("Islands Dark", cx).expect("the theme");
                 cx.set_global(ActionGroups(Rc::new(|group, _| {
-                    assert_eq!(group, GROUP);
+                    assert_eq!(group, "Markdown.Toolbar.Floating");
                     let item =
                         |id: &str| MenuEntry::Item(MenuItem::new(id.to_owned(), id.rsplit('.').next().unwrap_or_default().to_owned()));
                     let actions = ACTIONS.map(item);
@@ -407,7 +439,7 @@ mod tests {
         fn press(&mut self, id: &str) {
             self.with(|editor, window, cx| {
                 let toolbar = editor.selection_toolbar().expect("the toolbar").clone();
-                editor.press_markdown_toolbar(&toolbar, id.to_owned().into(), window, cx);
+                editor.press_plugin_toolbar(&toolbar, id.to_owned().into(), window, cx);
             });
         }
 
@@ -432,6 +464,25 @@ mod tests {
     }
 
     #[gpui::test]
+    fn toolbar_dispatches_a_component_action_outside_the_shortcut_list(cx: &mut TestAppContext) {
+        const ID: &str = "Markdown.Level.2";
+        let mut tried = Tried::new(cx);
+        tried.with(|_, _, cx| {
+            cx.set_global(ActionGroups(Rc::new(|group, _| {
+                assert_eq!(group, "Markdown.Toolbar.Floating");
+                vec![MenuEntry::Item(MenuItem::new(ID, "Subtitle"))]
+            })))
+        });
+        tried.select(0, 5..10, 1);
+        assert_eq!(tried.on(), Some(vec![]));
+        tried.press(ID);
+        assert_eq!(tried.first_line(), "## Some plain text and `code`.");
+        assert_eq!(tried.on(), Some(vec![ID.to_owned()]));
+        tried.with(|editor, _, cx| editor.undo(cx));
+        assert_eq!(tried.first_line(), TEXT.lines().next().unwrap());
+    }
+
+    #[gpui::test]
     fn viewers_disable_component_actions(cx: &mut TestAppContext) {
         let mut tried = Tried::new(cx);
         tried.select(0, 5..10, 1);
@@ -439,7 +490,7 @@ mod tests {
             editor.set_viewer(true, cx);
             for id in &ACTIONS {
                 assert_eq!(editor.markdown_action(id), Some((false, false)));
-                editor.change_styling(styling_of(id).unwrap(), cx);
+                editor.change_styling("markdown", id, cx);
             }
             assert_eq!(editor.document.contents(), TEXT);
         });

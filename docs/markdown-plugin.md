@@ -82,8 +82,10 @@ A failed invocation is recoverable and must never take the user's unsaved docume
 
 ## Packaging and compatibility
 
-The bundle builder in `crates/jolt-plugins/build.rs` reads manifests, checks each component against
-its declared WIT world and emits separate worker and client catalogues. The client activation list
+The build script in `jolt-plugin-catalog` reads manifests in plugin ID order and embeds their static
+resources. The action registry can load these without starting a component or linking Wasmtime.
+The bundle builder in `crates/jolt-plugins/build.rs` uses the same catalogue to check each component
+against its declared WIT world and emit separate worker and client bundles. The client activation list
 uses the syntax language ID. The current `plugins/markdown/plugin.toml` is
 
 ```toml
@@ -94,7 +96,19 @@ languages = ["markdown"]
 
 [parts]
 ui = "jolt_plugin_markdown.wasm"
+
+[contributes]
+actions = "actions.xml"
+selection-toolbar = "Markdown.Toolbar.Floating"
 ```
+
+A bundled UI plugin can declare a local XML action descriptor and optionally name a group in it
+as the selection toolbar for its languages. The build rejects competing toolbars for a language.
+Languages without a contribution keep the existing code toolbar rules. Ordinary buttons use the
+descriptor order, separators, labels and icons. Jolt queries the owning component for their states
+by action ID and runs button presses through its edit interface. The heading and list pickers,
+Markdown visibility rules, shortcut contexts and link destination permission still use native
+adapters. This registration is static and does not support installing plugins at runtime.
 
 Jolt's bundled plugin catalogue determines which IDs are required. A third-party manifest cannot make
 itself mandatory. Register actions, settings, file types, messages, icons, schemes and queries from

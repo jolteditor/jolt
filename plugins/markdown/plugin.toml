@@ -5,3 +5,7 @@ languages = ["markdown"]
 
 [parts]
 ui = "jolt_plugin_markdown.wasm"
+
+[contributes]
+actions = "actions.xml"
+selection-toolbar = "Markdown.Toolbar.Floating"

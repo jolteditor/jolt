@@ -99,6 +99,10 @@ impl Editor {
         self.selection_toolbar.shown.as_ref().map(|shown| &shown.toolbar)
     }
 
+    pub(super) fn plugin_toolbar(&self) -> Option<(&'static str, &'static str)> {
+        jolt_plugin_catalog::selection_toolbar(self.document.syntax()?.language().name)
+    }
+
     /// Whether the file's editor has it (`FloatingCodeToolbarEditorCustomizer`).
     fn has_selection_toolbar(&self) -> bool {
         let language = self.document.syntax().map(|syntax| syntax.language().name);
@@ -106,7 +110,7 @@ impl Editor {
             && !self.one_line
             && self.embedded.is_none()
             && !self.renderer_mode
-            && language.is_some_and(|name| !WITHOUT.contains(&name))
+            && language.is_some_and(|name| !WITHOUT.contains(&name) || self.plugin_toolbar().is_some())
     }
 
     /// `isEnabled`.
@@ -127,7 +131,7 @@ impl Editor {
 
     /// Whether the toolbar for what is selected has the button for the context actions. Markdown's has none.
     pub(super) fn has_toolbar_for_actions(&self) -> bool {
-        !self.is_markdown() && self.can_show_selection_toolbar()
+        self.plugin_toolbar().is_none() && self.can_show_selection_toolbar()
     }
 
     /// `scheduleShow` and `scheduleHide`.
@@ -157,12 +161,14 @@ impl Editor {
         if !Arc::ptr_eq(&document, &now.0) && !document.rope().is_instance(now.0.rope()) {
             self.selection_toolbar.prevented = false;
             // `shouldSurviveDocumentChange`.
-            if !self.is_markdown() && (self.selection_toolbar.shown.is_some() || self.selection_toolbar.request.is_some()) {
+            if self.plugin_toolbar().is_none() && (self.selection_toolbar.shown.is_some() || self.selection_toolbar.request.is_some()) {
                 self.request_selection_toolbar(false, window, cx);
             }
         }
-        if self.is_markdown() && (caret != now.1 || !document.rope().is_instance(now.0.rope())) {
-            self.update_markdown_toolbars(window, cx);
+        if let Some((plugin, group)) = self.plugin_toolbar()
+            && (caret != now.1 || !document.rope().is_instance(now.0.rope()))
+        {
+            self.update_plugin_toolbars(plugin, group, window, cx);
         }
         if (caret.selects() || now.1.selects()) && caret.selection() != now.1.selection() {
             // `disableForDoubleClickSelection`.
@@ -231,8 +237,14 @@ impl Editor {
         if self.selection_toolbar.shown.is_some() || !self.can_show_selection_toolbar() {
             return;
         }
-        let is_markdown = self.is_markdown();
-        let buttons = if is_markdown { self.markdown_buttons(cx) } else { self.selection_toolbar_buttons(cx) };
+        let contribution = self.plugin_toolbar();
+        let buttons = match contribution {
+            Some((plugin, group)) => self.plugin_buttons(plugin, group, cx),
+            None => self.selection_toolbar_buttons(cx),
+        };
+        if buttons.is_empty() {
+            return;
+        }
         let frame = window.bounds().origin;
         let editor = cx.weak_entity();
         let place = self.selection_toolbar_place(window, cx);
@@ -240,7 +252,7 @@ impl Editor {
             editor.update(cx, |this, cx| this.press_selection_toolbar(toolbar, id, window, cx)).ok();
         };
         let toolbar = HintToolbar::open(buttons, PLACE, |size| frame + place(size.height), press, window, cx);
-        if is_markdown {
+        if contribution.is_some() {
             toolbar.update(cx, |toolbar, _| toolbar.open_menus_by_click());
         }
         let blur = cx.on_blur(&self.focus_handle.clone(), window, |_, window, cx| {
@@ -322,10 +334,10 @@ impl Editor {
     }
 
     /// The buttons as they are for the text now.
-    fn update_markdown_toolbars(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn update_plugin_toolbars(&mut self, plugin: &'static str, group: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(shown) = &self.selection_toolbar.shown else { return };
         let (toolbar, lists) = (shown.toolbar.clone(), shown.lists.clone());
-        let buttons = self.markdown_buttons(cx);
+        let buttons = self.plugin_buttons(plugin, group, cx);
         toolbar.update(cx, |toolbar, cx| toolbar.set_buttons(buttons, window, cx));
         if let Some(lists) = lists {
             let buttons = self.list_buttons(cx);
@@ -354,7 +366,11 @@ impl Editor {
 
     /// `getHintPosition`: where it goes in the window, by its height.
     fn selection_toolbar_place(&self, window: &Window, cx: &App) -> Box<dyn Fn(f32) -> Point<Pixels>> {
-        if self.is_markdown() { Box::new(self.markdown_toolbar_place(cx)) } else { Box::new(self.code_toolbar_place(window, cx)) }
+        if self.plugin_toolbar().is_some() {
+            Box::new(self.plugin_toolbar_place(cx))
+        } else {
+            Box::new(self.code_toolbar_place(window, cx))
+        }
     }
 
     fn code_toolbar_place(&self, window: &Window, cx: &App) -> impl Fn(f32) -> Point<Pixels> + use<> {
@@ -550,10 +566,10 @@ impl Editor {
 
     /// A button was pressed, or the mouse has rested on one with a menu.
     fn press_selection_toolbar(&mut self, toolbar: &Entity<HintToolbar>, id: SharedString, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_markdown() {
+        if self.plugin_toolbar().is_some() {
             // A press outside the kinds of lists closes them.
             self.set_kinds_of_lists(None, cx);
-            return self.press_markdown_toolbar(toolbar, id, window, cx);
+            return self.press_plugin_toolbar(toolbar, id, window, cx);
         }
         let entries = self.selection_toolbar_menu(&id, cx);
         if entries.is_empty() {

@@ -40,8 +40,6 @@ struct Upstream;
 
 /// The actions that Jolt has beside IntelliJ's.
 const JOLT_ACTIONS: &str = include_str!("jolt_actions.xml");
-/// The Markdown plugin's actions that Jolt has.
-const MARKDOWN_ACTIONS: &str = include_str!("../../../plugins/markdown/actions.xml");
 /// The terminal plugin's actions that Jolt has.
 const TERMINAL_ACTIONS: &str = include_str!("terminal_actions.xml");
 
@@ -112,12 +110,16 @@ impl ActionSystem {
                 log::warn!("cannot read action descriptor {path}: {error}");
             }
         }
-        for (xml, plugin) in [
-            (MARKDOWN_ACTIONS, Some("Markdown")),
-            (TERMINAL_ACTIONS, Some("Terminal")),
-            (include_str!("image_actions.xml"), Some("Images")),
-            (JOLT_ACTIONS, None),
-        ] {
+        for plugin in jolt_plugin_catalog::PLUGINS {
+            if let Some(xml) = plugin.actions {
+                registry
+                    .load_descriptor(xml, Some(plugin.name), &bundles)
+                    .unwrap_or_else(|error| panic!("invalid actions for {}: {error}", plugin.id));
+            }
+        }
+        for (xml, plugin) in
+            [(TERMINAL_ACTIONS, Some("Terminal")), (include_str!("image_actions.xml"), Some("Images")), (JOLT_ACTIONS, None)]
+        {
             if let Err(error) = registry.load_descriptor(xml, plugin, &bundles) {
                 log::warn!("cannot read the actions in jolt-actions: {error}");
             }

@@ -17,24 +17,6 @@ fn main() {
     std::thread::Builder::new().stack_size(STACK).spawn(build).unwrap().join().unwrap();
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Manifest {
-    id: String,
-    name: String,
-    api: String,
-    parts: Parts,
-    #[serde(default)]
-    languages: Vec<String>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Parts {
-    worker: Option<String>,
-    ui: Option<String>,
-}
-
 fn build() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
@@ -52,14 +34,6 @@ fn build() {
     config.target(&env::var("TARGET").unwrap()).unwrap();
     let engine = wasmtime::Engine::new(&config).unwrap();
 
-    let mut names: Vec<String> = fs::read_dir(&plugins_dir)
-        .unwrap()
-        .map(|entry| entry.unwrap())
-        .filter(|entry| entry.path().join("Cargo.toml").is_file())
-        .map(|entry| entry.file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-
     let mut resolve = wit_parser::Resolve::default();
     let (package, _) = resolve.push_dir("wit").unwrap();
     let world = |name| resolve.select_world(&[package], Some(name)).unwrap();
@@ -67,21 +41,9 @@ fn build() {
     let client = world("client-plugin");
     let mut workers = String::from("const BUNDLED: &[(&str, &[u8])] = &[\n");
     let mut clients = String::from("const CLIENTS: &[ClientPart] = &[\n");
-    let mut markdown = false;
-    for name in names {
-        let path = plugins_dir.join(&name).join("plugin.toml");
-        let manifest: Manifest = toml::from_str(&fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
-            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        assert_eq!(manifest.id, name, "plugin ID must match its directory");
-        assert_eq!(manifest.api, "0.1", "unsupported plugin API for {name}");
-        assert!(!manifest.name.trim().is_empty(), "{name} needs a display name");
-        let parts = manifest.parts;
-        assert!(parts.worker.is_some() || parts.ui.is_some(), "{name} has no components");
-        if parts.ui.is_some() {
-            assert!(!manifest.languages.is_empty(), "{name} must declare which languages activate its UI");
-            markdown |= name == "markdown" && manifest.languages.iter().any(|id| id == "markdown");
-        }
-        for (part, file, world, bundle) in [("worker", parts.worker, worker, &mut workers), ("ui", parts.ui, client, &mut clients)] {
+    for plugin in jolt_plugin_catalog::PLUGINS {
+        let name = plugin.id;
+        for (part, file, world, bundle) in [("worker", plugin.worker, worker, &mut workers), ("ui", plugin.ui, client, &mut clients)] {
             let Some(file) = file else { continue };
             assert!(file.ends_with(".wasm") && Path::new(&file).file_name() == Some(file.as_ref()), "invalid {part} artifact for {name}");
             let module = target_dir.join(WASM_TARGET).join("release").join(file);
@@ -89,18 +51,13 @@ fn build() {
             fs::write(&compiled, compile(&engine, &module, &resolve, world)).unwrap();
             let file = compiled.display().to_string();
             if part == "ui" {
-                writeln!(
-                    bundle,
-                    "    ClientPart {{ id: {name:?}, languages: &{:?}, code: include_bytes!({file:?}) }},",
-                    manifest.languages
-                )
-                .unwrap();
+                writeln!(bundle, "    ClientPart {{ id: {name:?}, languages: &{:?}, code: include_bytes!({file:?}) }},", plugin.languages)
+                    .unwrap();
             } else {
                 writeln!(bundle, "    ({name:?}, include_bytes!({file:?})),").unwrap();
             }
         }
     }
-    assert!(markdown, "Jolt requires the Markdown UI component");
     for (file, mut bundle) in [("bundled.rs", workers), ("clients.rs", clients)] {
         bundle.push_str("];\n");
         fs::write(out_dir.join(file), bundle).unwrap();

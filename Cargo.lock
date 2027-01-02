@@ -3465,6 +3465,7 @@ dependencies = [
 name = "jolt-actions"
 version = "0.2.0"
 dependencies = [
+ "jolt-plugin-catalog",
  "jolt-util",
  "log",
  "roxmltree",
@@ -3498,6 +3499,7 @@ dependencies = [
  "jolt-diff",
  "jolt-icons",
  "jolt-markdown",
+ "jolt-plugin-catalog",
  "jolt-plugins",
  "jolt-syntax",
  "jolt-text",
@@ -3621,15 +3623,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "jolt-plugin-catalog"
+version = "0.2.0"
+dependencies = [
+ "roxmltree",
+ "serde",
+ "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
 name = "jolt-plugins"
 version = "0.2.0"
 dependencies = [
  "anyhow",
  "jolt-env",
+ "jolt-plugin-catalog",
  "log",
  "ropey",
- "serde",
- "toml 1.2.3+spec-1.1.0",
  "wasmtime",
  "wit-component",
  "wit-parser",

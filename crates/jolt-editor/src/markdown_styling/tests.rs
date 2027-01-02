@@ -82,7 +82,7 @@ fn state(styling: Styling, text: &str) -> State {
 fn performed(styling: Styling, text: &str) -> String {
     let mut draft = draft(text);
     let mut session = jolt_plugins::client::Runtime::new(Default::default()).session();
-    client::perform(&mut session, styling, &draft.document.clone(), &mut draft, || None).unwrap();
+    client::perform(&mut session, "markdown", styling.id(), &draft.document.clone(), &mut draft, || None).unwrap();
     marked(&draft, text.contains("<caret></selection>"))
 }
 
@@ -271,7 +271,8 @@ fn links_come_and_go() {
     let wrapped = |text: &str, copied: Option<&str>| {
         let mut draft = draft(text);
         let mut session = jolt_plugins::client::Runtime::new(Default::default()).session();
-        client::perform(&mut session, Styling::Link, &draft.document.clone(), &mut draft, || copied.map(str::to_owned)).unwrap();
+        client::perform(&mut session, "markdown", Styling::Link.id(), &draft.document.clone(), &mut draft, || copied.map(str::to_owned))
+            .unwrap();
         marked(&draft, false)
     };
     assert_eq!(wrapped("Some <selection>read more</selection> text", None), "Some [read more](<caret>) text");
@@ -317,7 +318,8 @@ fn list(styling: Styling, text: &str, selected: Option<Range<usize>>, after: &st
     let mut draft = Draft::new(&Document::from_text(text), vec![(selected.start, selected.end).into()]);
     client::perform(
         &mut jolt_plugins::client::Runtime::new(Default::default()).session(),
-        styling,
+        "markdown",
+        styling.id(),
         &draft.document.clone(),
         &mut draft,
         || None,
@@ -384,7 +386,7 @@ fn component_matches_native_text_and_caret_affinity() {
 
             let state = style.native_state(&native);
             assert_eq!(client::states(&mut session, &native.document, &native.carets, [style]).unwrap()[0], state, "{text}");
-            client::perform(&mut session, style, &native.document, &mut guest, || None).unwrap();
+            client::perform(&mut session, "markdown", style.id(), &native.document, &mut guest, || None).unwrap();
             if state.enabled {
                 style.perform(&mut native, None);
             }
@@ -408,7 +410,7 @@ fn only_link_labels_request_a_destination() {
         ),
     ] {
         let mut d = draft(before);
-        client::perform(&mut session, Styling::Link, &d.document.clone(), &mut d, || {
+        client::perform(&mut session, "markdown", Styling::Link.id(), &d.document.clone(), &mut d, || {
             requests.set(requests.get() + 1);
             Some("résumé.md".into())
         })
