@@ -1,0 +1,8 @@
+[package]
+name="markdown-guest"
+version="0.1.0"
+edition="2024"
+[dependencies]
+tree-sitter-language="=0.1.9"
+
+[workspace]
