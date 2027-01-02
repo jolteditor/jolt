@@ -6,13 +6,20 @@ Markdown is the first required client-side WebAssembly plugin. Both forms of pre
 
 The first Markdown editor in a project activates the component. The host checks the ID returned by
 `initialize` against the manifest. Editors in the project share that session, including split views.
-Bold, Italic, Strikethrough and Code query `states` together and use `toggle` for both shortcuts
+Bold, Italic, Strikethrough, Code and Create Link query `states` together and use `toggle` for both shortcuts
 and toolbar clicks. The guest chooses inline delimiters or block fences and handles indentation
 inside quotes and lists. The static toolbar group, icon references and key bindings live in
 `plugins/markdown/actions.xml`. Jolt embeds it at build time and uses the native action registry
 to resolve user keymaps, order and labels even before the component starts. Dynamic registration
 and migration of the remaining resources are still pending.
-The remaining actions, typing, highlighting and UI stay native. The portable parser and emphasis
+
+For Create Link, Jolt asks the component whether each selection needs a destination. Only a
+positive request during link creation triggers a clipboard read, at most once per command.
+Jolt passes a recognized address or resolved file path. The component can place the caret and
+select text inside a replacement using UTF-8 byte offsets. Jolt checks both against the inserted
+string before applying the edit. Removing links and wrapping selected URLs skip clipboard access.
+
+Headings, lists, typing, highlighting and UI stay native. The portable parser and emphasis
 rules live in `jolt-markdown` while native actions still need them.
 
 The host retains one immutable rope per instance and sends `snapshot` only when its identity changes.
@@ -23,7 +30,7 @@ incremental updates or bounded reads and measure input latency.
 
 For now a proposal covers one selection. The host validates the revision and right-to-left UTF-8
 replacements, including a possible caret advance into inserted delimiters. Jolt tracks selection
-direction and affinity while applying each proposal to a private draft, last caret first. Only the
+direction and affinity while applying each proposal to a private draft, last caret first except when creating links in caret order. Only the
 final difference and carets reach the editor as a single named undo command. An error discards the
 draft. No clipboard, worker, GPUI or filesystem access enters the component.
 

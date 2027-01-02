@@ -1,4 +1,5 @@
 //! The required Markdown client component. Cache one immutable parse per instance.
+mod link;
 use jolt_markdown::{Style, tree::Tree};
 use std::cell::RefCell;
 use std::ops::Range;
@@ -44,16 +45,30 @@ impl Guest for Markdown {
             actions
                 .iter()
                 .map(|id| {
-                    let state = Style::from_action(id).map(|style| style.state(&doc.tree, &ranges)).unwrap_or_default();
+                    let state = if id == link::ID {
+                        link::state(&doc.tree, &ranges)
+                    } else {
+                        Style::from_action(id).map(|style| style.state(&doc.tree, &ranges)).unwrap_or_default()
+                    };
                     ActionState { enabled: state.enabled, checked: state.on }
                 })
                 .collect()
         })
     }
 
-    fn toggle(action: String, selection: Span, turn_on: bool) -> Option<Proposal> {
+    fn needs_address(selection: Span) -> bool {
+        CURRENT.with_borrow(|current| {
+            let doc = current.as_ref().unwrap();
+            jolt_markdown::address(&doc.tree.text[doc.chars(selection)].iter().collect::<String>()).is_none()
+        })
+    }
+
+    fn toggle(action: String, selection: Span, turn_on: bool, address: Option<String>) -> Option<Proposal> {
         CURRENT.with_borrow(|current| {
             let doc = current.as_ref()?;
+            if action == link::ID {
+                return Some(link::toggle(doc, doc.chars(selection), turn_on, address.as_deref()));
+            }
             let changes = Style::from_action(&action)?.toggle(&doc.tree, doc.chars(selection), turn_on);
             let edits = changes
                 .edits
@@ -64,7 +79,7 @@ impl Guest for Markdown {
                 })
                 .collect();
             // All inserted delimiters are ASCII.
-            Some(Proposal { revision: doc.revision, edits, advance: changes.advance as u32 })
+            Some(Proposal { placement: None, revision: doc.revision, edits, advance: changes.advance as u32 })
         })
     }
 }

@@ -10,7 +10,11 @@ world client-plugin {
   record span { start: u32, end: u32 }
   record action-state { enabled: bool, checked: bool }
   record replacement { range: span, text: string }
+  // Byte offsets within a single replacement. Without a caret, follow
+  // the existing caret through the edit.
+  record placement { selection: span, caret: option<u32> }
   record proposal {
+    placement: option<placement>,
     revision: u64,
     // Right to left, including consecutive inserts at the same offset.
     edits: list<replacement>,
@@ -19,5 +23,6 @@ world client-plugin {
   }
   export snapshot: func(revision: u64, text: string);
   export states: func(actions: list<string>, selections: list<span>) -> list<action-state>;
-  export toggle: func(action: string, selection: span, turn-on: bool) -> option<proposal>;
+  export needs-address: func(selection: span) -> bool;
+  export toggle: func(action: string, selection: span, turn-on: bool, address: option<string>) -> option<proposal>;
 }

@@ -82,7 +82,7 @@ fn performed(styling: Styling, text: &str) -> String {
     let mut draft = draft(text);
     if let Some(i) = client::index(styling) {
         let mut session = jolt_plugins::client::Runtime::new(Default::default()).session();
-        client::perform(&mut session, i, &draft.document.clone(), &mut draft).unwrap();
+        client::perform(&mut session, i, &draft.document.clone(), &mut draft, || None).unwrap();
     } else {
         styling.perform(&mut draft, None);
     }
@@ -273,7 +273,11 @@ fn each_selected_cell_of_a_table_gets_it() {
 fn links_come_and_go() {
     let wrapped = |text: &str, copied: Option<&str>| {
         let mut draft = draft(text);
-        Styling::Link.perform(&mut draft, copied);
+        let mut session = jolt_plugins::client::Runtime::new(Default::default()).session();
+        client::perform(&mut session, client::index(Styling::Link).unwrap(), &draft.document.clone(), &mut draft, || {
+            copied.map(str::to_owned)
+        })
+        .unwrap();
         marked(&draft, false)
     };
     assert_eq!(wrapped("Some <selection>read more</selection> text", None), "Some [read more](<caret>) text");
@@ -373,18 +377,42 @@ fn component_matches_native_text_and_caret_affinity() {
         "`<selection>code</selection>`",
         "| <selection>one | two</selection> |\n| --- | --- |\n| a | b |",
     ] {
-        for style in [BOLD, ITALIC, STRIKETHROUGH, CODE] {
+        for style in [BOLD, ITALIC, STRIKETHROUGH, CODE, Styling::Link] {
             let mut native = draft(text);
             let mut guest = draft(text);
             let i = client::index(style).unwrap();
             let state = Styled::new(&native.document, &native.carets).state(style);
             assert_eq!(client::states(&mut session, &native.document, &native.carets).unwrap()[i], state, "{text}");
-            client::perform(&mut session, i, &native.document, &mut guest).unwrap();
+            client::perform(&mut session, i, &native.document, &mut guest, || None).unwrap();
             if state.enabled {
                 style.perform(&mut native, None);
             }
             assert_eq!(guest.document.contents(), native.document.contents(), "{text}");
             assert_eq!(guest.carets, native.carets, "{text}");
         }
+    }
+}
+
+#[test]
+fn only_link_labels_request_a_destination() {
+    let mut session = jolt_plugins::client::Runtime::new(Default::default()).session();
+    let requests = std::cell::Cell::new(0);
+    for (before, expected, count) in [
+        ("<selection>https://example.org/é</selection>", "[<caret>](https://example.org/é)", 0),
+        ("[é<caret>té](target)", "é<caret>té", 0),
+        (
+            "<selection>é</selection> <selection>日</selection>",
+            "[é](<selection>résumé.md</selection>) [日](<selection>résumé.md</selection>)",
+            1,
+        ),
+    ] {
+        let mut d = draft(before);
+        client::perform(&mut session, client::index(Styling::Link).unwrap(), &d.document.clone(), &mut d, || {
+            requests.set(requests.get() + 1);
+            Some("résumé.md".into())
+        })
+        .unwrap();
+        assert_eq!(marked(&d, false), expected);
+        assert_eq!(requests.get(), count);
     }
 }

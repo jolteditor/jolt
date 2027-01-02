@@ -41,15 +41,7 @@ pub(crate) fn text_indents(document: &Document, lines: Range<usize>) -> Vec<(Ran
     lines.filter_map(change).collect()
 }
 
-/// `getLinkDestination`. IntelliJ takes any text with a colon for an address, such as `std::vec`.
-pub(crate) fn address(text: &str) -> Option<&str> {
-    let text = text.trim();
-    let (scheme, rest) = text.split_once(':')?;
-    let is_scheme = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
-    let is_address = rest.strip_prefix("//").is_some_and(|rest| !rest.is_empty()) || scheme == "mailto" && rest.contains('@');
-    (is_scheme && is_address && !text.contains(char::is_whitespace)).then_some(text)
-}
+pub(crate) use jolt_markdown::address;
 
 /// `containsIndentedListItem` and `containsFootnoteContinuation`: text that comes with its own indentation.
 fn is_indented(text: &str) -> bool {

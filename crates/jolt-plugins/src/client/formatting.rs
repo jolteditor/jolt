@@ -6,6 +6,7 @@ use ropey::Rope;
 use std::ops::Range;
 
 pub struct Changes {
+    pub placement: Option<(Range<usize>, Option<usize>)>,
     pub edits: Vec<(Range<usize>, String)>,
     pub advance: usize,
 }
@@ -42,12 +43,29 @@ impl Session {
         })
     }
 
-    pub fn toggle(&mut self, id: &'static str, text: &Rope, action: &str, range: Range<usize>, on: bool) -> Result<Option<Changes>> {
+    pub fn needs_address(&mut self, id: &'static str, text: &Rope, range: Range<usize>) -> Result<bool> {
         let selection = span(text, range)?;
         let fuel = self.runtime.limits.fuel_per_call;
         self.plugins.entry(id).or_default().call(&self.runtime, id, |instance| {
             instance.sync(text, fuel)?;
-            let proposal = instance.invoke(fuel, |bindings, store| bindings.call_toggle(store, action, selection, on))?;
+            instance.invoke(fuel, |bindings, store| bindings.call_needs_address(store, selection))
+        })
+    }
+
+    pub fn toggle(
+        &mut self,
+        id: &'static str,
+        text: &Rope,
+        action: &str,
+        range: Range<usize>,
+        on: bool,
+        address: Option<&str>,
+    ) -> Result<Option<Changes>> {
+        let selection = span(text, range)?;
+        let fuel = self.runtime.limits.fuel_per_call;
+        self.plugins.entry(id).or_default().call(&self.runtime, id, |instance| {
+            instance.sync(text, fuel)?;
+            let proposal = instance.invoke(fuel, |bindings, store| bindings.call_toggle(store, action, selection, on, address))?;
             proposal.map(|p| validate(text, instance.revision, selection, p)).transpose()
         })
     }
@@ -76,13 +94,41 @@ fn validate(text: &Rope, revision: u64, selection: Span, proposal: Proposal) -> 
         let (_, inserted) = edits.last().context("missing insertion")?;
         advance = inserted.get(..proposal.advance as usize).context("invalid caret offset")?.chars().count();
     }
-    Ok(Changes { edits, advance })
+    let placement = if let Some(place) = proposal.placement {
+        ensure!(advance == 0 && edits.len() == 1, "ambiguous result selection");
+        let (range, inserted) = &edits[0];
+        let offset = |byte: u32| -> Result<usize> {
+            Ok(range.start + inserted.get(..byte as usize).context("invalid result offset")?.chars().count())
+        };
+        let Span { start, end } = place.selection;
+        ensure!(start <= end, "inverted result selection");
+        Some((offset(start)?..offset(end)?, place.caret.map(offset).transpose()?))
+    } else {
+        None
+    };
+    Ok(Changes { edits, advance, placement })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::client::{Replacement, Runtime};
+
+    #[test]
+    fn result_positions_are_boundaries_in_the_replacement() {
+        let text = Rope::from_str("日x");
+        let check = |start, end, caret| {
+            let selection = Span { start: 3, end: 4 };
+            let edits = vec![Replacement { range: selection, text: "éx".into() }];
+            let placement = Some(crate::client::Placement { selection: Span { start, end }, caret });
+            validate(&text, 1, selection, Proposal { revision: 1, edits, placement, advance: 0 })
+        };
+        assert_eq!(check(0, 2, Some(2)).unwrap().placement, Some((1..2, Some(2))));
+        assert!(check(1, 2, None).is_err());
+        assert!(check(2, 0, None).is_err());
+        assert!(check(0, 4, None).is_err());
+        assert!(check(0, 2, Some(1)).is_err());
+    }
 
     #[test]
     fn a_plain_paragraph_at_the_editor_limit_fits() {
@@ -97,7 +143,7 @@ mod tests {
         let text = Rope::from_str("äbc");
         let check = |revision, ranges: &[(u32, u32)], advance| {
             let edits = ranges.iter().map(|&(start, end)| Replacement { range: Span { start, end }, text: "*".into() }).collect();
-            validate(&text, 2, Span { start: 0, end: 0 }, Proposal { revision, edits, advance })
+            validate(&text, 2, Span { start: 0, end: 0 }, Proposal { revision, edits, advance, placement: None })
         };
         assert!(check(1, &[(0, 0)], 0).is_err());
         for ranges in [&[(1, 2)][..], &[(0, 5)], &[(3, 2)], &[(2, 4), (0, 3)], &[(0, 0), (4, 4)]] {

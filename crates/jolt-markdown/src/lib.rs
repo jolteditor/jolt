@@ -1,5 +1,6 @@
 // Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
 // Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/editor/MarkdownLinkEditingUtil.kt
 // - plugins/markdown/core/src/org/intellij/plugins/markdown/lang/parser/at/MarkdownAtPathLexer.kt
 // - plugins/markdown/core/src/org/intellij/plugins/markdown/lang/parser/testlink/TestLinkSequentialParser.kt
 // - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/MarkdownActionUtil.kt
@@ -255,4 +256,14 @@ fn cells(tree: &Tree, selection: &Range<usize>) -> Option<Vec<Range<usize>>> {
 fn backticks(text: &[char], least: usize) -> String {
     let longest = text.split(|c| *c != '`').map(<[char]>::len).max().unwrap_or(0);
     "`".repeat(least.max(longest + 1))
+}
+
+/// `getLinkDestination`. IntelliJ takes any text with a colon for an address, such as `std::vec`.
+pub fn address(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let (scheme, rest) = text.split_once(':')?;
+    let is_scheme = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    let is_address = rest.strip_prefix("//").is_some_and(|rest| !rest.is_empty()) || scheme == "mailto" && rest.contains('@');
+    (is_scheme && is_address && !text.contains(char::is_whitespace)).then_some(text)
 }

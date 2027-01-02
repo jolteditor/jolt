@@ -102,7 +102,7 @@ impl Editor {
         self.plugins.get_or_init(|| Rc::new(RefCell::new(jolt_plugins::client::Runtime::new(Default::default()).session())))
     }
 
-    fn emphasis_states(&self, carets: &[CaretState<usize>]) -> client::States {
+    fn component_states(&self, carets: &[CaretState<usize>]) -> client::States {
         if self.document.rope().len_bytes() > LARGEST {
             return Default::default();
         }
@@ -127,9 +127,9 @@ impl Editor {
         }
         let carets = self.char_carets();
         let mut styled = None;
-        let mut emphasis = None;
+        let mut component = None;
         stylings.map(|styling| match client::index(styling) {
-            Some(i) => emphasis.get_or_insert_with(|| self.emphasis_states(&carets))[i],
+            Some(i) => component.get_or_insert_with(|| self.component_states(&carets))[i],
             None => styled.get_or_insert_with(|| Styled::new(&self.document, &carets)).state(styling),
         })
     }
@@ -173,18 +173,17 @@ impl Editor {
 
     fn change_styling(&mut self, styling: Styling, cx: &mut Context<Self>) {
         let old = self.document.clone();
-        let copied = matches!(styling, Styling::Link).then(|| self.copied_address(cx)).flatten();
         let mut draft = Draft::new(&old, self.char_carets());
         if let Some(i) = client::index(styling) {
             if self.viewer || old.rope().len_bytes() > LARGEST {
                 return;
             }
-            if let Err(error) = client::perform(&mut self.client_plugins().borrow_mut(), i, &old, &mut draft) {
+            if let Err(error) = client::perform(&mut self.client_plugins().borrow_mut(), i, &old, &mut draft, || self.copied_address(cx)) {
                 log::error!("Markdown formatting failed: {error:#}");
                 return;
             }
         } else {
-            styling.perform(&mut draft, copied.as_deref());
+            styling.perform(&mut draft, None);
         }
         let (start, removed, inserted) = commands::difference(&old.contents(), &draft.document.contents());
         let edit: [(Range<usize>, String); 1] = [(start..start + removed.chars().count(), inserted)];
@@ -213,7 +212,7 @@ impl Editor {
     pub(super) fn markdown_buttons(&self, cx: &App) -> Vec<HintButton> {
         let carets = self.char_carets();
         let styled = Styled::new(&self.document, &carets);
-        let emphasis = self.emphasis_states(&carets);
+        let component = self.component_states(&carets);
         let mut buttons = Vec::new();
         let mut separated = false;
         for entry in ActionGroups::entries_at(GROUP, PLACE, cx) {
@@ -234,7 +233,7 @@ impl Editor {
                 }
                 id => {
                     let Some(styling) = styling_of(id) else { continue };
-                    let state = client::index(styling).map_or_else(|| styled.state(styling), |i| emphasis[i]);
+                    let state = client::index(styling).map_or_else(|| styled.state(styling), |i| component[i]);
                     let mut button = HintButton::new(item.id.clone(), item.text.clone());
                     if let MenuIcon::Path(path) = &item.icon {
                         button = button.icon(path.clone());
@@ -454,7 +453,7 @@ mod tests {
         tried.select(0, 5..10, 1);
         tried.with(|editor, _, cx| {
             editor.set_viewer(true, cx);
-            for id in &ACTIONS[..Style::ACTIONS.len()] {
+            for id in &ACTIONS {
                 assert_eq!(editor.markdown_action(id), Some((false, false)));
                 editor.change_styling(styling_of(id).unwrap(), cx);
             }
