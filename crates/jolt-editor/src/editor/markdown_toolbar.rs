@@ -22,7 +22,7 @@ use jolt_ui::popup_menu::{ActionGroups, ActionTexts, MenuEntry, MenuIcon};
 
 use super::selection_toolbar::PLACE;
 use super::*;
-use crate::markdown_styling::{Draft, LIST_KINDS, ListKind, State, Style, Styled, Styling, client};
+use crate::markdown_styling::{Draft, LIST_KINDS, ListKind, State, Style, Styling, client, is_ignored};
 
 const GROUP: &str = "Markdown.Toolbar.Floating";
 const HEADING: &str = "Markdown.Styling.SetHeaderLevel";
@@ -102,16 +102,6 @@ impl Editor {
         self.plugins.get_or_init(|| Rc::new(RefCell::new(jolt_plugins::client::Runtime::new(Default::default()).session())))
     }
 
-    fn component_states(&self, carets: &[CaretState<usize>]) -> client::States {
-        if self.document.rope().len_bytes() > LARGEST {
-            return Default::default();
-        }
-        client::states(&mut self.client_plugins().borrow_mut(), &self.document, carets).unwrap_or_else(|error| {
-            log::error!("Cannot query Markdown actions: {error:#}");
-            Default::default()
-        })
-    }
-
     pub(super) fn key_context(&self) -> &'static str {
         if self.is_markdown() { "Editor Markdown" } else { "Editor" }
     }
@@ -125,19 +115,16 @@ impl Editor {
         if !self.is_markdown() || self.document.rope().len_bytes() > LARGEST {
             return [State::default(); N];
         }
-        let carets = self.char_carets();
-        let mut styled = None;
-        let mut component = None;
-        stylings.map(|styling| match client::index(styling) {
-            Some(i) => component.get_or_insert_with(|| self.component_states(&carets))[i],
-            None => styled.get_or_insert_with(|| Styled::new(&self.document, &carets)).state(styling),
+        client::states(&mut self.client_plugins().borrow_mut(), &self.document, &self.char_carets(), stylings).unwrap_or_else(|error| {
+            log::error!("Cannot query Markdown actions: {error:#}");
+            [State::default(); N]
         })
     }
 
     /// `hasIgnoredParent`, for the toolbar.
     pub(super) fn is_selection_of_code(&self) -> bool {
         let (start, end) = self.selected_chars();
-        self.document.rope().len_bytes() > LARGEST || Styled::new(&self.document, &[]).is_ignored(&(start..end))
+        self.document.rope().len_bytes() > LARGEST || is_ignored(&self.document, &(start..end))
     }
 
     /// Whether an action of the Markdown plugin can be performed now, and whether it is on; none for another action.
@@ -174,16 +161,13 @@ impl Editor {
     fn change_styling(&mut self, styling: Styling, cx: &mut Context<Self>) {
         let old = self.document.clone();
         let mut draft = Draft::new(&old, self.char_carets());
-        if let Some(i) = client::index(styling) {
-            if self.viewer || old.rope().len_bytes() > LARGEST {
-                return;
-            }
-            if let Err(error) = client::perform(&mut self.client_plugins().borrow_mut(), i, &old, &mut draft, || self.copied_address(cx)) {
-                log::error!("Markdown formatting failed: {error:#}");
-                return;
-            }
-        } else {
-            styling.perform(&mut draft, None);
+        if self.viewer || old.rope().len_bytes() > LARGEST {
+            return;
+        }
+        if let Err(error) = client::perform(&mut self.client_plugins().borrow_mut(), styling, &old, &mut draft, || self.copied_address(cx))
+        {
+            log::error!("Markdown formatting failed: {error:#}");
+            return;
         }
         let (start, removed, inserted) = commands::difference(&old.contents(), &draft.document.contents());
         let edit: [(Range<usize>, String); 1] = [(start..start + removed.chars().count(), inserted)];
@@ -210,9 +194,9 @@ impl Editor {
 
     /// The buttons as they are for the text and what is selected now.
     pub(super) fn markdown_buttons(&self, cx: &App) -> Vec<HintButton> {
-        let carets = self.char_carets();
-        let styled = Styled::new(&self.document, &carets);
-        let component = self.component_states(&carets);
+        let levels = self.markdown_states([0, 1, 2, 3, 4, 5, 6].map(Styling::Heading));
+        let lists = self.markdown_states(LIST_KINDS.map(Styling::List));
+        let actions = self.markdown_states(ACTIONS.map(|id| styling_of(id).unwrap()));
         let mut buttons = Vec::new();
         let mut separated = false;
         for entry in ActionGroups::entries_at(GROUP, PLACE, cx) {
@@ -222,23 +206,23 @@ impl Editor {
             };
             let button = match &*item.id {
                 HEADING => {
-                    let on = (0..=6).find(|level| styled.state(Styling::Heading(*level)).on);
-                    let state = styled.state(Styling::Heading(on.unwrap_or(0)));
+                    let on = levels.iter().position(|state| state.on).map(|level| level as u8);
+                    let state = levels[on.unwrap_or(0) as usize];
                     HintButton::new(HEADING, level_name(on.unwrap_or(0), cx)).menu().arrow().enabled(state.enabled).selected(state.on)
                 }
                 LISTS => {
-                    let on = LIST_KINDS.into_iter().find(|kind| styled.state(Styling::List(*kind)).on);
+                    let on = lists.iter().position(|state| state.on).map(|i| LIST_KINDS[i]);
                     let kind = on.unwrap_or(ListKind::Bullets);
                     HintButton::new(LISTS, list_name(kind, cx)).icon(list_icon(kind)).selected(on.is_some()).renamed()
                 }
                 id => {
-                    let Some(styling) = styling_of(id) else { continue };
-                    let state = client::index(styling).map_or_else(|| styled.state(styling), |i| component[i]);
+                    let Some(index) = ACTIONS.iter().position(|action| *action == id) else { continue };
+                    let state = actions[index];
                     let mut button = HintButton::new(item.id.clone(), item.text.clone());
                     if let MenuIcon::Path(path) = &item.icon {
                         button = button.icon(path.clone());
                     }
-                    if styling == Styling::Link && state.on {
+                    if id == LINK && state.on {
                         button.text = message("action.Markdown.Styling.CreateLink.unwrap.text", &[], cx);
                         button = button.renamed();
                     }

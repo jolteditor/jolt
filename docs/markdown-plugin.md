@@ -19,8 +19,15 @@ Jolt passes a recognized address or resolved file path. The component can place 
 select text inside a replacement using UTF-8 byte offsets. Jolt checks both against the inserted
 string before applying the edit. Removing links and wrapping selected URLs skip clipboard access.
 
-Headings, lists, typing, highlighting and UI stay native. The portable parser and emphasis
-rules live in `jolt-markdown` while native actions still need them.
+The component also handles heading levels, normal text, bullets, numbered lists and task lists.
+The host passes each active caret separately from the selection bounds and supplies the editor's tab
+width when applying an edit. Each group of menu choices shares one state calculation. The component
+builds a line index lazily for these actions. A list proposal can ask the host to include a newly
+inserted marker in a selection that began at the line start.
+
+Typing, paste, highlighting, toolbar visibility and rendering stay native. The block parser in
+`jolt-markdown` is shared with smart keys until their migration. The old inline and link handlers in
+the editor are compiled only for differential tests.
 
 The host retains one immutable rope per instance and sends `snapshot` only when its identity changes.
 The guest replaces its cached parse and remembers the host's revision. This first interface copies
@@ -30,7 +37,8 @@ incremental updates or bounded reads and measure input latency.
 
 For now a proposal covers one selection. The host validates the revision and right-to-left UTF-8
 replacements, including a possible caret advance into inserted delimiters. Jolt tracks selection
-direction and affinity while applying each proposal to a private draft, last caret first except when creating links in caret order. Only the
+direction and affinity while applying each proposal to a private draft, last caret first except when
+creating links in caret order. Only the
 final difference and carets reach the editor as a single named undo command. An error discards the
 draft. No clipboard, worker, GPUI or filesystem access enters the component.
 
@@ -207,7 +215,7 @@ dependency on that proposal.
 | `jolt-text/src/file_types.rs`, `jolt-workbench/src/file_type.rs` | Extensions, display name and icon | File type lookup, opening and associations |
 | `jolt-syntax/src/language.rs`, Markdown and inline queries | Grammar IDs, queries, fence languages and language-specific rules | Native incremental tree-sitter execution and highlighting of injected languages |
 | Syntax scopes, folding, crumbs, paths and editor backdrops | Heading structure, ranges, link targets, quote and fence styles | Folding UI, hit testing, navigation, file lookup and painting |
-| `markdown_blocks.rs`, `smart_keys/markdown*.rs`, `editor/smart_typing.rs` | Lists, quotes, numbering, indentation, pairing, table navigation and paste rules | Input routing, composing text, multi-caret editing, transaction and undo |
+| `jolt-markdown/src/blocks.rs`, `smart_keys/markdown*.rs`, `editor/smart_typing.rs` | Lists, quotes, numbering, indentation, pairing, table navigation and paste rules | Input routing, composing text, multi-caret editing, transaction and undo |
 | `markdown_styling/`, `editor/markdown_toolbar.rs`, `plugins/markdown/actions.xml` | Formatting commands, active states, heading and list choices, visibility and shortcuts | Keymap resolution, toolbar positioning, native menus, focus and tooltips |
 | `editor/on_save.rs`, paste, joining, templates and path suggestions | Preserve hard breaks, determine context and propose edits or completions | Save policy, access checks, clipboard handling and asynchronous project services |
 | `jolt-settings`, `jolt-theme`, `jolt-ui/src/advanced_settings.rs` | Settings descriptors, defaults, messages, samples and colour keys | Native controls, storage, migration and theme lookup |

@@ -23,7 +23,7 @@ pub fn state(tree: &Tree, ranges: &[Range<usize>]) -> State {
 pub(super) fn toggle(doc: &Snapshot, selection: Range<usize>, on: bool, copied: Option<&str>) -> Proposal {
     let tree = &doc.tree;
     let byte = |at| tree.char_to_byte(at) as u32;
-    let mut result = Proposal { revision: doc.revision, advance: 0, edits: Vec::new(), placement: None };
+    let mut result = Proposal { extend_start: false, revision: doc.revision, advance: 0, edits: Vec::new(), placement: None };
     let (range, text, start, end) = if on {
         let selected: String = tree.text[selection.clone()].iter().collect();
         if let Some(url) = address(&selected) {

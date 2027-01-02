@@ -8,3 +8,4 @@ publish.workspace = true
 
 [dependencies]
 pulldown-cmark = { version = "0.13.6", default-features = false }
+ropey.workspace = true

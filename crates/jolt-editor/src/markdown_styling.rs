@@ -18,16 +18,16 @@
 //! it needs nobody who knows the language.
 
 pub(crate) mod client;
+#[cfg(test)]
 mod emphasis;
-mod headings;
+#[cfg(test)]
 mod link;
-mod lists;
 use jolt_markdown::tree;
 
 use std::ops::Range;
 
+pub(crate) use jolt_markdown::{KINDS as LIST_KINDS, ListKind};
 pub(crate) use jolt_markdown::{State, Style};
-pub(crate) use lists::{KINDS as LIST_KINDS, ListKind};
 use tree::{Kind, Tree};
 
 use crate::Document;
@@ -101,13 +101,6 @@ impl Draft {
         }
     }
 
-    /// Several changes, in order and apart.
-    fn replace_all(&mut self, edits: Vec<(Range<usize>, String)>) {
-        for (range, text) in edits.into_iter().rev() {
-            self.replace(range, &text);
-        }
-    }
-
     /// Each caret from the last (`runForEachCaret` in reverse order).
     fn from_last(&self) -> Vec<usize> {
         let mut order: Vec<usize> = (0..self.carets.len()).collect();
@@ -116,58 +109,38 @@ impl Draft {
     }
 }
 
-/// A text as the toolbar looks at it: what can be done, and what the text has.
-pub(crate) struct Styled<'a> {
-    document: &'a Document,
-    carets: &'a [CaretState<usize>],
-    selections: Vec<Range<usize>>,
-    tree: Tree,
+/// `hasIgnoredParent`: whether a selection starts or ends in code, HTML or an address, where there is no toolbar.
+pub fn is_ignored(document: &Document, selection: &Range<usize>) -> bool {
+    let tree = Tree::parse(&document.contents());
+    let is_ignored = |kind| matches!(kind, Kind::Fence | Kind::IndentedCode | Kind::CodeSpan | Kind::Html | Kind::LinkDestination);
+    let at = |offset: usize| tree.leaf(offset);
+    [at(selection.start), at(selection.end)].into_iter().any(|at| tree.around(at, at, is_ignored).is_some())
 }
 
-impl<'a> Styled<'a> {
-    pub fn new(document: &'a Document, carets: &'a [CaretState<usize>]) -> Self {
-        let selections = carets.iter().map(|caret| caret.selection().0..caret.selection().1).collect();
-        Self { document, carets, selections, tree: Tree::parse(&document.contents()) }
-    }
-
-    pub fn state(&self, styling: Styling) -> State {
-        match styling {
-            Styling::Style(style) => style.state(&self.tree, &self.selections),
-            Styling::Link => link::state(&self.tree, self.carets),
-            Styling::List(kind) => kind.state(self.document, self.carets),
-            Styling::Heading(level) => headings::state(self.document, &self.tree, &self.selections, level),
+#[cfg(test)]
+impl Styling {
+    // Original inline handlers for differential tests.
+    fn native_state(self, draft: &Draft) -> State {
+        let tree = Tree::parse(&draft.document.contents());
+        match self {
+            Self::Link => link::state(&tree, &draft.carets),
+            Self::Style(style) => style.state(&tree, &(0..draft.carets.len()).map(|i| draft.selection(i)).collect::<Vec<_>>()),
+            _ => unreachable!(),
         }
     }
-
-    /// `hasIgnoredParent`: whether a selection starts or ends in code, HTML or an address, where there is no toolbar.
-    pub fn is_ignored(&self, selection: &Range<usize>) -> bool {
-        let is_ignored = |kind| matches!(kind, Kind::Fence | Kind::IndentedCode | Kind::CodeSpan | Kind::Html | Kind::LinkDestination);
-        let at = |offset: usize| self.tree.leaf(offset);
-        [at(selection.start), at(selection.end)].into_iter().any(|at| self.tree.around(at, at, is_ignored).is_some())
-    }
-}
-
-impl Styling {
-    /// `setSelected` with the opposite of what the text has now. `copied` is an address in the clipboard.
-    pub fn perform(self, draft: &mut Draft, copied: Option<&str>) {
-        let on = !Styled::new(&draft.document.clone(), &draft.carets.clone()).state(self).on;
+    fn perform(self, draft: &mut Draft, copied: Option<&str>) {
+        let on = !self.native_state(draft).on;
         match self {
             Self::Link if on => (0..draft.carets.len()).for_each(|caret| link::wrap(draft, caret, copied)),
             Self::Link => link::unwrap_all(draft),
-            Self::Heading(_) if !on => {}
-            _ => {
+            Self::Style(style) => {
                 for caret in draft.from_last() {
-                    match self {
-                        Self::Style(style) => emphasis::toggle(style, draft, caret, on),
-                        Self::List(kind) => kind.toggle(draft, caret, on),
-                        Self::Heading(level) => headings::set(draft, caret, level),
-                        Self::Link => {}
-                    }
+                    emphasis::toggle(style, draft, caret, on)
                 }
             }
+            _ => unreachable!(),
         }
     }
 }
-
 #[cfg(test)]
 mod tests;

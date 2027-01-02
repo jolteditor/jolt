@@ -15,7 +15,6 @@
 // - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/floating/MarkdownFloatingToolbar.kt
 
 use super::{Draft, Style, Tree};
-use crate::Document;
 
 pub(super) fn toggle(style: Style, draft: &mut Draft, caret: usize, on: bool) {
     let tree = Tree::parse(&draft.document.contents());
@@ -26,10 +25,4 @@ pub(super) fn toggle(style: Style, draft: &mut Draft, caret: usize, on: bool) {
     if changes.advance > 0 {
         draft.move_caret(caret, draft.carets[caret].caret + changes.advance);
     }
-}
-
-/// Where a line starts, and where it ends without its break.
-pub(super) fn line_range(document: &Document, line: usize) -> (usize, usize) {
-    let start = document.char_index(line, 0);
-    (start, start + document.line_len(line))
 }

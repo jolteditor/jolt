@@ -1,24 +1,26 @@
+// Copyright 2000-2026 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license.
+// Modified by the Jolt authors: ported to Rust from these files in intellij-community:
+// - plugins/markdown/core/src/org/intellij/plugins/markdown/ui/actions/styling/CreateOrChangeListActionGroup.kt
+
 //! Lists from lines of text and back, and from one kind into another (`CreateOrChangeListActionGroup`).
 
 use std::collections::BTreeMap;
 use std::ops::{Range, RangeInclusive};
 
-use super::emphasis::line_range;
-use super::{Draft, State};
-use crate::Document;
-use crate::editor::caret_state::CaretState;
-use crate::markdown_blocks::{Blocks, Container, Item};
+use super::{Document, line_range};
+use jolt_markdown::{
+    Changes, ListKind, State,
+    blocks::{Blocks, Container, Item},
+};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ListKind {
-    Bullets,
-    Numbers,
-    Tasks,
+pub(super) trait ListAction {
+    fn is_kind_of(self, item: &Item) -> bool;
+    fn marker(self, index: usize) -> String;
+    fn toggle(self, document: &Document, selection: Range<usize>, on: bool) -> Changes;
+    fn create(self, document: &Document, selection: Range<usize>) -> Changes;
+    fn converted(self, document: &Document, blocks: &Blocks, list: usize) -> Vec<(Range<usize>, String)>;
 }
-
-pub const KINDS: [ListKind; 3] = [ListKind::Bullets, ListKind::Numbers, ListKind::Tasks];
-
-impl ListKind {
+impl ListAction for ListKind {
     /// `isSameMarker`, without markers that a code style asks for.
     fn is_kind_of(self, item: &Item) -> bool {
         match self {
@@ -37,46 +39,31 @@ impl ListKind {
         }
     }
 
-    /// `isSelected`: whether each caret is in such a list.
-    pub fn state(self, document: &Document, carets: &[CaretState<usize>]) -> State {
-        let is_in = |caret: &CaretState<usize>| {
-            let line = document.position_of(caret.caret).0;
-            let blocks = Blocks::with_lists(document, line..line + 1);
-            blocks.item(line).is_some_and(|item| {
-                let list = blocks.items[item].list;
-                blocks.list(list).next().is_some_and(|first| self.is_kind_of(first))
-            })
-        };
-        State { enabled: true, on: carets.iter().all(is_in) }
-    }
-
     /// `setSelected`
-    pub fn toggle(self, draft: &mut Draft, caret: usize, on: bool) {
-        let selection = draft.selection(caret);
-        let document = draft.document.clone();
-        let line = document.position_of(selection.start).0;
+    fn toggle(self, document: &Document, selection: Range<usize>, on: bool) -> Changes {
+        let line = document.rope.char_to_line(selection.start);
         let last = if selection.is_empty() { selection.start } else { selection.end - 1 };
-        let lines = line..=document.position_of(last).0;
-        let blocks = Blocks::with_lists(&document, line..lines.end() + 1);
-        match blocks.item(line) {
-            None if on => self.create(draft, selection),
-            Some(item) if on => draft.replace_all(self.converted(&document, &blocks, blocks.items[item].list)),
-            Some(item) => draft.replace_all(Remover::new(&document, &blocks, item, lines).edits()),
-            None => {}
-        }
+        let lines = line..=document.rope.char_to_line(last);
+        let blocks = Blocks::with_lists(&document.rope, line..lines.end() + 1);
+        let edits = match blocks.item(line) {
+            None if on => return self.create(document, selection),
+            Some(item) if on => self.converted(document, &blocks, blocks.items[item].list),
+            Some(item) => Remover::new(document, &blocks, item, lines).edits(),
+            None => Vec::new(),
+        };
+        Changes { edits: edits.into_iter().rev().collect(), ..Default::default() }
     }
 
     /// `createListFromText`
-    fn create(self, draft: &mut Draft, selection: Range<usize>) {
-        let document = &draft.document;
-        let (first, last) = (document.position_of(selection.start).0, document.position_of(selection.end).0);
+    fn create(self, document: &Document, selection: Range<usize>) -> Changes {
+        let (first, last) = (document.rope.char_to_line(selection.start), document.rope.char_to_line(selection.end));
         let range = line_range(document, first).0..line_range(document, last).1;
         let line = |(index, line): (usize, usize)| {
             let (start, end) = line_range(document, line);
             format!("{} {}", self.marker(index), document.text(start, end))
         };
         let text: Vec<_> = (first..=last).enumerate().map(line).collect();
-        draft.replace_lines(range, &text.join("\n"));
+        Changes { edits: vec![(range, text.join("\n"))], extend_start: true, ..Default::default() }
     }
 
     /// `replaceList`: the markers of a list's own items. What is in an item moves with its text, which IntelliJ leaves to its
@@ -86,7 +73,7 @@ impl ListKind {
         let items = (0..blocks.items.len()).filter(|item| blocks.items[*item].list == list);
         for (index, at) in items.enumerate() {
             let item = &blocks.items[at];
-            let offset = document.char_index(item.first, 0);
+            let offset = document.rope.line_to_char(item.first);
             let sign = match self {
                 Self::Bullets => "* ".to_owned(),
                 Self::Numbers | Self::Tasks => format!("{}. ", index + 1),
@@ -147,7 +134,7 @@ impl Indent {
             prefix += usize::from(matches!(text.get(prefix), Some(' ' | '\t')));
         }
         let end = prefix + blanks(prefix);
-        let tab = document.tab_size();
+        let tab = document.tab_size;
         let own = text[prefix..end].to_vec();
         let columns = own.iter().fold(0, |columns, c| Self::after(columns, *c, tab));
         Self { range: start + prefix..start + end, columns, is_blank: end == text.len(), text: own, tab }
@@ -287,7 +274,7 @@ impl<'a> Remover<'a> {
             }
             None => (marker.end + own).min(line.len()),
         };
-        let offset = self.document.char_index(of.first, 0);
+        let offset = self.document.rope.line_to_char(of.first);
         self.edits.push((offset + marker.start..offset + end, String::new()));
         let indent = marker.len() + own;
         for line in of.first + 1..=of.last {
@@ -303,7 +290,24 @@ impl<'a> Remover<'a> {
         }
         let length = of.marker.chars().count();
         let sign = of.marker.chars().last().unwrap_or('.');
-        let start = self.document.char_index(of.first, 0) + of.sign;
+        let start = self.document.rope.line_to_char(of.first) + of.sign;
         self.edits.push((start..start + length, format!("{:<length$}", format!("{number}{sign}"))));
     }
+}
+
+/// Read the list at each active caret once for the three toolbar buttons.
+pub(super) fn states(rope: &jolt_markdown::Rope, carets: &[usize]) -> [State; 3] {
+    let mut states = [State { enabled: true, on: true }; 3];
+    for &caret in carets {
+        let line = rope.char_to_line(caret);
+        let blocks = Blocks::with_lists(rope, line..line + 1);
+        let first = blocks.item(line).and_then(|item| blocks.list(blocks.items[item].list).next());
+        for (state, kind) in states.iter_mut().zip(jolt_markdown::KINDS) {
+            state.on &= first.is_some_and(|item| kind.is_kind_of(item));
+        }
+        if !states.iter().any(|state| state.on) {
+            break;
+        }
+    }
+    states
 }

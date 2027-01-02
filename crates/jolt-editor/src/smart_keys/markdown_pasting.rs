@@ -17,7 +17,7 @@ use crate::markdown_blocks::{Blocks, Container, Leaf};
 /// The blanks that belong before lines of text, where they change: as many as the text of its item has, or none. Code, HTML, quotes
 /// and the lines that items start on stay as they are.
 pub(crate) fn text_indents(document: &Document, lines: Range<usize>) -> Vec<(Range<usize>, String)> {
-    let blocks = Blocks::around(document, lines.clone());
+    let blocks = Blocks::around(document.rope(), lines.clone());
     let indent = |number: usize| {
         let line = blocks.line(number)?;
         if line.leaf != Leaf::Text || line.containers.contains(&Container::Quote) {
@@ -70,7 +70,7 @@ impl Code<'_> {
         };
         let row = Row::at(document, selection.start);
         let last = document.position_of(selection.end).0;
-        let blocks = Blocks::around(document, row.number..last + 1);
+        let blocks = Blocks::around(document.rope(), row.number..last + 1);
         let Some(line) = blocks.line(row.number) else { return plain(text.to_owned()) };
         let selected = document.text(selection.start, selection.end);
         if let Some(address) = address(text).filter(|_| !selected.trim().is_empty() && self::address(&selected).is_none()) {

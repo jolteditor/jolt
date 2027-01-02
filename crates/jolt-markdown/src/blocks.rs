@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use crate::Document;
+use ropey::Rope;
 
 /// The lines read before the one asked about.
 const REACH: usize = 20_000;
@@ -13,7 +13,7 @@ const REACH: usize = 20_000;
 const FRONT_MATTER: usize = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Leaf {
+pub enum Leaf {
     Blank,
     Text,
     /// Between fences, with their lines, or a front matter.
@@ -24,14 +24,14 @@ pub(crate) enum Leaf {
 
 /// A quote or an item around a line, as the line shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Container {
+pub enum Container {
     Quote,
     /// With the columns that its text goes in.
     Item(usize),
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct Line {
+pub struct Line {
     pub leaf: Leaf,
     /// The innermost item around it; also around a line that isn't indented but goes on with an item's text.
     pub item: Option<usize>,
@@ -41,7 +41,7 @@ pub(crate) struct Line {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct Item {
+pub struct Item {
     pub first: usize,
     /// Its last line that isn't blank.
     pub last: usize,
@@ -73,7 +73,7 @@ impl Item {
     }
 }
 
-pub(crate) struct Blocks {
+pub struct Blocks {
     /// The number of the first line read.
     start: usize,
     lines: Vec<Line>,
@@ -426,33 +426,33 @@ enum Until {
 
 impl Blocks {
     /// Reads a text from well before some lines to the end of the text they are in.
-    pub fn around(document: &Document, lines: Range<usize>) -> Self {
+    pub fn around(document: &Rope, lines: Range<usize>) -> Self {
         Self::read(document, lines, Until::Text)
     }
 
     /// The same, to the end of the items they are in.
-    pub fn with_items(document: &Document, lines: Range<usize>) -> Self {
+    pub fn with_items(document: &Rope, lines: Range<usize>) -> Self {
         Self::read(document, lines, Until::Item)
     }
 
     /// The same, to the end of the lists they are in.
-    pub fn with_lists(document: &Document, lines: Range<usize>) -> Self {
+    pub fn with_lists(document: &Rope, lines: Range<usize>) -> Self {
         Self::read(document, lines, Until::List)
     }
 
-    fn read(document: &Document, lines: Range<usize>, until: Until) -> Self {
+    fn read(document: &Rope, lines: Range<usize>, until: Until) -> Self {
         let start = lines.start.saturating_sub(REACH);
         // The items that the lines are in.
         let mut wanted = Vec::new();
         let mut reader = Reader { items: Vec::new(), open: Vec::new(), inner: Inner::None, last: Vec::new(), lists: 0 };
         let mut read = Vec::new();
-        let is_front = |number: &usize| matches!(document.line(*number).trim_end(), "---" | "...");
-        let front = if start == 0 && document.line(0).trim_end() == "---" {
-            (1..document.line_count().min(FRONT_MATTER)).find(is_front).map_or(0, |end| end + 1)
+        let is_front = |number: &usize| matches!(document.line(*number).to_string().trim_end(), "---" | "...");
+        let front = if start == 0 && document.line(0).to_string().trim_end() == "---" {
+            (1..document.len_lines().min(FRONT_MATTER)).find(is_front).map_or(0, |end| end + 1)
         } else {
             0
         };
-        for number in start..document.line_count() {
+        for number in start..document.len_lines() {
             if number < front {
                 read.push(Line { leaf: Leaf::Fence, item: None, containers: Vec::new(), content: 0 });
                 continue;
@@ -501,8 +501,8 @@ mod tests {
 
     /// Each line's kind, the lines where the items around it start, and its containers.
     fn read(text: &str) -> Vec<String> {
-        let document = Document::from_text(text);
-        let blocks = Blocks::around(&document, 0..document.line_count());
+        let document = Rope::from_str(text);
+        let blocks = Blocks::around(&document, 0..document.len_lines());
         let line = |number| {
             let line = blocks.line(number).unwrap();
             let items: Vec<_> =
@@ -513,7 +513,7 @@ mod tests {
             });
             format!("{:?} {} {}", line.leaf, items.join("<"), containers.collect::<String>())
         };
-        (0..document.line_count()).map(line).collect()
+        (0..document.len_lines()).map(line).collect()
     }
 
     #[test]
@@ -534,7 +534,7 @@ mod tests {
 
     #[test]
     fn items_know_their_list() {
-        let document = Document::from_text("1. a\n   - x\n2. [ ] b\n\n3) c\n4) ");
+        let document = Rope::from_str("1. a\n   - x\n2. [ ] b\n\n3) c\n4) ");
         let blocks = Blocks::with_lists(&document, 0..5);
         let of = |item: &Item| (item.first, item.list, item.previous, item.marker.clone(), item.start..item.end, item.is_empty);
         let items: Vec<_> = blocks.items.iter().map(of).collect();

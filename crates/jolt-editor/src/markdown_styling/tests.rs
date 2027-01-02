@@ -75,17 +75,14 @@ fn marked(draft: &Draft, with_carets: bool) -> String {
 
 fn state(styling: Styling, text: &str) -> State {
     let draft = draft(text);
-    Styled::new(&draft.document, &draft.carets).state(styling)
+    client::states(&mut jolt_plugins::client::Runtime::new(Default::default()).session(), &draft.document, &draft.carets, [styling])
+        .unwrap()[0]
 }
 
 fn performed(styling: Styling, text: &str) -> String {
     let mut draft = draft(text);
-    if let Some(i) = client::index(styling) {
-        let mut session = jolt_plugins::client::Runtime::new(Default::default()).session();
-        client::perform(&mut session, i, &draft.document.clone(), &mut draft, || None).unwrap();
-    } else {
-        styling.perform(&mut draft, None);
-    }
+    let mut session = jolt_plugins::client::Runtime::new(Default::default()).session();
+    client::perform(&mut session, styling, &draft.document.clone(), &mut draft, || None).unwrap();
     marked(&draft, text.contains("<caret></selection>"))
 }
 
@@ -254,7 +251,7 @@ fn each_selected_cell_of_a_table_gets_it() {
     let steps = |row: &str, stylings: &[Styling]| {
         let mut draft = draft(&selected(row));
         for styling in stylings {
-            assert!(Styled::new(&draft.document, &draft.carets).state(*styling).enabled, "{styling:?} of {row:?}");
+            assert!(styling.native_state(&draft).enabled, "{styling:?} of {row:?}");
             styling.perform(&mut draft, None);
         }
         draft.document.contents()
@@ -274,10 +271,7 @@ fn links_come_and_go() {
     let wrapped = |text: &str, copied: Option<&str>| {
         let mut draft = draft(text);
         let mut session = jolt_plugins::client::Runtime::new(Default::default()).session();
-        client::perform(&mut session, client::index(Styling::Link).unwrap(), &draft.document.clone(), &mut draft, || {
-            copied.map(str::to_owned)
-        })
-        .unwrap();
+        client::perform(&mut session, Styling::Link, &draft.document.clone(), &mut draft, || copied.map(str::to_owned)).unwrap();
         marked(&draft, false)
     };
     assert_eq!(wrapped("Some <selection>read more</selection> text", None), "Some [read more](<caret>) text");
@@ -321,7 +315,14 @@ fn headings() {
 fn list(styling: Styling, text: &str, selected: Option<Range<usize>>, after: &str) {
     let selected = selected.unwrap_or(0..text.chars().count());
     let mut draft = Draft::new(&Document::from_text(text), vec![(selected.start, selected.end).into()]);
-    styling.perform(&mut draft, None);
+    client::perform(
+        &mut jolt_plugins::client::Runtime::new(Default::default()).session(),
+        styling,
+        &draft.document.clone(),
+        &mut draft,
+        || None,
+    )
+    .unwrap();
     assert_eq!(draft.document.contents(), after, "{styling:?} of {text:?}");
 }
 
@@ -380,10 +381,10 @@ fn component_matches_native_text_and_caret_affinity() {
         for style in [BOLD, ITALIC, STRIKETHROUGH, CODE, Styling::Link] {
             let mut native = draft(text);
             let mut guest = draft(text);
-            let i = client::index(style).unwrap();
-            let state = Styled::new(&native.document, &native.carets).state(style);
-            assert_eq!(client::states(&mut session, &native.document, &native.carets).unwrap()[i], state, "{text}");
-            client::perform(&mut session, i, &native.document, &mut guest, || None).unwrap();
+
+            let state = style.native_state(&native);
+            assert_eq!(client::states(&mut session, &native.document, &native.carets, [style]).unwrap()[0], state, "{text}");
+            client::perform(&mut session, style, &native.document, &mut guest, || None).unwrap();
             if state.enabled {
                 style.perform(&mut native, None);
             }
@@ -407,7 +408,7 @@ fn only_link_labels_request_a_destination() {
         ),
     ] {
         let mut d = draft(before);
-        client::perform(&mut session, client::index(Styling::Link).unwrap(), &d.document.clone(), &mut d, || {
+        client::perform(&mut session, Styling::Link, &d.document.clone(), &mut d, || {
             requests.set(requests.get() + 1);
             Some("résumé.md".into())
         })
@@ -415,4 +416,16 @@ fn only_link_labels_request_a_destination() {
         assert_eq!(marked(&d, false), expected);
         assert_eq!(requests.get(), count);
     }
+}
+
+#[test]
+fn list_state_follows_the_active_caret_and_heading_state_requires_agreement() {
+    let mut session = jolt_plugins::client::Runtime::new(Default::default()).session();
+    let text = Document::from_text("* é\n\n1. 日");
+    for (caret, selected) in [(0, 0), (text.rope().len_chars(), 1)] {
+        let carets = [CaretState::selecting((0, text.rope().len_chars()), caret)];
+        let states = client::states(&mut session, &text, &carets, [BULLETS, NUMBERS, TASKS]).unwrap();
+        assert_eq!(states.map(|s| s.on), std::array::from_fn(|i| i == selected));
+    }
+    assert!(!state(Styling::Heading(1), "# A<caret>\n\n## B<caret>").enabled);
 }

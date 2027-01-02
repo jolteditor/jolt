@@ -28,7 +28,7 @@ mod line_actions;
 mod line_joining;
 pub mod line_status;
 pub mod live_templates;
-mod markdown_blocks;
+use jolt_markdown::blocks as markdown_blocks;
 mod markdown_styling;
 pub mod markup;
 pub mod metrics;

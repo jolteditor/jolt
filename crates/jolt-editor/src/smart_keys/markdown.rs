@@ -169,7 +169,7 @@ pub(crate) fn indented_items(document: &Document, selections: &[Range<usize>], b
     for selection in selections {
         let first = document.position_of(selection.start).0;
         let last = if selection.is_empty() { first } else { document.position_of(selection.end - 1).0 };
-        let blocks = Blocks::with_items(document, first..last + 1);
+        let blocks = Blocks::with_items(document.rope(), first..last + 1);
         // `getFirstLinesOfSelectedItems`
         let mut items = Vec::new();
         let mut line = first;
@@ -258,7 +258,7 @@ fn below_item(
 /// `renumberInBulk`: the markers of the lists at a line with the numbers they should have. `moved`: the item there has just gone in
 /// or out, so that the lists around and in it need new ones too. `ones`: every number is 1.
 pub(crate) fn renumbered(document: &Document, line: usize, moved: Option<bool>, ones: bool) -> Vec<(Range<usize>, String)> {
-    let blocks = Blocks::with_lists(document, line..line + 1);
+    let blocks = Blocks::with_lists(document.rope(), line..line + 1);
     let own = blocks.item(line).map(|item| &blocks.items[item]).filter(|item| moved.is_some() || item.first == line);
     let Some(item) = own else { return Vec::new() };
     let back = moved == Some(true);
@@ -324,7 +324,7 @@ impl Code<'_> {
         if own.chars().count() == column && rest < row.end() {
             return below(caret, &own);
         }
-        let blocks = Blocks::around(self.document, row.number..row.number + 1);
+        let blocks = Blocks::around(self.document.rope(), row.number..row.number + 1);
         let Some(line) = blocks.line(row.number) else { return below(rest, &own) };
         let content = line.content.min(column);
         let inside = prefix(&line.containers);
@@ -439,7 +439,7 @@ impl Code<'_> {
             return self.enter(end..end);
         }
         let row = Row::at(self.document, end);
-        let blocks = Blocks::around(self.document, row.number..row.number + 1);
+        let blocks = Blocks::around(self.document.rope(), row.number..row.number + 1);
         if self.settings.markdown.rows_below
             && let Some(edit) = super::markdown_tables::row_below(self.document, &blocks, row.number)
         {
@@ -472,7 +472,7 @@ impl Code<'_> {
             return Some(Edit::new(caret - 1..caret, String::new(), 0));
         }
         let settings = self.settings.markdown;
-        let blocks = Blocks::around(self.document, row.number..row.number + 1);
+        let blocks = Blocks::around(self.document.rope(), row.number..row.number + 1);
         let own = || blocks.items.iter().filter(|item| item.first == row.number);
         if settings.smart_enter
             && let Some(item) = own().find(|item| (item.sign + 1..=item.end).contains(&column))
@@ -501,7 +501,7 @@ impl Code<'_> {
         let caret = selection.start;
         let row = Row::at(self.document, caret);
         let column = caret - row.start;
-        let blocks = Blocks::around(self.document, row.number..row.number + 1);
+        let blocks = Blocks::around(self.document.rope(), row.number..row.number + 1);
         if blocks.line(row.number).is_some_and(|line| line.leaf == Leaf::Fence && !is_fence(&row.text)) {
             return None;
         }
@@ -536,7 +536,7 @@ impl Code<'_> {
 /// (`MarkdownListItemCreatingTypedHandlerDelegate`).
 pub(crate) fn starts_item(document: &Document, caret: usize) -> bool {
     let row = Row::at(document, caret);
-    let blocks = Blocks::around(document, row.number..row.number + 1);
+    let blocks = Blocks::around(document.rope(), row.number..row.number + 1);
     blocks.items.iter().any(|item| item.first == row.number && row.start + item.sign + item.marker_width() == caret)
 }
 
@@ -545,7 +545,7 @@ pub(crate) fn starts_item(document: &Document, caret: usize) -> bool {
 pub(crate) fn line_after_removed(document: &Document, caret: usize, by_enter: bool) -> Option<usize> {
     let row = Row::at(document, caret);
     let column = caret - row.start;
-    let blocks = Blocks::with_lists(document, row.number..row.number + 1);
+    let blocks = Blocks::with_lists(document.rope(), row.number..row.number + 1);
     let is_removed = |item: &Item| {
         let goes = if by_enter { item.is_empty && item.parent.is_none() } else { (item.sign + 1..=item.end).contains(&column) };
         item.first == row.number && goes

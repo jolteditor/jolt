@@ -6,6 +6,7 @@ use ropey::Rope;
 use std::ops::Range;
 
 pub struct Changes {
+    pub extend_start: bool,
     pub placement: Option<(Range<usize>, Option<usize>)>,
     pub edits: Vec<(Range<usize>, String)>,
     pub advance: usize,
@@ -31,8 +32,18 @@ impl Instance {
 }
 
 impl Session {
-    pub fn action_states(&mut self, id: &'static str, text: &Rope, actions: &[&str], ranges: &[Range<usize>]) -> Result<Vec<(bool, bool)>> {
-        let selections = ranges.iter().cloned().map(|range| span(text, range)).collect::<Result<Vec<_>>>()?;
+    pub fn action_states(
+        &mut self,
+        id: &'static str,
+        text: &Rope,
+        actions: &[&str],
+        ranges: &[(Range<usize>, usize)],
+    ) -> Result<Vec<(bool, bool)>> {
+        let selections = ranges
+            .iter()
+            .cloned()
+            .map(|(range, caret)| Ok(super::SelectionInfo { range: span(text, range)?, caret: span(text, caret..caret)?.start }))
+            .collect::<Result<Vec<_>>>()?;
         let actions: Vec<_> = actions.iter().map(|s| s.to_string()).collect();
         let fuel = self.runtime.limits.fuel_per_call;
         self.plugins.entry(id).or_default().call(&self.runtime, id, |instance| {
@@ -60,12 +71,15 @@ impl Session {
         range: Range<usize>,
         on: bool,
         address: Option<&str>,
+        tab_size: usize,
     ) -> Result<Option<Changes>> {
         let selection = span(text, range)?;
+        let tab_size = tab_size.try_into()?;
         let fuel = self.runtime.limits.fuel_per_call;
         self.plugins.entry(id).or_default().call(&self.runtime, id, |instance| {
             instance.sync(text, fuel)?;
-            let proposal = instance.invoke(fuel, |bindings, store| bindings.call_toggle(store, action, selection, on, address))?;
+            let proposal =
+                instance.invoke(fuel, |bindings, store| bindings.call_toggle(store, action, selection, on, address, tab_size))?;
             proposal.map(|p| validate(text, instance.revision, selection, p)).transpose()
         })
     }
@@ -106,7 +120,7 @@ fn validate(text: &Rope, revision: u64, selection: Span, proposal: Proposal) -> 
     } else {
         None
     };
-    Ok(Changes { edits, advance, placement })
+    Ok(Changes { extend_start: proposal.extend_start, edits, advance, placement })
 }
 
 #[cfg(test)]
@@ -121,7 +135,7 @@ mod tests {
             let selection = Span { start: 3, end: 4 };
             let edits = vec![Replacement { range: selection, text: "éx".into() }];
             let placement = Some(crate::client::Placement { selection: Span { start, end }, caret });
-            validate(&text, 1, selection, Proposal { revision: 1, edits, placement, advance: 0 })
+            validate(&text, 1, selection, Proposal { extend_start: false, revision: 1, edits, placement, advance: 0 })
         };
         assert_eq!(check(0, 2, Some(2)).unwrap().placement, Some((1..2, Some(2))));
         assert!(check(1, 2, None).is_err());
@@ -135,7 +149,7 @@ mod tests {
         let text = Rope::from_str(&"a".repeat(2500 * 1024));
         let mut session = Runtime::new(Default::default()).session();
         let bold = "org.intellij.plugins.markdown.ui.actions.styling.ToggleBoldAction";
-        assert_eq!(session.action_states("markdown", &text, &[bold], &[0..4]).unwrap(), [(true, false)]);
+        assert_eq!(session.action_states("markdown", &text, &[bold], &[(0..4, 4)]).unwrap(), [(true, false)]);
     }
 
     #[test]
@@ -143,7 +157,7 @@ mod tests {
         let text = Rope::from_str("äbc");
         let check = |revision, ranges: &[(u32, u32)], advance| {
             let edits = ranges.iter().map(|&(start, end)| Replacement { range: Span { start, end }, text: "*".into() }).collect();
-            validate(&text, 2, Span { start: 0, end: 0 }, Proposal { revision, edits, advance, placement: None })
+            validate(&text, 2, Span { start: 0, end: 0 }, Proposal { extend_start: false, revision, edits, advance, placement: None })
         };
         assert!(check(1, &[(0, 0)], 0).is_err());
         for ranges in [&[(1, 2)][..], &[(0, 5)], &[(3, 2)], &[(2, 4), (0, 3)], &[(0, 0), (4, 4)]] {
@@ -166,7 +180,7 @@ mod tests {
             (&second, 1..2, (false, false), 2),
             (&first, 2..3, (true, true), 3),
         ] {
-            assert_eq!(session.action_states("markdown", text, &[action], &[range]).unwrap(), [state]);
+            assert_eq!(session.action_states("markdown", text, &[action], &[(range.clone(), range.end)]).unwrap(), [state]);
             assert_eq!(session.plugins["markdown"].instance.as_ref().unwrap().revision, revision);
         }
         assert_eq!(session.statistics().next().unwrap().starts, 1);

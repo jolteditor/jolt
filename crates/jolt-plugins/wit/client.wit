@@ -8,12 +8,15 @@ world client-plugin {
 
   // Half-open UTF-8 byte ranges. Revisions are opaque within an instance.
   record span { start: u32, end: u32 }
+  record selection-info { range: span, caret: u32 }
   record action-state { enabled: bool, checked: bool }
   record replacement { range: span, text: string }
   // Byte offsets within a single replacement. Without a caret, follow
   // the existing caret through the edit.
   record placement { selection: span, caret: option<u32> }
   record proposal {
+    // Include a new prefix at a selected line start in the selection.
+    extend-start: bool,
     placement: option<placement>,
     revision: u64,
     // Right to left, including consecutive inserts at the same offset.
@@ -22,7 +25,7 @@ world client-plugin {
     advance: u32,
   }
   export snapshot: func(revision: u64, text: string);
-  export states: func(actions: list<string>, selections: list<span>) -> list<action-state>;
+  export states: func(actions: list<string>, selections: list<selection-info>) -> list<action-state>;
   export needs-address: func(selection: span) -> bool;
-  export toggle: func(action: string, selection: span, turn-on: bool, address: option<string>) -> option<proposal>;
+  export toggle: func(action: string, selection: span, turn-on: bool, address: option<string>, tab-size: u32) -> option<proposal>;
 }

@@ -19,6 +19,27 @@
 
 use std::ops::Range;
 
+pub mod blocks;
+pub use ropey::Rope;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListKind {
+    Bullets,
+    Numbers,
+    Tasks,
+}
+
+pub const KINDS: [ListKind; 3] = [ListKind::Bullets, ListKind::Numbers, ListKind::Tasks];
+
+pub const LIST_IDS: [&str; 3] = ["Markdown.List.0", "Markdown.List.1", "Markdown.List.2"];
+pub const LEVEL_IDS: [&str; 7] = [
+    "Markdown.Level.0",
+    "Markdown.Level.1",
+    "Markdown.Level.2",
+    "Markdown.Level.3",
+    "Markdown.Level.4",
+    "Markdown.Level.5",
+    "Markdown.Level.6",
+];
 mod code;
 pub mod tree;
 use tree::{Kind, Node, Tree};
@@ -37,11 +58,12 @@ impl State {
 /// advances between the two inserted delimiters.
 #[derive(Default)]
 pub struct Changes {
+    pub extend_start: bool,
     pub edits: Vec<(Range<usize>, String)>,
     pub advance: usize,
 }
 impl Changes {
-    fn replace(&mut self, range: Range<usize>, text: &str) {
+    pub fn replace(&mut self, range: Range<usize>, text: &str) {
         self.edits.push((range, text.to_owned()));
     }
 }

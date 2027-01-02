@@ -93,7 +93,7 @@ pub(super) fn is_in_cell(document: &Document, blocks: &Blocks, offset: usize) ->
 /// Where Tab or ⇧Tab goes from a cell: the text of the next one, or the table's end.
 pub(crate) fn next_cell(document: &Document, offset: usize, back: bool) -> Option<usize> {
     let line = document.position_of(offset).0;
-    let blocks = Blocks::around(document, line..line + 1);
+    let blocks = Blocks::around(document.rope(), line..line + 1);
     let (table, line, cell) = cell_at(document, &blocks, offset)?;
     let of = |line: usize| {
         let row = Row::of(document, line);
